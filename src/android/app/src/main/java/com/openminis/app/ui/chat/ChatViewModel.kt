@@ -842,6 +842,26 @@ class ChatViewModel(
     }
 
     /**
+     * [T-coding-m13-rail] Widens the loaded tail so it includes the message
+     * [messageId] (the chat progress rail has a tick for every user message,
+     * also the ones above the loaded part of a long session). Same effect as
+     * tapping "Load older messages" until it shows up, in one step. Returns
+     * true when the window actually grew; false when the message is already
+     * loaded, unknown, or the session is not windowed.
+     */
+    fun showOlderMessagesThrough(messageId: String): Boolean {
+        val all = _messages.value
+        if (all.size <= LONG_SESSION_THRESHOLD) return false
+        val index = all.indexOfFirst { it.id == messageId }
+        if (index < 0) return false
+        val needed = all.size - index
+        if (needed <= _visibleMessageCap.value) return false
+        // A step of slack, so the turns just above it are loaded as well.
+        _visibleMessageCap.value = (needed + VISIBLE_MESSAGE_CAP_STEP).coerceAtMost(all.size)
+        return true
+    }
+
+    /**
      * Streaming side-channel — see [StreamingDelta]. During a live agent
      * turn, [updateAssistantMessage] writes delta-bearing fields here
      * INSTEAD of mutating the messages list. This isolates per-token

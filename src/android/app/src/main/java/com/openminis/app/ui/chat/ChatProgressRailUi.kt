@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -45,6 +46,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * [T-chat-progress-rail] Builds the rail's markers from the message list and
@@ -133,32 +136,86 @@ internal fun chatProgressReplyPreview(
     return ChatProgressRailModel.firstLine(messages[reply].content, ChatProgressRailModel.REPLY_MAX_CHARS)
 }
 
+/**
+ * [T-coding-m13-rail] Waits (a few seconds at most) until the row of the user
+ * message [messageId] has been published and the list has laid out the rows
+ * that came with it. Used after the loaded part of a long chat was widened to
+ * reach a message the rail pointed at; the jump itself happens afterwards.
+ */
+internal suspend fun awaitChatProgressRailRow(
+    listState: LazyListState,
+    messageId: String,
+    rowIndexByKey: () -> Map<String, Int>,
+) {
+    val key: String = "user:" + messageId
+    withTimeoutOrNull(RAIL_ROW_WAIT_MS) {
+        snapshotFlow {
+            val map: Map<String, Int> = rowIndexByKey()
+            map.containsKey(key) && listState.layoutInfo.totalItemsCount >= map.size
+        }.first { ready -> ready }
+    }
+}
+
+private const val RAIL_ROW_WAIT_MS: Long = 3_000L
+
+/**
+ * [T-coding-m13-rail] Space to leave under the rail, measured from the bottom
+ * of the chat area. The rail shares the right edge with the two round scroll
+ * buttons, which sit `base` + 0dp and `base` + 46dp up and are 36dp tall
+ * (`base` is 80dp above the floating tool bar, 8dp without it), so the rail
+ * ends 8dp above the upper button. Was a fixed 190dp.
+ */
+internal fun chatProgressRailBottomGap(hasFloatingToolBar: Boolean): Dp =
+    (if (hasFloatingToolBar) 80.dp else 8.dp) + 46.dp + 36.dp + 8.dp
+
+/**
+ * [T-coding-m13-rail] Space above the rail. The chat area already starts
+ * below the title bar, so this is only breathing room. Was 96dp, which
+ * counted the title bar a second time.
+ */
+internal val ChatProgressRailTopGap: Dp = 12.dp
+
 /** Touch strip: everything the rail listens on. Was 16dp. */
 private val RailWidth: Dp = 24.dp
 /** Height of one tick's row. Was 11dp. */
 private val SlotHeight: Dp = 14.dp
 private val TickThickness: Dp = 3.dp
 private val ActiveTickThickness: Dp = 4.dp
-private val TickLength: Dp = 9.dp
-private val ActiveTickLength: Dp = 13.dp
-private val TickEndGap: Dp = 3.dp
+// [T-coding-m13-rail] Ticks were 9dp / 13dp long with a 3dp gap, reaching
+// 16dp in from the edge: onto the last characters of a full-width line (the
+// message column is inset 16dp). Now they end 12dp in at most.
+private val TickLength: Dp = 6.dp
+private val ActiveTickLength: Dp = 10.dp
+private val TickEndGap: Dp = 2.dp
 /** The faint track drawn behind the ticks while a finger is on the rail. */
-private val TrackWidth: Dp = 19.dp
+private val TrackWidth: Dp = 16.dp
 private val BubbleGap: Dp = 8.dp
 private val BubbleMaxWidth: Dp = 248.dp
 /** Closest the bubble gets to the top and bottom of the chat area. */
 private val BubbleEdgeMargin: Dp = 8.dp
+/** How far from its resting position the list still counts as "at the newest end". */
+private val NewestEndSlack: Dp = 32.dp
+/** Shortest gap between two scrub haptics, so a fast drag over hundreds of messages does not buzz. */
+private const val SCRUB_HAPTIC_GAP_MS: Long = 40L
 
 /**
  * [T-chat-progress-rail] One tick per user message on the chat's right edge.
  * The tick for the message the viewport is in is highlighted.
  *
+ * [T-coding-m13-rail] No cap on the number of messages. While they all fit,
+ * every message has its tick on screen. Past that the rail is a WINDOW onto
+ * the conversation: still one tick per message, as many consecutive ones as
+ * fit, sliding so the highlighted one stays in view; the ticks at an end with
+ * more messages beyond it are drawn fainter and shorter.
+ *
  * [T-chat-rail-scrub] Touch, all inside the rail's own 24dp-wide strip:
- *  - TAP a tick: jump to that message (tapping the message already in view
- *    steps to the next one sharing the tick, as before).
- *  - PRESS AND DRAG up or down: scrub. The message under the finger becomes
- *    the highlighted one and the chat follows it. On a condensed rail the
- *    finger's position inside a tick picks between the messages sharing it.
+ *  - TAP a tick: jump to that tick's message.
+ *  - PRESS AND DRAG up or down: scrub. The pointed message becomes the
+ *    highlighted one and the chat follows it. On a windowed rail the drag
+ *    covers the whole conversation (top of the rail = first message, bottom =
+ *    newest) starting from the pressed tick, and the window slides so the
+ *    pointed message's tick stays under the finger
+ *    ([ChatProgressRailModel.scrubMarker]).
  *  - PRESS AND HOLD without moving: preview only, no jump on release.
  *  While a finger is down a bubble beside the rail shows the pointed message:
  *  its position ("12/40"), its text and the first line of the reply. It
@@ -170,9 +227,10 @@ private val BubbleEdgeMargin: Dp = 8.dp
  * A press that turns into a SIDEWAYS swipe is dropped without consuming it,
  * so the system edge-back gesture and horizontal swipes are untouched.
  *
- * Cost: scrolling re-evaluates one `derivedStateOf` (a couple of map lookups
- * and a scan over an IntArray, no allocation) and, only when the highlighted
- * tick actually changes, redraws this one canvas. A drag recomposes nothing
+ * Cost: scrolling re-evaluates one `derivedStateOf` (a walk over the visible
+ * rows with a map lookup each and a scan over an IntArray, no allocation)
+ * and, only when the highlighted tick actually changes, redraws this one
+ * canvas. A drag recomposes nothing
  * until the pointed message changes: only then does the bubble's content
  * recompose, the bubble move (a layout-phase offset) and the list get asked
  * to scroll. Jumps go
@@ -227,8 +285,10 @@ internal fun ChatProgressRail(
             },
     ) {
         val room: Int = (maxHeight.value / SlotHeight.value).toInt()
-        val slots: Int = ChatProgressRailModel.slotCount(list.size, room)
+        val count: Int = list.size
+        val slots: Int = ChatProgressRailModel.slotCount(count, room)
         if (slots <= 0) return@BoxWithConstraints
+        val newestEndSlackPx: Int = with(LocalDensity.current) { NewestEndSlack.roundToPx() }
 
         // Row position of each marker. Recomputed when the rows are republished
         // (not on scroll).
@@ -242,24 +302,44 @@ internal fun ChatProgressRail(
         }
         // The highlighted marker. Re-evaluated while scrolling; readers are
         // only notified when the value changes.
-        val active: State<Int> = remember(list, listState) {
+        val active: State<Int> = remember(list, listState, newestEndSlackPx) {
             derivedStateOf {
                 val map = rowIndexByKey()
-                val visible = listState.layoutInfo.visibleItemsInfo
-                // reverseLayout: the highest visible index is the row at the
-                // top of the screen. Walk down from it to the first row the
-                // map knows (leading banner rows are not in the map).
-                var top = -1
-                var i = visible.size - 1
-                while (i >= 0 && top < 0) {
+                val info = listState.layoutInfo
+                val visible = info.visibleItemsInfo
+                // reverseLayout: index 0 is the newest row, at the bottom, and
+                // offsets grow upwards from the bottom of the content area.
+                val atNewestEnd: Boolean = listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset <= newestEndSlackPx
+                val viewportEnd: Int = info.viewportEndOffset
+                // [T-coding-m13-rail] Anchor: the newest row the reader has
+                // reached (rowReached), not simply the row cut off by the top
+                // edge. Rows the map does not know (banners) are skipped.
+                var anchor = -1
+                var i = 0
+                while (i < visible.size && anchor < 0) {
+                    val item = visible[i]
+                    if (ChatProgressRailModel.rowReached(item.offset, item.size, viewportEnd, atNewestEnd)) {
+                        val key = item.key
+                        if (key is String) {
+                            val pos = map[key]
+                            if (pos != null) anchor = pos
+                        }
+                    }
+                    i++
+                }
+                // Nothing reached (a list shorter than the viewport): fall
+                // back to the topmost row the map knows.
+                i = visible.size - 1
+                while (i >= 0 && anchor < 0) {
                     val key = visible[i].key
                     if (key is String) {
                         val pos = map[key]
-                        if (pos != null) top = pos
+                        if (pos != null) anchor = pos
                     }
                     i--
                 }
-                if (top < 0) -1 else ChatProgressRailModel.activeMarker(positions.value, top)
+                if (anchor < 0) -1 else ChatProgressRailModel.activeMarker(positions.value, anchor)
             }
         }
 
@@ -268,6 +348,31 @@ internal fun ChatProgressRail(
         val shown = remember(list) { mutableIntStateOf(-1) }
         val holding = remember(list) { mutableStateOf(false) }
         val bubbleHeight = remember { mutableIntStateOf(0) }
+
+        // [T-coding-m13-rail] First marker drawn on a windowed rail (always 0
+        // while every marker fits). -1: not placed yet. Not keyed on the
+        // list, so a new message does not make the ticks jump.
+        val window = remember { mutableIntStateOf(-1) }
+        val windowStart: () -> Int = {
+            val placed: Int = window.intValue
+            if (placed < 0) {
+                ChatProgressRailModel.followWindowStart(-1, active.value, count, slots)
+            } else {
+                placed.coerceIn(0, ChatProgressRailModel.maxWindowStart(count, slots))
+            }
+        }
+        // The window follows the highlighted marker, except while a finger
+        // is on the rail (the gesture owns it then). Runs only when the
+        // highlighted marker changes or the finger lifts.
+        LaunchedEffect(list, listState, slots, newestEndSlackPx) {
+            snapshotFlow { if (holding.value) Int.MIN_VALUE else active.value }.collect { focus ->
+                if (focus != Int.MIN_VALUE) {
+                    window.intValue = ChatProgressRailModel.followWindowStart(
+                        window.intValue, focus, count, slots,
+                    )
+                }
+            }
+        }
 
         // Marker indices to scroll to. Conflated: while the list is still
         // landing one jump, only the newest request is kept.
@@ -287,17 +392,25 @@ internal fun ChatProgressRail(
                 .align(Alignment.Center)
                 .width(RailWidth)
                 .height(railHeight)
-                .pointerInput(list, slots) {
+                .pointerInput(list, slots, listState) {
                     val slop: Float = viewConfiguration.touchSlop
                     val longPressMs: Long = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
                         val down: PointerInputChange = awaitFirstDown(requireUnconsumed = false)
                         val railPx: Float = size.height.toFloat()
-                        var target: Int = ChatProgressRailModel.markerAt(
-                            down.position.y, railPx, list.size, slots,
+                        // The tick under the finger stands for exactly one
+                        // message. Pin the window: it must not slide under a
+                        // finger that is not dragging.
+                        val startAtPress: Int = windowStart()
+                        val pressed: Int = ChatProgressRailModel.markerOfTick(
+                            ChatProgressRailModel.slotAt(down.position.y, railPx, slots),
+                            startAtPress, count, slots,
                         )
+                        var target: Int = pressed
                         if (target < 0 || target >= list.size) return@awaitEachGesture
                         down.consume()
+                        window.intValue = startAtPress
+                        var lastHapticAt = 0L
                         shown.intValue = target
                         holding.value = true
                         var scrubbing = false
@@ -332,13 +445,22 @@ internal fun ChatProgressRail(
                                 }
                                 if (scrubbing) {
                                     current.consume()
-                                    val pointed: Int = ChatProgressRailModel.markerAt(
-                                        current.position.y, railPx, list.size, slots,
+                                    val pointed: Int = ChatProgressRailModel.scrubMarker(
+                                        current.position.y, railPx, count, slots,
+                                        pressed, down.position.y,
                                     )
                                     if (pointed != target && pointed >= 0 && pointed < list.size) {
                                         target = pointed
+                                        // Slide the window so this message's
+                                        // tick is the one under the finger.
+                                        window.intValue = ChatProgressRailModel.scrubWindowStart(
+                                            pointed, current.position.y, railPx, count, slots,
+                                        )
                                         shown.intValue = pointed
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (current.uptimeMillis - lastHapticAt >= SCRUB_HAPTIC_GAP_MS) {
+                                            lastHapticAt = current.uptimeMillis
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
                                         jumps.trySend(pointed)
                                     }
                                 }
@@ -353,10 +475,7 @@ internal fun ChatProgressRail(
                         if (lifted && !scrubbing) {
                             // A tap jumps; a long still press was a preview.
                             if (liftedAt - down.uptimeMillis < longPressMs) {
-                                val tapped: Int = ChatProgressRailModel.tapTargetAt(
-                                    target, list.size, slots, active.value,
-                                )
-                                if (tapped >= 0 && tapped < list.size) jumps.trySend(tapped)
+                                if (target >= 0 && target < list.size) jumps.trySend(target)
                             }
                         }
                     }
@@ -365,8 +484,11 @@ internal fun ChatProgressRail(
             val held: Boolean = holding.value
             val pointed: Int = shown.intValue
             val marker: Int = if (held && pointed >= 0) pointed else active.value
-            val activeSlot: Int = if (marker < 0) -1
-            else ChatProgressRailModel.slotOf(marker, list.size, slots)
+            val start: Int = windowStart()
+            val activeSlot: Int = ChatProgressRailModel.tickOfMarker(marker, start, slots)
+            // Messages beyond an end of a windowed rail: fade that end out.
+            val moreAbove: Boolean = ChatProgressRailModel.hiddenBefore(start) > 0
+            val moreBelow: Boolean = ChatProgressRailModel.hiddenAfter(start, count, slots) > 0
             val slotPx: Float = size.height / slots
             val endGap: Float = TickEndGap.toPx()
             if (held) {
@@ -381,10 +503,15 @@ internal fun ChatProgressRail(
             var s = 0
             while (s < slots) {
                 val isActive = s == activeSlot
-                val len: Float = (if (isActive) ActiveTickLength else TickLength).toPx()
+                // 0 = an end tick with more beyond it, 1 = the one next to it.
+                var fromFadedEnd = 2
+                if (moreAbove && s < 2) fromFadedEnd = s
+                if (moreBelow && slots - 1 - s < fromFadedEnd) fromFadedEnd = slots - 1 - s
+                val fade: Float = if (isActive || fromFadedEnd >= 2) 1f else if (fromFadedEnd == 1) 0.7f else 0.4f
+                val len: Float = (if (isActive) ActiveTickLength else TickLength).toPx() * fade
                 val thick: Float = (if (isActive) ActiveTickThickness else TickThickness).toPx()
                 drawRoundRect(
-                    color = if (isActive) activeColor else idleColor,
+                    color = if (isActive) activeColor else idleColor.copy(alpha = idleColor.alpha * fade),
                     topLeft = Offset(size.width - endGap - len, slotPx * s + (slotPx - thick) / 2f),
                     size = Size(len, thick),
                     cornerRadius = CornerRadius(thick / 2f, thick / 2f),
@@ -402,9 +529,6 @@ internal fun ChatProgressRail(
             val density = LocalDensity.current
             val railTopPx: Int = with(density) { topGap.roundToPx() }
             val railHeightPx: Int = with(density) { railHeight.roundToPx() }
-            // The tick the bubble sits beside. On a condensed rail several
-            // messages share it: the text changes, the bubble stays put.
-            val shownSlot: Int = ChatProgressRailModel.slotOf(shownIndex, list.size, slots)
             val leftPx: Int = with(density) { (RailWidth + BubbleGap).roundToPx() }
             val boxHeightPx: Int = constraints.maxHeight
             val marginPx: Int = with(density) { BubbleEdgeMargin.roundToPx() }
@@ -427,8 +551,12 @@ internal fun ChatProgressRail(
                                 // Until the chat area is known: this box.
                                 val minTop: Int = if (area < 0) 0 else marginPx - boxTop
                                 val maxBottom: Int = if (area < 0) boxHeightPx else area - boxTop - marginPx
+                                // The tick of the pointed message in the
+                                // current window (bubbleTopAtSlot clamps it
+                                // onto the rail). Read here, in the layout
+                                // phase: a sliding window recomposes nothing.
                                 ChatProgressRailModel.bubbleTopAtSlot(
-                                    shownSlot,
+                                    shownIndex - windowStart(),
                                     slots,
                                     railTopPx,
                                     railHeightPx,

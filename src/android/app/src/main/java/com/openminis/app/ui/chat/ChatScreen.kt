@@ -1890,7 +1890,14 @@ fun ChatScreen(
     // messages unchanged notifies nobody.
     val railMarkerCache = remember(sessionId) { ChatProgressMarkerCache() }
     val railMarkers = remember(sessionId) {
-        derivedStateOf { railMarkerCache.markers(messages) }
+        // [T-coding-m13-rail] `messages` is only the loaded tail of a long
+        // chat; the rail counts every user message, so read the full list
+        // while part of it is not loaded. (`messages` is still read first:
+        // it is what tells this derived state the list changed.)
+        derivedStateOf {
+            val loaded = messages
+            railMarkerCache.markers(if (hasOlderMessages) viewModel.messages.value else loaded)
+        }
     }
 
     // [T-android-scroll-fab-reversed] TEMP diagnostic — capture BOTH FABs'
@@ -5789,8 +5796,8 @@ fun ChatScreen(
                 // [T-chat-progress-rail] One tick per user message on the right
                 // edge; tap a tick to jump there, or press and drag along the
                 // rail to scrub with a preview bubble ([T-chat-rail-scrub]).
-                // Kept clear of the header at the top and of the two scroll
-                // buttons at the bottom. Both inputs are lambdas so this
+                // Kept clear of the two scroll buttons at the bottom (the chat
+                // area already starts below the header). Both inputs are lambdas so this
                 // screen is not recomposed by them.
                 ChatProgressRail(
                     markers = { railMarkers.value },
@@ -5800,12 +5807,26 @@ fun ChatScreen(
                         // A browse action, like the up-button: do not let
                         // streaming pull the viewport back down afterwards.
                         userScrolledAway = true
+                        // [T-coding-m13-rail] A message above the loaded part
+                        // of a long chat: load up to it, then jump.
+                        if (viewModel.showOlderMessagesThrough(id)) {
+                            awaitChatProgressRailRow(listState, id) { flatRowIndexByKey.value }
+                        }
                         scrollToUserMessage(id)
                     },
-                    replyPreview = { id, nextId -> chatProgressReplyPreview(messages, id, nextId) },
+                    replyPreview = { id, nextId ->
+                        chatProgressReplyPreview(
+                            if (hasOlderMessages) viewModel.messages.value else messages, id, nextId,
+                        )
+                    },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .padding(top = 96.dp, bottom = 190.dp, end = fabEndInset)
+                        // [T-coding-m13-rail] Was top = 96.dp, bottom = 190.dp.
+                        .padding(
+                            top = ChatProgressRailTopGap,
+                            bottom = chatProgressRailBottomGap(lastToolBlocks.isNotEmpty()),
+                            end = fabEndInset,
+                        )
                         .fillMaxHeight(),
                 )
 
