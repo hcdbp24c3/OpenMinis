@@ -1236,14 +1236,26 @@ class SkillRepository(private val context: Context) {
     // -- Bundled Skills --
 
     private fun installBundledSkills() {
-        val bundledId = "skill-creator"
-        val bundledVersion = "2.0.0"
+        installBundledSkill("skill-creator", "2.0.0", SKILL_CREATOR_CONTENT)
+        // [T-coding-m13-subagent-define] The guide for subagent_define. Own
+        // runCatching: a failure here must not look like skill-creator failing.
+        runCatching {
+            installBundledSkill(
+                com.openminis.app.agent.SubAgentCreatorSkill.ID,
+                com.openminis.app.agent.SubAgentCreatorSkill.VERSION,
+                com.openminis.app.agent.SubAgentCreatorSkill.CONTENT,
+            )
+        }.onFailure { Log.e(TAG, "bundled skill subagent-creator failed: ${it.message}") }
+    }
+
+    /** [T-coding-m13-subagent-define] One bundled skill; the body is what installBundledSkills did for skill-creator. */
+    private fun installBundledSkill(bundledId: String, bundledVersion: String, content: String) {
         val existing = _skills.value.find { it.id == bundledId }
 
         // Skip if local version is same or newer
         if (existing != null && existing.version >= bundledVersion) return
 
-        val parsed = parseSkillMd(SKILL_CREATOR_CONTENT) ?: return
+        val parsed = parseSkillMd(content) ?: return
         if (existing != null) {
             // Upgrade existing
             val updated = existing.copy(

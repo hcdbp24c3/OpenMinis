@@ -145,6 +145,8 @@ fun SubAgentsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                         SubAgentRosterRow(
                             name = def.displayName(context),
                             isBuiltIn = def.isBuiltIn,
+                            // [T-coding-m13-subagent-define] Marks a row the assistant created.
+                            agentMade = !def.isBuiltIn && com.openminis.app.agent.AgentMadeSubAgents.isAgentMade(context, def.id),
                             description = def.displayDescription(context),
                             modelLabel = def.modelGroupId?.let { repo.group(it)?.name }
                                 ?: stringResource(R.string.sub_agent_model_auto),
@@ -219,6 +221,8 @@ fun SubAgentsScreen(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 )
             }
         }
+        // [T-coding-m13-subagent-define] The switch for sub agents the assistant creates itself.
+        AgentMadeSubAgentsSwitchSection()
         }
     }
 }
@@ -487,12 +491,19 @@ fun SubAgentDetailScreen(agentId: String, onBack: () -> Unit) {
         }
 
         if (!original.isBuiltIn && !isDraft) {
+            // [T-coding-m13-subagent-define] Tool allowlist of a sub agent the assistant created (nothing for others).
+            AgentMadeSubAgentDetailSection(agentId)
             SettingsSection {
                 SettingsValueRow(
                     title = stringResource(R.string.sub_agent_delete),
                     value = "",
                     valueColor = MaterialTheme.colorScheme.error,
-                    onClick = { repo.deleteSubAgent(agentId); onBack() },
+                    onClick = {
+                        repo.deleteSubAgent(agentId)
+                        // [T-coding-m13-subagent-define] Its agent-made record goes with it.
+                        com.openminis.app.agent.AgentMadeSubAgents.forget(context, agentId)
+                        onBack()
+                    },
                     showDivider = false,
                 )
             }
@@ -567,6 +578,8 @@ private fun SubAgentRosterRow(
     modelLabel: String,
     onClick: () -> Unit,
     showDivider: Boolean,
+    // [T-coding-m13-subagent-define]
+    agentMade: Boolean = false,
 ) {
     Column(
         Modifier
@@ -614,6 +627,8 @@ private fun SubAgentRosterRow(
                         .padding(horizontal = 6.dp, vertical = 1.dp),
                 )
             }
+            // [T-coding-m13-subagent-define]
+            if (agentMade) AgentMadeBadge()
         }
         if (description.isNotEmpty()) {
             Text(

@@ -2527,7 +2527,9 @@ class ChatViewModel(
      */
     private val agentTools: List<AgentToolDefinition>
         // [T-coding-m3-plan] Plan mode takes the file-writing tools out of the schema.
-        get() = com.openminis.app.agent.PlanMode.filterTools(context, fsSessionId, AgentTools.makeAgentTools(
+        // [T-coding-m13-subagent-define] Outermost: an agent-made sub agent keeps
+        // only its allowlisted tools; the main conversation gains subagent_define.
+        get() = com.openminis.app.tools.SubAgentDefineTool.adjustTools(context, isHelper, helperConfig?.agentName, { providerRepository.subAgents }, com.openminis.app.agent.PlanMode.filterTools(context, fsSessionId, AgentTools.makeAgentTools(
             // [T-android-vision-group / GH#182] The main model's own vision
             // capability. When false but a Vision Group is configured, read_image
             // is still exposed and routes through the group (see
@@ -2553,9 +2555,10 @@ class ChatViewModel(
             // not cached), so renaming a sub agent takes effect on the next
             // request and the enum can never advertise a name the resolver
             // would reject.
-            rosterNames = providerRepository.subAgents.map { it.name },
+            // [T-coding-m13-subagent-define] Agent-made rows are not offered while their switch is off.
+            rosterNames = com.openminis.app.agent.AgentMadeSubAgents.offeredRoster(context, providerRepository.subAgents).map { it.name },
             userAskExposed = userAskExposedThisRun,
-        ))
+        )))
 
     /**
      * [T-sub-agents-resume] Restart sub agent runs the app lost when it was
@@ -3117,7 +3120,8 @@ class ChatViewModel(
         if (isHelper) return ""
         if (!com.openminis.app.tools.AgentToolSwitch.AGENTS.isEnabled(context)) return ""
         return com.openminis.app.agent.jobs.HelperRunner.subAgentRosterSection(
-            roster = providerRepository.subAgents,
+            // [T-coding-m13-subagent-define] Same filtered roster as the schema's enum.
+            roster = com.openminis.app.agent.AgentMadeSubAgents.offeredRoster(context, providerRepository.subAgents),
             groupName = { id -> providerRepository.group(id)?.name },
         )
     }
@@ -14291,6 +14295,12 @@ class ChatViewModel(
         com.openminis.app.agent.PlanMode.refusal(context, fsSessionId, name, argsJson)?.let {
             return ToolExecutionResult(it, false, toolTitle = toolTitle)
         }
+        // [T-coding-m13-subagent-define] An agent-made sub agent's tool allowlist
+        // is enforced here too, not only by the schema: a call to a tool it was
+        // never offered must not run.
+        com.openminis.app.agent.AgentMadeSubAgents.callRefusal(context, helperConfig?.agentName, { providerRepository.subAgents }, name)?.let {
+            return ToolExecutionResult(it, false, toolTitle = toolTitle)
+        }
         // [T-coding-m3-shadow] Snapshot the project before the turn's first
         // change, so the turn can be reviewed and reverted as a whole.
         com.openminis.app.agent.ShadowGit.beforeTool(context, activeSessionId, fsSessionId, name, argsJson)
@@ -14307,6 +14317,10 @@ class ChatViewModel(
             // a sub agent has no screen and is refused.
             com.openminis.app.tools.ShowPanelTool.NAME ->
                 com.openminis.app.tools.ShowPanelTool.execute(argsJson, activeSessionId, isSubAgent = helperConfig != null)
+            // [T-coding-m13-subagent-define] The main agent defines its own sub
+            // agent; refused for a sub agent and when the switch is off.
+            com.openminis.app.tools.SubAgentDefineTool.NAME ->
+                com.openminis.app.tools.SubAgentDefineTool.execute(argsJson, context, providerRepository, isSubAgent = helperConfig != null)
             FileReadTool.NAME -> {
                 val result = FileReadTool.execute(argsJson, fsSessionId, context)
                 // Record skill usage when SKILL.md under /var/minis/skills/<id>/ is read.
@@ -14581,6 +14595,8 @@ class ChatViewModel(
                     "Available: ${roster.joinToString(", ") { it.name }}. " +
                     "Omit `agent` to use the general one.",
             )
+        // [T-coding-m13-subagent-define] Agent-made sub agents do not start while their switch is off.
+        com.openminis.app.agent.AgentMadeSubAgents.launchRefusal(context, subAgent)?.let { return reject("agent_made_disabled", it) }
         val parentSid = activeSessionId
         val registry = com.openminis.app.agent.jobs.AgentJobRegistry
         // [T-sub-agents-queue] A delegation arriving back FROM the queue has
