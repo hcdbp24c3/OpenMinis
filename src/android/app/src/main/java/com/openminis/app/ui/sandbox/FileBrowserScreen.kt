@@ -88,6 +88,13 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.openminis.app.ui.components.MinisTextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import com.openminis.app.ui.components.safeLaunchPicker
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,6 +109,49 @@ fun FileBrowserScreen(
     // scope so the dropdown can dismiss before the bottom-sheet appears.
     var webAppSheetSource by remember { mutableStateOf<com.openminis.app.webapp.WebAppSource.HostFile?>(null) }
 
+    // [fork: files-download] Multi-select and download to the phone's storage.
+    val context = LocalContext.current
+    val selection by viewModel.selection.collectAsState()
+    val exportState by viewModel.exportState.collectAsState()
+    val selectedItems = remember(selection.keys, state.items) {
+        state.items.filter { it.file.absolutePath in selection.keys }
+    }
+    // What the "zip or folder?" question is about, and the bulk-delete confirmation.
+    var downloadChoice by remember { mutableStateOf<List<ExportRoot>?>(null) }
+    var bulkDeleteTarget by remember { mutableStateOf<List<FileItem>?>(null) }
+    // "Save as" for one file or one zip; the folder picker for a file-by-file copy.
+    val saveDocumentLauncher = rememberLauncherForActivityResult(SaveDocumentContract()) { uri ->
+        viewModel.onExportDestination(context.contentResolver, uri, isTree = false)
+    }
+    val saveFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        viewModel.onExportDestination(context.contentResolver, uri, isTree = true)
+    }
+    // One plain file goes straight to "Save as"; a folder or several items ask
+    // "zip or folder?" first.
+    val startDownload: (List<FileItem>) -> Unit = { items ->
+        val single = items.singleOrNull()
+        if (single != null && !single.isDirectory) {
+            viewModel.setPendingExport(PendingExport.SingleFile(single.file, single.name))
+            val request = SaveDocumentRequest(FileExporter.mimeOf(single.name), ExportNames.safeName(single.name))
+            if (!saveDocumentLauncher.safeLaunchPicker(request, context, "FileBrowser")) viewModel.dropPendingExport()
+        } else if (items.isNotEmpty()) {
+            downloadChoice = viewModel.exportRoots(items)
+        }
+    }
+    val shareSelected: () -> Unit = {
+        val files = selectedItems.filter { !it.isDirectory }
+        when (ShareRoute.of(files.size, selectedItems.size - files.size)) {
+            ShareRoute.NONE -> Unit
+            ShareRoute.SINGLE -> shareFile(context, files[0])
+            ShareRoute.MULTIPLE -> FileExporter.shareFiles(context, files.map { it.file })
+            ShareRoute.ZIP -> viewModel.shareAsZip(
+                context.cacheDir,
+                viewModel.exportRoots(selectedItems),
+                ExportNames.zipFileName(selectedItems.map { it.name }, viewModel.currentFolderName()),
+            )
+        }
+    }
+
     // When navigated into a subdirectory, the top-bar back button and the
     // system back gesture both pop one directory level first. The
     // ViewModel's `goBack()` returns `false` when we're already at the
@@ -115,17 +165,46 @@ fun FileBrowserScreen(
     }
 
     BackHandler(enabled = true, onBack = handleBack)
+    // [fork: files-download] Registered after the handler above, so while a
+    // selection is open the system back closes the selection first.
+    BackHandler(enabled = selection.active) { viewModel.clearSelection() }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.filebrowser_title)) },
+                title = {
+                    Text(
+                        if (selection.active) FileSelection.title(selectedItems.size)
+                        else stringResource(R.string.filebrowser_title),
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = handleBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                    if (selection.active) {
+                        IconButton(onClick = { viewModel.clearSelection() }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancel selection")
+                        }
+                    } else {
+                        IconButton(onClick = handleBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                        }
                     }
                 },
                 actions = {
+                    if (selection.active) {
+                        // [fork: files-download] Select all, download, share, delete.
+                        FileSelectionActions(
+                            selectedCount = selectedItems.size,
+                            fileCount = selectedItems.count { !it.isDirectory },
+                            allSelected = FileSelection.allSelected(
+                                selection.keys,
+                                state.items.map { it.file.absolutePath },
+                            ),
+                            onToggleAll = { viewModel.toggleSelectAll() },
+                            onDownload = { startDownload(selectedItems) },
+                            onShare = shareSelected,
+                            onDelete = { bulkDeleteTarget = selectedItems },
+                        )
+                    } else {
                     // [T-filebrowser-quick-exit] One tap out from any depth.
                     // The back arrow still pops one folder at a time; this
                     // only appears once the user is below the entry folder
@@ -147,7 +226,10 @@ fun FileBrowserScreen(
                         onToggleDirection = { viewModel.setSort(ascending = !state.sortAscending) },
                         onToggleFoldersFirst = { viewModel.setSort(foldersFirst = !state.foldersFirst) },
                         onToggleShowHidden = { viewModel.setShowHidden(!state.showHidden) },
+                        onSelect = { viewModel.startSelection() },
+                        onDownloadFolder = { downloadChoice = listOf(viewModel.currentFolderRoot()) },
                     )
+                    }
                 },
             )
         },
@@ -206,13 +288,22 @@ fun FileBrowserScreen(
                             FileItemRow(
                                 item = item,
                                 currentLinuxPath = state.currentLinuxPath,
+                                selecting = selection.active,
+                                selected = item.file.absolutePath in selection.keys,
                                 onClick = {
-                                    if (item.isDirectory) {
+                                    if (selection.active) {
+                                        viewModel.toggleSelected(item)
+                                    } else if (item.isDirectory) {
                                         viewModel.navigateTo(item)
                                     } else {
                                         onPreviewFile(item)
                                     }
                                 },
+                                // [fork: files-download] Long-press starts a
+                                // selection; the row's menu is on its "More" button.
+                                onLongClick = { viewModel.toggleSelected(item) },
+                                onSelect = { viewModel.startSelection(item) },
+                                onDownload = { startDownload(listOf(item)) },
                                 onDelete = { deleteTarget = item },
                                 onAddToHome = { source -> webAppSheetSource = source },
                             )
@@ -243,6 +334,62 @@ fun FileBrowserScreen(
                 MinisTextButton(onClick = { deleteTarget = null }) {
                     Text(stringResource(R.string.cancel))
                 }
+            },
+        )
+    }
+
+    // [fork: files-download] "Zip or folder?", the bulk-delete confirmation and
+    // the download's progress / result.
+    downloadChoice?.let { roots ->
+        DownloadChoiceDialog(
+            itemCount = roots.size,
+            onZip = {
+                downloadChoice = null
+                viewModel.setPendingExport(PendingExport.Zip(roots))
+                val request = SaveDocumentRequest(
+                    FileExporter.ZIP_MIME,
+                    ExportNames.zipFileName(roots.map { it.name }, viewModel.currentFolderName()),
+                )
+                if (!saveDocumentLauncher.safeLaunchPicker(request, context, "FileBrowser")) viewModel.dropPendingExport()
+            },
+            onFolder = {
+                downloadChoice = null
+                viewModel.setPendingExport(PendingExport.Folder(roots))
+                if (!saveFolderLauncher.safeLaunchPicker(null, context, "FileBrowser")) viewModel.dropPendingExport()
+            },
+            onDismiss = { downloadChoice = null },
+        )
+    }
+    bulkDeleteTarget?.let { items ->
+        BulkDeleteDialog(
+            fileCount = items.count { !it.isDirectory },
+            folderCount = items.count { it.isDirectory },
+            onConfirm = {
+                bulkDeleteTarget = null
+                viewModel.deleteItems(items)
+            },
+            onDismiss = { bulkDeleteTarget = null },
+        )
+    }
+    // A zip made for sharing that came out whole goes straight to the share
+    // sheet; one with exceptions shows its result first.
+    val readyZip = (exportState as? FileExportUiState.Finished)
+        ?.takeIf { it.result.clean }
+        ?.shareZip
+    LaunchedEffect(readyZip) {
+        if (readyZip != null) {
+            viewModel.dismissExport()
+            FileExporter.shareZip(context, readyZip)
+        }
+    }
+    exportState?.takeIf { readyZip == null }?.let { export ->
+        FileExportDialog(
+            state = export,
+            onCancel = { viewModel.cancelExport() },
+            onDismiss = { viewModel.dismissExport() },
+            onShareZip = { zip ->
+                viewModel.dismissExport()
+                FileExporter.shareZip(context, zip)
             },
         )
     }
@@ -452,7 +599,12 @@ private val ROW_TEXT_START = ROW_PADDING_H + ROW_TILE + ROW_TILE_GAP
 private fun FileItemRow(
     item: FileItem,
     currentLinuxPath: String?,
+    selecting: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
     onDelete: () -> Unit,
     onAddToHome: (com.openminis.app.webapp.WebAppSource.HostFile) -> Unit,
 ) {
@@ -466,22 +618,40 @@ private fun FileItemRow(
     // "More" button (iOS feeds .contextMenu and the More menu from one list).
     var menuExpanded by remember(item.file.absolutePath) { mutableStateOf(false) }
     val context = LocalContext.current
-
     // [T-android-file-context-copy-abs-path] The file's Linux (PRoot) absolute
     // path = current dir's linux path + name. Falls back to the host absolute
     // path when this browser isn't rooted under a bind mount (raw host view).
     val absolutePath = currentLinuxPath?.let { "${it.trimEnd('/')}/${item.name}" }
         ?: item.file.absolutePath
 
+    // [fork: files-download] The row's menu, for the More button of a file or a folder.
+    val rowMenu: @Composable () -> Unit = {
+        FileRowMenu(
+            expanded = menuExpanded,
+            onDismiss = { menuExpanded = false },
+            item = item,
+            absolutePath = absolutePath,
+            isHtml = isHtml,
+            onSelect = onSelect,
+            onDownload = onDownload,
+            onDelete = onDelete,
+            onAddToHome = onAddToHome,
+        )
+    }
+
     Box {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (selected) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                else Modifier,
+            )
             .combinedClickable(
                 onClick = onClick,
-                // [T-android-file-context-copy-abs-path] Long-press opens the
-                // file context menu, the same one as the "More" button.
-                onLongClick = { menuExpanded = true },
+                // [fork: files-download] Long-press ticks the row (starting a
+                // selection); the context menu stays on the "More" button.
+                onLongClick = onLongClick,
             )
             .padding(start = ROW_PADDING_H, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -514,7 +684,26 @@ private fun FileItemRow(
             }
         }
 
-        if (item.isDirectory) {
+        if (selecting) {
+            // [fork: files-download] While selecting, the row shows only its tick.
+            Icon(
+                if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                contentDescription = if (selected) "Selected" else "Not selected",
+                modifier = Modifier.padding(end = 12.dp).size(24.dp),
+                tint = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            )
+        } else if (item.isDirectory) {
+            // [fork: files-download] Folders get the "More" button too: their
+            // menu used to open on long-press, which now starts a selection.
+            Box {
+                RowActionButton(
+                    icon = Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.filebrowser_more_action),
+                    onClick = { menuExpanded = true },
+                )
+                rowMenu()
+            }
             // A softer chevron than the name's color (iOS: tertiary, semibold).
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -531,15 +720,7 @@ private fun FileItemRow(
                     contentDescription = stringResource(R.string.filebrowser_more_action),
                     onClick = { menuExpanded = true },
                 )
-                FileRowMenu(
-                    expanded = menuExpanded,
-                    onDismiss = { menuExpanded = false },
-                    item = item,
-                    absolutePath = absolutePath,
-                    isHtml = isHtml,
-                    onDelete = onDelete,
-                    onAddToHome = onAddToHome,
-                )
+                rowMenu()
             }
             RowActionButton(
                 icon = Icons.Filled.Share,
@@ -547,18 +728,6 @@ private fun FileItemRow(
                 onClick = { shareFile(context, item) },
             )
         }
-    }
-    if (item.isDirectory) {
-        // Folders have no More button; their long-press menu anchors on the row.
-        FileRowMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
-            item = item,
-            absolutePath = absolutePath,
-            isHtml = false,
-            onDelete = onDelete,
-            onAddToHome = onAddToHome,
-        )
     }
     } // anchoring Box
 }
@@ -633,11 +802,30 @@ private fun FileRowMenu(
     item: FileItem,
     absolutePath: String,
     isHtml: Boolean,
+    onSelect: () -> Unit,
+    onDownload: () -> Unit,
     onDelete: () -> Unit,
     onAddToHome: (com.openminis.app.webapp.WebAppSource.HostFile) -> Unit,
 ) {
     val context = LocalContext.current
     com.openminis.app.ui.components.MinisMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        // [fork: files-download] Save to the phone; start a selection from this row.
+        DropdownMenuItem(
+            text = { Text("Download") },
+            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onDownload()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text("Select") },
+            leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onSelect()
+            },
+        )
         DropdownMenuItem(
             text = { Text(stringResource(R.string.filebrowser_copy_abs_path)) },
             leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
@@ -762,6 +950,8 @@ private fun MoreMenu(
     onToggleDirection: () -> Unit,
     onToggleFoldersFirst: () -> Unit,
     onToggleShowHidden: () -> Unit,
+    onSelect: () -> Unit,
+    onDownloadFolder: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -769,6 +959,24 @@ private fun MoreMenu(
             Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.filebrowser_more_action))
         }
         com.openminis.app.ui.components.MinisMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            // [fork: files-download] Start a selection; download the folder shown.
+            DropdownMenuItem(
+                text = { Text("Select") },
+                leadingIcon = { Icon(Icons.Filled.Checklist, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onSelect()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("Download this folder") },
+                leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                onClick = {
+                    expanded = false
+                    onDownloadFolder()
+                },
+            )
+            HorizontalDivider()
             // Display options — sort key choices first so the most
             // frequent toggle (sort) is the closest tap.
             for (key in FileSortKey.entries) {
