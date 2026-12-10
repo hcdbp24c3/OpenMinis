@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openminis.app.ui.components.safeLaunchPicker
 import com.openminis.app.plugins.PluginBundle
 import com.openminis.app.plugins.PluginException
 import com.openminis.app.plugins.PluginSources
@@ -360,7 +361,11 @@ fun PluginsScreen(onBack: () -> Unit) {
                         subtitle = "Pick a .zip from this device",
                         onClick = {
                             showInstall = false
-                            zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                            zipPicker.safeLaunchPicker(
+                                arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+                                context,
+                                "PluginsScreen",
+                            )
                         },
                         showChevron = false,
                     )
