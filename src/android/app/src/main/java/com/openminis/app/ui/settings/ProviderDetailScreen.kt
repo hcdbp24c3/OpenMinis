@@ -724,9 +724,15 @@ fun ProviderDetailScreen(
             isDestructive = true,
             onConfirm = {
                 deleted = true
-                providerRepository.removeInstance(instanceId)
-                AppLogger.info(TAG, "Deleted provider instance ${instance.id} (${instance.label})")
                 showDeleteDialog = false
+                // [T-coding-m10-provider-delete-async] Queue the delete and
+                // leave at once. The synchronous call rewrote the whole
+                // provider store on the main thread (and could wait behind a
+                // model refresh holding the config lock), which froze the app
+                // on a provider with thousands of models. The provider list
+                // hides the row immediately via deletingInstanceIds.
+                providerRepository.removeInstanceAsync(instanceId)
+                AppLogger.info(TAG, "Deleting provider instance ${instance.id} (${instance.label})")
                 onBack()
             },
         )

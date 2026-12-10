@@ -72,9 +72,35 @@ fun ProviderListScreen(
     onVoiceServiceClick: (String) -> Unit = {},
 ) {
     val config by providerRepository.config.collectAsState()
-    val instances = config.instances
+    // [T-coding-m10-provider-delete-async] A provider whose deletion is still
+    // being persisted in the background is hidden right away.
+    val deletingInstanceIds by providerRepository.deletingInstanceIds.collectAsState()
+    val instances = com.openminis.app.data.repository.PendingInstanceDeletes.withoutPending(
+        config.instances,
+        deletingInstanceIds,
+    ) { it.id }
+    // [T-coding-m10-provider-delete-async] Visible-model count per provider in
+    // ONE pass per config change. Each row used to call visibleEntries(id).size,
+    // which filters and release-rank-sorts the whole entry list just to count
+    // it - once per row, on every recomposition of this list.
+    val visibleModelCounts = remember(config) {
+        val counts = HashMap<String, Int>()
+        for (entry in config.modelEntries) {
+            if (!entry.isHidden) {
+                counts[entry.providerInstanceId] = (counts[entry.providerInstanceId] ?: 0) + 1
+            }
+        }
+        counts
+    }
     val groupedInstances = instances.groupBy { it.providerType }
     val context = LocalContext.current
+    // [T-coding-m10-provider-delete-async] A background delete that threw: say
+    // so (the row has already come back, since its id is no longer pending).
+    androidx.compose.runtime.LaunchedEffect(providerRepository) {
+        providerRepository.instanceDeleteFailures.collect { label ->
+            Toast.makeText(context, "Could not delete provider \"$label\"", Toast.LENGTH_LONG).show()
+        }
+    }
 
     var showMenu by remember { mutableStateOf(false) }
     var graceDays by remember { mutableStateOf(ModelAbsenceGrace.days(context)) }
@@ -202,7 +228,7 @@ fun ProviderListScreen(
                         },
                     ) { index, instance, isDragging ->
                         key(instance.id) {
-                            val modelCount = providerRepository.visibleEntries(instance.id).size
+                            val modelCount = visibleModelCounts[instance.id] ?: 0
                             val apiKey = providerRepository.loadApiKey(instance.id)
                             // Mirrors iOS `isConfigured` on ProviderInstancesView:
                             // for OAuth providers, having a manual bearer token OR
@@ -455,12 +481,15 @@ fun ProviderListScreen(
             confirmText = stringResource(R.string.common_delete),
             isDestructive = true,
             onConfirm = {
-                providerRepository.removeInstance(target.id)
+                instanceToDelete = null
+                // [T-coding-m10-provider-delete-async] Non-blocking: the row
+                // disappears at once (deletingInstanceIds) and the store is
+                // rewritten in the background. See removeInstanceAsync.
+                providerRepository.removeInstanceAsync(target.id)
                 AppLogger.info(
                     "ProviderList",
-                    "Deleted provider instance ${target.id} (${target.label}) via swipe",
+                    "Deleting provider instance ${target.id} (${target.label}) via swipe",
                 )
-                instanceToDelete = null
             },
         )
     }

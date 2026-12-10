@@ -940,6 +940,59 @@ class ProviderRepository(private val context: Context) {
         }
     }
 
+    // [T-coding-m10-provider-delete-async] Ids whose removal is queued or
+    // running. The provider list hides them at once; a model refresh that is
+    // still in flight for one of them skips its write.
+    private val pendingInstanceDeletes = PendingInstanceDeletes()
+    val deletingInstanceIds: StateFlow<Set<String>> get() = pendingInstanceDeletes.ids
+
+    // [T-coding-m10-provider-delete-async] Labels of providers whose background
+    // removal threw. Collected by the provider list to tell the user; the row
+    // comes back by itself because the id leaves [deletingInstanceIds].
+    private val _instanceDeleteFailures =
+        kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val instanceDeleteFailures: kotlinx.coroutines.flow.SharedFlow<String> = _instanceDeleteFailures
+
+    /**
+     * [T-coding-m10-provider-delete-async] Delete [instanceId] without
+     * blocking the caller. Returns false when that deletion is already
+     * running.
+     *
+     * The synchronous delete rewrites the whole provider store under
+     * configLock: JSON-encode every remaining entry, hash it, delete and
+     * re-insert every Room row, decode it all back, then a prefs commit() that
+     * rewrites the mirror file. Called from a click handler, as it was, that
+     * work - plus any wait for configLock while a model refresh of a
+     * multi-thousand-model gateway holds it - ran on the main thread and froze
+     * the app.
+     *
+     * Same mechanism and ordering as [updateEntryAsync]: the unchanged
+     * synchronous mutator runs on the repository's IO scope. It takes
+     * configLock for its whole read-modify-write, so it is serialised against
+     * every other config writer exactly as before (no lost update: it starts
+     * from the config as it is when the lock is acquired), and the main thread
+     * no longer takes the lock on this path at all.
+     */
+    fun removeInstanceAsync(instanceId: String): Boolean {
+        if (!pendingInstanceDeletes.begin(instanceId)) return false
+        val label = _config.value.instances.firstOrNull { it.id == instanceId }?.label ?: instanceId
+        loadScope.launch {
+            try {
+                removeInstance(instanceId)
+            } catch (e: Exception) {
+                android.util.Log.e(
+                    "ProviderRepo",
+                    "[ProviderStore] background delete of instance $instanceId failed: ${e.message}",
+                    e,
+                )
+                _instanceDeleteFailures.tryEmit(label)
+            } finally {
+                pendingInstanceDeletes.end(instanceId)
+            }
+        }
+        return true
+    }
+
     /**
      * [T-android-image-endpoint-mode] Persist the endpoint that last worked for
      * `auto`-mode image generation on [instanceId]. Called by
@@ -1218,6 +1271,22 @@ class ProviderRepository(private val context: Context) {
 
     fun replaceEntries(instanceId: String, models: List<LLMModel>) = synchronized(configLock) {
         ensureConfigLoaded()
+        // [T-coding-m10-provider-delete-async] A refresh that was already in
+        // flight when its provider was deleted must not write. Its entries
+        // would come back as orphans (entries whose instance no longer exists),
+        // and while the delete is still queued it would spend seconds under
+        // configLock rewriting thousands of rows that are about to be removed.
+        // Checked under configLock, so it cannot interleave with the delete.
+        if (pendingInstanceDeletes.isPending(instanceId) ||
+            _config.value.instances.none { it.id == instanceId }
+        ) {
+            android.util.Log.i(
+                "ProviderRepo",
+                "[ModelList] replaceEntries skipped: instance $instanceId is deleted or being deleted " +
+                    "(models=${models.size})",
+            )
+            return@synchronized
+        }
         // Hot path for concurrent autoRefreshModels coroutines (one per
         // enabled instance) — without this lock, two replaceEntries() calls
         // race on the shared config.modelEntries ArrayList. The working copy
@@ -2613,6 +2682,13 @@ class ProviderRepository(private val context: Context) {
         val seeds = instance.credentialType == ProviderCredential.oauth || !isThirdPartyOpenAICompat(instance)
         if (!seeds) return@synchronized
         val config = workingCopy()
+        // [T-coding-m10-provider-delete-async] Same guard as replaceEntries:
+        // [instance] is the caller's snapshot and may have been deleted since.
+        if (pendingInstanceDeletes.isPending(instance.id) ||
+            config.instances.none { it.id == instance.id }
+        ) {
+            return@synchronized
+        }
         val have = config.modelEntries.filter { it.providerInstanceId == instance.id }.map { it.baseModel.id }.toSet()
         val missing = instance.providerType.builtInModels.filter { it.id !in have }
         if (missing.isEmpty()) return@synchronized
