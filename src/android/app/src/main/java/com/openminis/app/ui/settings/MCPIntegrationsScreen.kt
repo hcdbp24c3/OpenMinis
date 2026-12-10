@@ -92,6 +92,8 @@ fun MCPIntegrationsScreen(
     // mode (matches iOS). null = the sheet is for adding a new server.
     var editServer by remember { mutableStateOf<MCPRepository.MCPServerConfig?>(null) }
     var deleteId by remember { mutableStateOf<String?>(null) }
+    // [T-coding-m13-mcp-test] Id of the server whose test sheet is open.
+    var testServerId by remember { mutableStateOf<String?>(null) }
 
     SettingsScaffold(
         title = stringResource(R.string.mcp_title),
@@ -150,7 +152,8 @@ fun MCPIntegrationsScreen(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(14.dp),
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                // [T-coding-m13-mcp-test] Test this saved server.
+                                McpTestButton(onClick = { testServerId = server.id })
                                 SettingsSwitch(
                                     checked = server.enabled,
                                     onCheckedChange = { mcpRepository.setEnabled(server.id, it) },
@@ -171,6 +174,18 @@ fun MCPIntegrationsScreen(
             editServer = null,
             onDismiss = { showAddSheet = false },
             onRequestDelete = {},
+        )
+    }
+
+    // [T-coding-m13-mcp-test] The test sheet, for the entry as it is saved now.
+    servers.firstOrNull { it.id == testServerId }?.let { server ->
+        McpTestSheet(
+            server = server,
+            onDismiss = { testServerId = null },
+            onEditServer = {
+                testServerId = null
+                editServer = server
+            },
         )
     }
 
