@@ -3865,7 +3865,15 @@ class ChatViewModel(
     } + com.openminis.app.agent.CodingCommands.ALL.map { c ->
         // [T-coding-m5-commands] Prompt commands: a tap fills the message box.
         SlashCommand(id = c.id, icon = Icons.Outlined.Build, title = c.title, subtitle = c.subtitle)
-    }
+    } + listOf(
+        // [T-coding-m13-study] /study <source>: a prompt command that takes an argument.
+        SlashCommand(
+            id = com.openminis.app.agent.StudyCommand.ID,
+            icon = Icons.Outlined.Extension,
+            title = com.openminis.app.agent.StudyCommand.TITLE,
+            subtitle = com.openminis.app.agent.StudyCommand.SUBTITLE,
+        ),
+    )
 
     // [T-android-split-chat] filteredSlashCommands / updateSlashMenuState /
     // showSlashMenuOverInput / dismissSlashMenu / slashMenuSetSelectedIndex moved
@@ -3942,6 +3950,13 @@ class ChatViewModel(
         savedInputBeforeSlash = null
         _showSlashMenu.value = false
         _slashMenuSelectedIndex.value = -1
+
+        // [T-coding-m13-study] Fills the message box with the study prompt; what
+        // the user had typed becomes the source, else the caret waits after "Source: ".
+        com.openminis.app.agent.StudyCommand.composerText(cmd.id, saved)?.let { filled ->
+            _pendingCaret.value = filled.length
+            return filled
+        }
 
         // [T-coding-m5-commands] A prompt command only fills the message box; the
         // user reads it, edits it if needed, and sends it.
@@ -4069,6 +4084,15 @@ class ChatViewModel(
         if (trimmed.isEmpty()) return false
         val first = trimmed[0]
         if (first != '/' && first != '／') return false
+        // [T-coding-m13-study] A bare "/study" gets the usage line (and
+        // "/study <source>" the off notice when self-learning is off) instead of
+        // a model turn. "/study <source>" otherwise falls through and is sent.
+        com.openminis.app.agent.StudyCommand.localReply(
+            trimmed, com.openminis.app.agent.SelfLearning.isEnabled(context),
+        )?.let { reply ->
+            appendSystemInfo(text = reply, iconKind = "study")
+            return true
+        }
         val name = trimmed.drop(1).lowercase()
         val cmd = availableSlashCommands.firstOrNull { it.title.lowercase() == name }
             ?: return false

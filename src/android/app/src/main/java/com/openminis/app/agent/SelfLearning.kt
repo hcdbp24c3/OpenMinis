@@ -93,7 +93,9 @@ object SelfLearning {
             "- Before creating, look at the skills listed to you: if one already covers the topic, patch it instead of adding a near-duplicate.\n" +
             "- When you follow a skill and a step is wrong, outdated or missing, fix it right away with skill_manage action \"patch\" and say in one line what you changed.\n" +
             "- Skills you created are yours to patch. A skill the user wrote or installed, and any existing skill that \"create\" would replace, is changed only after the user agreed in this conversation; only then pass user_approved_overwrite=true.\n" +
-            "- Never put secrets, tokens, passwords or personal data in a skill. Do not ask permission to save a new skill; mention a saved or patched skill in one line of your answer."
+            "- Never put secrets, tokens, passwords or personal data in a skill. Do not ask permission to save a new skill; mention a saved or patched skill in one line of your answer.\n" +
+            // [T-coding-m13-study] What a hand-typed /study <source> means.
+            StudyCommand.PROMPT_LINE
 
     /**
      * The block for the base prompt, with its leading blank line, or "" when
