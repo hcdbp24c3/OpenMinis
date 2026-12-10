@@ -138,6 +138,19 @@ internal fun ChatViewModel.filteredSlashCommands(): List<SlashCommand> {
         }
     }
     val sid = activeSessionId
+    // [T-coding-m13-commands] The user's own Markdown commands
+    // (<project>/.minis/commands/*.md and /var/minis/commands/*.md). A tap
+    // fills the message box, like the built-in prompt commands.
+    val customRows: List<SlashCommand> = com.openminis.app.agent.CustomCommands
+        .load(context, sid, customCommandReservedNames())
+        .map { c ->
+            SlashCommand(
+                id = c.id,
+                icon = Icons.Outlined.Build,
+                title = c.name,
+                subtitle = com.openminis.app.agent.CustomCommands.subtitle(c),
+            )
+        }
     val skillRows: List<SlashCommand> = skillRepository?.skills?.value
         ?.filter { skillRepository.isEnabledForSession(it.id, sid) }
         ?.sortedBy { it.name.lowercase() }
@@ -171,9 +184,16 @@ internal fun ChatViewModel.filteredSlashCommands(): List<SlashCommand> {
                 isMcp = true,
             )
         } ?: emptyList()
-    val all = base + skillRows + mcpRows
+    val all = base + customRows + skillRows + mcpRows
     return if (filter.isEmpty()) all else all.filter { it.title.lowercase().contains(filter) }
 }
+
+/**
+ * [T-coding-m13-commands] Names a custom command may not take: the titles of
+ * the built-in commands, lower-case.
+ */
+internal fun ChatViewModel.customCommandReservedNames(): Set<String> =
+    availableSlashCommands.map { it.title.lowercase() }.toSet()
 
 /**
  * Update slash-menu state based on composer text. Call from the composer's

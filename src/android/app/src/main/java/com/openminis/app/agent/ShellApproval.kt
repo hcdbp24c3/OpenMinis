@@ -21,6 +21,12 @@ import com.openminis.app.config.confirm.PendingConfigChangeItem
  * background — so the command rides it as a one-row change instead of growing a
  * second queue, dialog and notifier beside it.
  *
+ * [T-coding-m13-grants] In the careful mode a command that is not dangerous can
+ * be remembered: the dialog carries a second row, switched off by default,
+ * "Always allow `<prefix>` in this project". Switching it on before approving
+ * stores a [ShellGrants] grant, and later commands it covers run without
+ * asking. Dangerous commands never get that row and are never covered.
+ *
  * Only the agent's `shell_execute` comes through here. The in-app terminal is
  * the user typing, and is never gated.
  */
@@ -71,10 +77,46 @@ object ShellApproval {
         }
     }
 
-    fun pendingChange(command: String, verdict: CommandRisk.Verdict, dir: String): PendingConfigChange =
+    /** [T-coding-m13-grants] Row ids, so the answer is read by row and not by position. */
+    const val COMMAND_ITEM_ID = "shell-approval-command"
+    const val REMEMBER_ITEM_ID = "shell-approval-remember"
+
+    /**
+     * [T-coding-m13-grants] The optional second row of the dialog. It starts
+     * switched OFF: remembering is something the user opts into each time.
+     */
+    fun rememberItem(prefix: String, dir: String): PendingConfigChangeItem =
+        PendingConfigChangeItem(
+            id = REMEMBER_ITEM_ID,
+            displayName = "Always allow \"$prefix\"",
+            path = "in $dir, without asking again",
+            oldDisplay = "",
+            newDisplay = "Switch on to remember. Remove it later in Settings > Agent Tools.",
+            verb = "allow",
+            risk = ConfigRisk.NORMAL,
+            isApproved = false,
+        )
+
+    /** True when the user approved running the command itself (not merely the remember row). */
+    fun commandApproved(items: List<PendingConfigChangeItem>): Boolean {
+        val row = items.firstOrNull { it.id == COMMAND_ITEM_ID } ?: items.firstOrNull { it.id != REMEMBER_ITEM_ID }
+        return row != null && row.isApproved
+    }
+
+    /** True when the command was approved AND the remember row was switched on. */
+    fun rememberApproved(items: List<PendingConfigChangeItem>): Boolean =
+        commandApproved(items) && items.any { it.id == REMEMBER_ITEM_ID && it.isApproved }
+
+    fun pendingChange(
+        command: String,
+        verdict: CommandRisk.Verdict,
+        dir: String,
+        rememberPrefix: String? = null,
+    ): PendingConfigChange =
         PendingConfigChange(
             items = listOf(
                 PendingConfigChangeItem(
+                    id = COMMAND_ITEM_ID,
                     displayName = "Shell command",
                     path = "in $dir",
                     oldDisplay = "",
@@ -86,7 +128,14 @@ object ShellApproval {
                         ConfigRisk.SENSITIVE
                     },
                 ),
-            ),
+            ) + (
+                // Never for a dangerous command, whatever the caller passed.
+                if (rememberPrefix != null && verdict.level == CommandRisk.Level.NORMAL) {
+                    listOf(rememberItem(rememberPrefix, dir))
+                } else {
+                    emptyList()
+                }
+                ),
             caption = caption(command),
         )
 
@@ -116,15 +165,29 @@ object ShellApproval {
         command: String,
         dir: String,
         isSubAgent: Boolean,
+        grantDir: String? = null,
     ): String? {
         val risky = confirmRisky(context)
         val changes = confirmChanges(context)
         if (!risky && !changes) return null
         val verdict = CommandRisk.classify(command)
         if (!needsApproval(verdict.level, risky, changes)) return null
+        // [T-coding-m13-grants] A prefix the user chose to stop being asked about,
+        // for this project only. Dangerous commands never take this exit.
+        val canGrant = grantDir != null && verdict.level == CommandRisk.Level.NORMAL
+        val grants = if (canGrant) ShellGrants.list(context, grantDir!!) else emptyList()
+        if (canGrant && ShellGrants.isCovered(command, grants)) return null
         if (isSubAgent) return subAgentRefusal(verdict)
-        return when (val outcome = ConfigConfirmationGate.requestConfirmation(pendingChange(command, verdict, dir))) {
-            is ConfirmOutcome.Approved -> if (outcome.items.any { it.isApproved }) null else DECLINED_MESSAGE
+        val rememberPrefix = if (canGrant) ShellGrants.suggest(command, grants) else null
+        return when (val outcome = ConfigConfirmationGate.requestConfirmation(pendingChange(command, verdict, dir, rememberPrefix))) {
+            is ConfirmOutcome.Approved -> if (commandApproved(outcome.items)) {
+                if (rememberPrefix != null && rememberApproved(outcome.items)) {
+                    ShellGrants.add(context, grantDir!!, rememberPrefix)
+                }
+                null
+            } else {
+                DECLINED_MESSAGE
+            }
             ConfirmOutcome.Rejected -> DECLINED_MESSAGE
             ConfirmOutcome.TimedOut -> TIMED_OUT_MESSAGE
         }

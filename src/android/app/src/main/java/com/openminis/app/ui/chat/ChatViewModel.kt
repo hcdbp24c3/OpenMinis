@@ -3958,6 +3958,14 @@ class ChatViewModel(
             return filled
         }
 
+        // [T-coding-m13-commands] A custom Markdown command fills the message box too.
+        com.openminis.app.agent.CustomCommands.composerTextFor(
+            context, activeSessionId, cmd.id, saved, customCommandReservedNames(),
+        )?.let { filled ->
+            _pendingCaret.value = filled.length
+            return filled
+        }
+
         // [T-coding-m5-commands] A prompt command only fills the message box; the
         // user reads it, edits it if needed, and sends it.
         com.openminis.app.agent.CodingCommands.composerText(cmd.id, saved)?.let { filled ->
@@ -5960,27 +5968,9 @@ class ChatViewModel(
      * System prompt for the single-shot summarisation call. Matches iOS
      * wording so cross-device summaries stay stylistically aligned.
      */
-    private val compactSummarySystemPrompt: String = """
-        You are a context compaction engine. Your summary will REPLACE the original messages in the conversation context window. The agent will read your summary as past context, then proceed based on the user's NEXT message — your summary is background, not a standing work order. Write the summary in the same language the user used in the conversation.
-
-        MUST PRESERVE (never omit or shorten):
-        - All file paths, directory names, URLs, UUIDs, and identifiers — copy verbatim
-        - Commands executed and their outcomes (success/failure/output)
-        - What was requested and what was done (record as past events, not as ongoing goals)
-        - Key decisions made and their rationale
-        - Errors encountered and how they were resolved
-        - Important constraints, rules, or user preferences mentioned
-        - Any tool calls and their results that affect current state
-
-        STRUCTURE:
-        1. Start with a one-line description of what the conversation was about (use past tense — "User asked X, agent did Y", NOT "Goal: X").
-        2. Then a concise narrative of what happened, preserving technical details.
-        3. End with a "What had been done so far" section listing completed work — NOT a "todo" or "pending" list. Do not invent ongoing objectives or carry-over tasks from old turns; if the user wants to continue, they will say so in their next message.
-
-        PRIORITIZE recent context over older history — recent decisions and recent file/path references are most useful for continuity.
-
-        Do NOT translate or alter code snippets, file paths, identifiers, or error messages. Be concise but never lose information the agent needs.
-    """.trimIndent()
+    // [T-coding-m13-compact] The text now lives in CompactionPrompt (fixed
+    // headings: requests, files, commands, decisions, errors, state at cutoff).
+    private val compactSummarySystemPrompt: String = com.openminis.app.agent.CompactionPrompt.SYSTEM
 
     // T203 part 2: these MUST be declared before `init { loadSession() }` below.
     // viewModelScope.launch defaults to Dispatchers.Main.immediate, which runs
@@ -14403,7 +14393,11 @@ class ChatViewModel(
             // bindMounts map and would surface another session's
             // /var/minis/{workspace,attachments,offloads,browser} files.
             ReadImageTool.NAME -> executeReadImageTool(argsJson)
-            "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText).also {
+            "shell_execute" -> executeShellCommand(argsJson, toolId, toolBlocks, assistantId, currentText).let {
+                // [T-coding-m13-redact] Mask credential-shaped text before the model sees it.
+                val masked = com.openminis.app.agent.SecretRedactor.forToolOutput(context, it.output)
+                if (masked === it.output) it else it.copy(output = masked)
+            }.also {
                 // [T-android-skill-scan-parity] Stands in for the iOS fakefs
                 // notifier: a shell command may have cloned, edited or removed a
                 // skill. The repository compares a directory signature in the
@@ -15777,6 +15771,8 @@ class ChatViewModel(
                 command = command,
                 dir = projectDir.dir ?: com.openminis.app.agent.SessionProject.DEFAULT_DIR,
                 isSubAgent = helperConfig != null,
+                // [T-coding-m13-grants] Remembered prefixes belong to a project.
+                grantDir = projectDir.dir,
             )?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
 
             projectDir.dir?.let { command = com.openminis.app.agent.SessionProject.wrapCommand(it, command) }

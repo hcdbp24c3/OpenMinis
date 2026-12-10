@@ -6005,6 +6005,13 @@ fun ChatScreen(
                 SessionTodoCard(sessionId = { viewModel.currentSessionId })
                 // [T-coding-m3] Plan-mode chip and the turn's "Review changes".
                 SessionCodingBar(sessionId = { viewModel.currentSessionId })
+                // [T-coding-m13-plan] Approve / Discard once a plan has been presented.
+                PlanDecisionBar(
+                    sessionId = { viewModel.currentSessionId },
+                    isStreaming = isStreaming,
+                    messageCount = messages.size,
+                    onSend = { viewModel.sendMessage(it) },
+                )
 
                 // T13 banner moved INSIDE the LazyColumn so it renders at the
                 // visual end of the message list (mirrors iOS — see the
