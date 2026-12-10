@@ -238,12 +238,32 @@ object GitVault {
     fun matchFor(context: Context?, host: String, kind: GitVaultKind): GitVaultEntry? =
         match(entries(context), host, kind)?.first
 
-    /** The HTTPS token to send to [host], or "" when the vault has none for it. */
+    /**
+     * The HTTPS token to send to [host], or "" when the vault has none for it.
+     *
+     * [T-coding-m13-vault] Only enabled TOKEN entries compete, best match first,
+     * and an entry that holds no secret yet is passed over. Before, the single
+     * best entry of ANY kind was taken, so an SSH key saved for `git.corp.example`
+     * hid a `*.corp.example` token from the API tools, and a half-filled entry hid
+     * a working one behind it. The result is still only ever a token whose own
+     * host pattern matches [host].
+     */
     fun tokenFor(context: Context?, host: String): String {
-        val entry = matchFor(context, host, GitVaultKind.TOKEN) ?: return ""
-        if (entry.kind != GitVaultKind.TOKEN) return ""
-        return secretFor(context, entry.id)
+        if (context == null) return ""
+        for (entry in tokenCandidates(entries(context), host)) {
+            val secret = secretFor(context, entry.id)
+            if (secret.isNotEmpty()) return secret
+        }
+        return ""
     }
+
+    /** Enabled TOKEN entries matching [host], best match first (ties keep list order). Pure. */
+    fun tokenCandidates(entries: List<GitVaultEntry>, host: String): List<GitVaultEntry> =
+        entries
+            .filter { it.enabled && it.kind == GitVaultKind.TOKEN }
+            .mapNotNull { entry -> patternScore(entry.host, host)?.let { entry to it } }
+            .sortedByDescending { it.second }
+            .map { it.first }
 
     // ─── host normalisation ────────────────────────────────────────────────────
 

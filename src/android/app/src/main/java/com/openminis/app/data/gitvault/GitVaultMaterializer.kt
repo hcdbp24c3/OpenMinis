@@ -108,6 +108,11 @@ object GitVaultMaterializer {
     fun sshConfigBlock(pairs: List<Pair<GitVaultEntry, String>>, keyFiles: Map<String, String>): String {
         val blocks = pairs
             .filter { it.first.kind == GitVaultKind.SSH_KEY && it.first.enabled && it.second.isNotEmpty() }
+            // [T-coding-m13-vault] ssh uses the FIRST matching Host block, so exact
+            // hosts are written before wildcards and the catch-all last (stable
+            // within each group). Before, list order decided, and a `*.corp.example`
+            // key saved first shadowed the key for `git.corp.example`.
+            .sortedBy { GitVaultHosts.sshSpecificityRank(it.first.host) }
             .map { (entry, _) ->
                 val file = keyFiles[entry.id] ?: keyFileName(entry)
                 buildString {
@@ -240,7 +245,10 @@ object GitVaultMaterializer {
             keyFiles[entry.id] = name
             // OpenSSH demands a trailing newline; a key pasted from a file picker or a
             // web textarea often arrives without one and ssh refuses it outright.
-            val body = if (secret.endsWith("\n")) secret else secret + "\n"
+            // [T-coding-m13-vault] ...and one copied on Windows arrives with CRLF line
+            // ends, which older ssh builds reject as an invalid format.
+            val unix = secret.replace("\r\n", "\n").replace('\r', '\n')
+            val body = if (unix.endsWith("\n")) unix else unix + "\n"
             writeFile(File(sshDir, name), body, ownerOnly = true)
         }
 

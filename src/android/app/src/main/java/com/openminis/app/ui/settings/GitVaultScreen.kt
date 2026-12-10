@@ -35,8 +35,11 @@ import androidx.compose.ui.unit.dp
 import com.openminis.app.R
 import com.openminis.app.data.gitvault.GitVault
 import com.openminis.app.data.gitvault.GitVaultEntry
+import com.openminis.app.data.gitvault.GitVaultHosts
 import com.openminis.app.data.gitvault.GitVaultKind
 import com.openminis.app.data.gitvault.GitVaultMaterializer
+import com.openminis.app.data.gitvault.GitVaultStatus
+import com.openminis.app.data.gitvault.GitVaultStatusStore
 import com.openminis.app.data.gitvault.GitVaultSyncResult
 import com.openminis.app.sandbox.RootfsManager
 import com.openminis.app.ui.components.DialogTextField
@@ -110,6 +113,7 @@ fun GitVaultScreen(onBack: () -> Unit) {
             onDelete = editing?.let {
                 {
                     GitVault.delete(context, it.id)
+                    GitVaultStatusStore.clear(context, it.id) // [T-coding-m13-vault]
                     entries = GitVault.entries(context)
                     editingId = null
                     syncNow()
@@ -154,6 +158,9 @@ fun GitVaultScreen(onBack: () -> Unit) {
             }
         }
 
+        // [T-coding-m13-vault] "Which entry would be used for host X".
+        if (entries.isNotEmpty()) GitVaultHostPreviewSection(entries)
+
         SettingsSection(
             header = stringResource(R.string.git_vault_sandbox_header),
             footer = syncFooter(context, syncResult, syncNote),
@@ -182,7 +189,8 @@ private fun subtitleFor(context: Context, entry: GitVaultEntry): String {
     }
     val note = entry.note.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
     val state = if (entry.enabled) "" else " · ${stringResource(R.string.git_vault_disabled)}"
-    return "$kind · $stored$note$state"
+    // [T-coding-m13-vault] second line: last test result and expiry warning.
+    return "$kind · $stored$note$state" + gitVaultStatusSuffix(context, entry)
 }
 
 @Composable
@@ -226,9 +234,22 @@ private fun GitVaultEditor(
 
     val isSsh = kind == GitVaultKind.SSH_KEY
     val normalizedHost = GitVault.normalizePattern(host)
+    // [T-coding-m13-vault] Host validation gates Save; a test result obtained for
+    // the secret being typed is kept until that exact secret is saved.
+    val hostValid = GitVaultHosts.check(host).error == null
+    var pendingStatus by remember { mutableStateOf<GitVaultStatus?>(null) }
+    var pendingSecret by remember { mutableStateOf("") }
 
     fun save() {
-        if (normalizedHost.isEmpty()) return
+        if (normalizedHost.isEmpty() || !hostValid) return
+        gitVaultCommitStatus(
+            context = context,
+            id = id,
+            secretReplaced = isNew || secret.isNotEmpty(),
+            pending = pendingStatus?.takeIf {
+                secret.isNotEmpty() && pendingSecret == secret && it.host == normalizedHost
+            },
+        )
         onSave(
             GitVaultEntry(
                 id = id,
@@ -249,7 +270,7 @@ private fun GitVaultEditor(
         title = stringResource(if (isNew) R.string.git_vault_add else R.string.git_vault_edit),
         onBack = onCancel,
         actions = {
-            TextButton(onClick = { save() }, enabled = normalizedHost.isNotEmpty()) {
+            TextButton(onClick = { save() }, enabled = normalizedHost.isNotEmpty() && hostValid) {
                 Text(stringResource(R.string.common_save))
             }
         },
@@ -260,7 +281,11 @@ private fun GitVaultEditor(
                 value = host,
                 placeholder = stringResource(R.string.git_vault_host_placeholder),
                 onValueChange = { host = it },
+                divider = false,
             )
+            // [T-coding-m13-vault] validation hint, and one-tap hosts when adding.
+            GitVaultHostHint(rawHost = host, entryId = id, kind = kind)
+            if (isNew && host.isBlank()) GitVaultHostSuggestions(onPick = { host = it })
             SettingsRowDivider()
             SettingsSwitchRow(
                 title = stringResource(R.string.git_vault_enabled),
@@ -323,6 +348,22 @@ private fun GitVaultEditor(
                 )
             }
         }
+
+        // [T-coding-m13-vault] Test / check key / generate key.
+        GitVaultCheckSection(
+            entryId = id,
+            isNew = isNew,
+            host = normalizedHost,
+            kind = kind,
+            username = username.trim(),
+            typedSecret = secret,
+            hasStoredSecret = hasStored,
+            onGenerated = { secret = it },
+            onPendingStatus = { status, tested ->
+                pendingStatus = status
+                pendingSecret = tested
+            },
+        )
 
         SettingsSection {
             LabeledField(
