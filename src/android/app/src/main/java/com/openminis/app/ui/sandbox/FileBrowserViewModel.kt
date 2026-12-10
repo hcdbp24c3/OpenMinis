@@ -5,9 +5,11 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.nio.file.Files
@@ -169,6 +171,35 @@ data class FileItem(
     }
 }
 
+/** [fork: files-download] Multi-select in the file list; [keys] are `File.absolutePath`s. */
+data class FileSelectionState(
+    val active: Boolean = false,
+    val keys: Set<String> = emptySet(),
+)
+
+/** [fork: files-download] A download waiting for the user to pick where it goes. */
+internal sealed interface PendingExport {
+    data class SingleFile(val file: File, val name: String) : PendingExport
+    data class Zip(val roots: List<ExportRoot>) : PendingExport
+    data class Folder(val roots: List<ExportRoot>) : PendingExport
+}
+
+/** [fork: files-download] What the download dialog shows. */
+internal sealed interface FileExportUiState {
+    /** Listing what the download contains. */
+    data class Preparing(val kind: ExportKind, val cancelling: Boolean = false) : FileExportUiState
+
+    data class Running(
+        val kind: ExportKind,
+        val progress: ExportProgress,
+        val current: String,
+        val cancelling: Boolean = false,
+    ) : FileExportUiState
+
+    /** [shareZip] is the zip to hand to the share sheet, when that was the point. */
+    data class Finished(val result: ExportResult, val shareZip: File? = null) : FileExportUiState
+}
+
 data class FileBrowserUiState(
     val items: List<FileItem> = emptyList(),
     val pathComponents: List<String> = emptyList(),
@@ -235,6 +266,22 @@ class FileBrowserViewModel(
 
     private val _uiState = MutableStateFlow(FileBrowserUiState())
     val uiState: StateFlow<FileBrowserUiState> = _uiState.asStateFlow()
+
+    // [fork: files-download] Selection, and the one download that can run at a time.
+    private val _selection = MutableStateFlow(FileSelectionState())
+    val selection: StateFlow<FileSelectionState> = _selection.asStateFlow()
+
+    private val _exportState = MutableStateFlow<FileExportUiState?>(null)
+    internal val exportState: StateFlow<FileExportUiState?> = _exportState.asStateFlow()
+
+    private var pendingExport: PendingExport? = null
+    private var exportJob: Job? = null
+
+    @Volatile
+    private var exportCancelled = false
+
+    @Volatile
+    private var lastProgressNanos = 0L
 
     /** Cached unsorted listing so re-sort doesn't need to re-stat the dir. */
     private var rawItems: List<FileItem> = emptyList()
@@ -316,6 +363,7 @@ class FileBrowserViewModel(
 
     fun navigateTo(item: FileItem) {
         if (!item.isDirectory) return
+        clearSelection()
         relativePath = if (relativePath.isEmpty()) item.name else "$relativePath/${item.name}"
         updatePathComponents()
         loadItems()
@@ -334,6 +382,7 @@ class FileBrowserViewModel(
      */
     fun goBack(): Boolean {
         if (relativePath == initialRelativePath) return false
+        clearSelection()
         // We're somewhere below the initial dir. Pop one segment, but
         // don't pop past the initial dir even if the user navigated
         // sideways (e.g. via breadcrumb tap to a deeper sibling) —
@@ -352,6 +401,7 @@ class FileBrowserViewModel(
     }
 
     fun navigateToPathComponent(index: Int) {
+        clearSelection()
         val components = _uiState.value.pathComponents
         val candidate = if (index <= 0) "" else {
             components.drop(1).take(index).joinToString("/")
@@ -451,6 +501,273 @@ class FileBrowserViewModel(
         return items.sortedWith(final)
     }
 
+    // ------------------------------------------------------------------
+    // [fork: files-download] Selection, bulk delete, download.
+    // ------------------------------------------------------------------
+
+    /** Enter selection mode, with [item] ticked when given. */
+    fun startSelection(item: FileItem? = null) {
+        val keys = _selection.value.keys
+        _selection.value = FileSelectionState(
+            active = true,
+            keys = if (item == null) keys else keys + item.file.absolutePath,
+        )
+    }
+
+    fun toggleSelected(item: FileItem) {
+        val current = _selection.value
+        _selection.value = current.copy(
+            active = true,
+            keys = FileSelection.toggle(current.keys, item.file.absolutePath),
+        )
+    }
+
+    /** Select every listed row, or none when all are selected already. */
+    fun toggleSelectAll() {
+        val current = _selection.value
+        val visible = _uiState.value.items.map { it.file.absolutePath }
+        _selection.value = current.copy(active = true, keys = FileSelection.toggleAll(current.keys, visible))
+    }
+
+    fun clearSelection() {
+        if (_selection.value.active || _selection.value.keys.isNotEmpty()) {
+            _selection.value = FileSelectionState()
+        }
+    }
+
+    /** The selected rows, in list order. */
+    fun selectedItems(): List<FileItem> {
+        val keys = _selection.value.keys
+        if (keys.isEmpty()) return emptyList()
+        return _uiState.value.items.filter { it.file.absolutePath in keys }
+    }
+
+    /**
+     * Delete the selected FILES (and links, as links). Folders are left alone:
+     * this screen has never offered to delete a folder, and a folder in the
+     * Linux view can hold the placeholders PRoot binds over. Mount points and
+     * anything inside a read-only mounted folder are kept and named.
+     */
+    fun deleteItems(items: List<FileItem>) {
+        val dirLinuxPath = _uiState.value.currentLinuxPath
+        val targets = items.filter { !it.isDirectory }
+        clearSelection()
+        if (targets.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val kept = ArrayList<String>()
+            val failed = ArrayList<String>()
+            for (item in targets) {
+                val linuxPath = FileBrowserDeletePolicy.rowLinuxPath(dirLinuxPath, item.name)
+                val action = FileBrowserDeletePolicy.action(
+                    linuxPath = linuxPath,
+                    isSymlink = Files.isSymbolicLink(item.file.toPath()),
+                )
+                if (action == FileBrowserDeletePolicy.Action.REFUSE_MOUNT_POINT || isInReadOnlyMount(linuxPath)) {
+                    kept.add(item.name)
+                    continue
+                }
+                val ok = try {
+                    FileBrowserDeletePolicy.delete(item.file, action)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!ok) failed.add(item.name)
+            }
+            loadItems()
+            ExportText.deleteProblems(kept, failed)?.let { msg ->
+                _uiState.value = _uiState.value.copy(errorMessage = msg)
+            }
+        }
+    }
+
+    private fun isInReadOnlyMount(linuxPath: String?): Boolean {
+        if (linuxPath == null) return false
+        return try {
+            com.openminis.app.sandbox.PRootKernel.isLinuxPathUnderReadOnlyMount(linuxPath)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Linux path of the folder shown, when listings go through PRoot's binds. */
+    private fun listedLinuxDir(): String? {
+        val linuxRoot = linuxRootPath ?: return null
+        return if (relativePath.isEmpty()) linuxRoot else "${linuxRoot.trimEnd('/')}/$relativePath"
+    }
+
+    /** The same Linux-path -> host-folder lookup [resolveCurrentHostPath] does. */
+    private fun bindResolver(): ((String) -> File?)? {
+        if (linuxRootPath == null) return null
+        val sid = sessionId
+        val ctx = appContext
+        return { linuxPath ->
+            val bySession = if (sid != null && ctx != null) {
+                com.openminis.app.sandbox.PRootKernel.resolveSessionHostPath(sid, linuxPath, ctx)
+            } else {
+                null
+            }
+            bySession ?: com.openminis.app.sandbox.PRootKernel.resolveHostPath(linuxPath)
+        }
+    }
+
+    /** [items] as download roots, each with its Linux path when the listing has one. */
+    internal fun exportRoots(items: List<FileItem>): List<ExportRoot> {
+        val dir = listedLinuxDir()
+        return items.map { item ->
+            ExportRoot(
+                name = item.name,
+                file = item.file,
+                linuxPath = dir?.let { "${it.trimEnd('/')}/${item.name}" },
+            )
+        }
+    }
+
+    /** The folder being shown, as one download root. */
+    internal fun currentFolderRoot(): ExportRoot {
+        val label = _uiState.value.pathComponents.lastOrNull().orEmpty().trim('/', ' ')
+        return ExportRoot(
+            name = if (label.isEmpty()) "files" else label,
+            file = currentHostPath,
+            linuxPath = listedLinuxDir(),
+        )
+    }
+
+    /** Name of the folder shown, for a zip of several items. */
+    internal fun currentFolderName(): String = _uiState.value.pathComponents.lastOrNull().orEmpty()
+
+    /** Remember what to download while the system picker is open. */
+    internal fun setPendingExport(request: PendingExport) {
+        pendingExport = request
+    }
+
+    internal fun dropPendingExport() {
+        pendingExport = null
+    }
+
+    /**
+     * The picker came back. [uri] is the created document ("Save as") or the
+     * chosen folder ([isTree]); null means the user backed out.
+     */
+    internal fun onExportDestination(resolver: android.content.ContentResolver, uri: android.net.Uri?, isTree: Boolean) {
+        val request = pendingExport
+        pendingExport = null
+        if (uri == null) return
+        if (request == null || exportJob?.isActive == true) {
+            // Nothing to write into it (the process was restarted while the
+            // picker was open): do not leave an empty document behind.
+            if (!isTree) viewModelScope.launch(Dispatchers.IO) { FileExporter.discard(resolver, uri) }
+            return
+        }
+        val kind = when (request) {
+            is PendingExport.SingleFile -> ExportKind.FILE
+            is PendingExport.Zip -> ExportKind.ZIP
+            is PendingExport.Folder -> ExportKind.FOLDER
+        }
+        startExportJob(kind) {
+            when (request) {
+                is PendingExport.SingleFile ->
+                    FileExporter.saveFile(resolver, request.file, uri, { exportCancelled }, progressSink(kind))
+                is PendingExport.Zip -> {
+                    val plan = try {
+                        FileExportPlanner.plan(request.roots, bindResolver()) { exportCancelled }
+                    } catch (e: ExportCancelledException) {
+                        null
+                    }
+                    if (plan == null) {
+                        ExportResult(kind, cancelled = true, leftover = !FileExporter.discard(resolver, uri))
+                    } else {
+                        FileExporter.saveZip(resolver, plan, uri, { exportCancelled }, progressSink(kind))
+                    }
+                }
+                is PendingExport.Folder -> {
+                    val plan = try {
+                        FileExportPlanner.plan(request.roots, bindResolver()) { exportCancelled }
+                    } catch (e: ExportCancelledException) {
+                        null
+                    }
+                    if (plan == null) {
+                        ExportResult(kind, cancelled = true)
+                    } else {
+                        FileExporter.saveTree(resolver, plan, uri, { exportCancelled }, progressSink(kind))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Zip [roots] into the app's share cache; the screen then opens the share sheet. */
+    internal fun shareAsZip(cacheDir: File, roots: List<ExportRoot>, zipName: String) {
+        if (exportJob?.isActive == true) return
+        val kind = ExportKind.SHARE_ZIP
+        var zip: File? = null
+        startExportJob(kind, shareZip = { zip }) {
+            val plan = try {
+                FileExportPlanner.plan(roots, bindResolver()) { exportCancelled }
+            } catch (e: ExportCancelledException) {
+                null
+            }
+            if (plan == null) {
+                ExportResult(kind, cancelled = true)
+            } else {
+                val dir = FileExporter.shareZipDir(cacheDir)
+                // Only the newest shared zip is kept.
+                dir.listFiles()?.forEach { it.delete() }
+                val target = File(dir, ExportNames.safeName(zipName))
+                val result = FileExporter.zipToFile(plan, target, { exportCancelled }, progressSink(kind))
+                if (!result.cancelled && result.fatal == null && result.filesSaved > 0) zip = target
+                result
+            }
+        }
+    }
+
+    private fun startExportJob(kind: ExportKind, shareZip: () -> File? = { null }, work: () -> ExportResult) {
+        if (exportJob?.isActive == true) return
+        exportCancelled = false
+        lastProgressNanos = 0L
+        _exportState.value = FileExportUiState.Preparing(kind)
+        exportJob = viewModelScope.launch(Dispatchers.IO) {
+            val result = try {
+                work()
+            } catch (e: Throwable) {
+                com.openminis.app.logging.AppLogger.warning("FileExport", "download failed: ${e.message}")
+                ExportResult(kind, fatal = e.message ?: e.javaClass.simpleName, cancelled = exportCancelled)
+            }
+            // A finished download ends the selection it came from.
+            if (!result.cancelled && result.fatal == null) clearSelection()
+            _exportState.value = FileExportUiState.Finished(result, shareZip())
+        }
+    }
+
+    /** Progress into the dialog, at most ten times a second. */
+    private fun progressSink(kind: ExportKind): (ExportProgress, String) -> Unit = { progress, current ->
+        val now = System.nanoTime()
+        if (now - lastProgressNanos >= PROGRESS_INTERVAL_NANOS || lastProgressNanos == 0L) {
+            lastProgressNanos = now
+            val next = FileExportUiState.Running(kind, progress, current, cancelling = exportCancelled)
+            _exportState.update { state -> if (state is FileExportUiState.Finished) state else next }
+        }
+    }
+
+    /** Ask the running download to stop; the dialog closes once it has cleaned up. */
+    fun cancelExport() {
+        exportCancelled = true
+        // update(), not a plain write: the worker may publish the result at
+        // the same moment, and a stale "running" must not replace it.
+        _exportState.update { state ->
+            when (state) {
+                is FileExportUiState.Running -> state.copy(cancelling = true)
+                is FileExportUiState.Preparing -> state.copy(cancelling = true)
+                else -> state
+            }
+        }
+    }
+
+    /** Close the result dialog. */
+    fun dismissExport() {
+        if (exportJob?.isActive == true) return
+        _exportState.value = null
+    }
+
     private fun loadItems() {
         _uiState.value = _uiState.value.copy(isLoading = true)
         val hostPath = currentHostPath
@@ -480,6 +797,9 @@ class FileBrowserViewModel(
                     isLoading = false,
                     isEmpty = sorted.isEmpty(),
                 )
+                // [fork: files-download] A row that is gone cannot stay selected.
+                val listed = sorted.map { it.file.absolutePath }
+                _selection.update { it.copy(keys = FileSelection.prune(it.keys, listed)) }
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     items = emptyList(),
@@ -524,6 +844,9 @@ class FileBrowserViewModel(
 
         /** SharedPreferences file for FileBrowser display options. */
         const val PREFS_NAME = "file_browser_prefs"
+        /** [fork: files-download] Minimum gap between two progress updates. */
+        private const val PROGRESS_INTERVAL_NANOS = 100_000_000L
+
         /** Key for the "show hidden files" toggle. Persists across app launches. */
         const val PREF_KEY_SHOW_HIDDEN = "file_browser_show_hidden"
 
