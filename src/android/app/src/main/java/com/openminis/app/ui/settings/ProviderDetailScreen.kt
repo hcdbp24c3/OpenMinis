@@ -19,7 +19,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -63,7 +65,6 @@ import com.openminis.app.ui.components.MinisAlertDialog
 import com.openminis.app.ui.util.bringIntoViewOnFocus
 import com.openminis.app.R
 import kotlinx.coroutines.launch
-import com.openminis.app.ui.components.MinisButton
 import com.openminis.app.ui.components.MinisOutlinedButton
 import com.openminis.app.ui.components.MinisSmallButton
 import com.openminis.app.ui.components.MinisSmallOutlinedButton
@@ -86,6 +87,7 @@ fun ProviderDetailScreen(
     val config by providerRepository.config.collectAsState()
     val instance = config.instances.find { it.id == instanceId }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
     var deleted by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -185,6 +187,37 @@ fun ProviderDetailScreen(
                 exportProviderInstance(exportContext, providerRepository, instance)
             }) {
                 Icon(Icons.Default.IosShare, contentDescription = stringResource(R.string.provider_detail_export))
+            }
+            // [T-coding-m10-provider-delete-top] Delete lives in the top bar's
+            // overflow menu, so it is reachable without scrolling to the end
+            // of a long page. Two taps plus the confirmation dialog keep it
+            // hard to hit by accident. It only raises the same dialog flag the
+            // bottom button used to raise; the delete path is unchanged.
+            Box {
+                IconButton(onClick = { overflowOpen = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                }
+                DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(R.string.provider_detail_delete_provider),
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            overflowOpen = false
+                            showDeleteDialog = true
+                        },
+                    )
+                }
             }
         },
     ) {
@@ -675,24 +708,9 @@ fun ProviderDetailScreen(
             Text(stringResource(R.string.provider_detail_add_custom_model))
         }
 
-        // [T-android-delete-provider-button-height] The "Delete provider" button
-        // uses the same default 48dp MinisButtonHeight as "Add custom model"
-        // above it for visual consistency (no explicit .height override). The
-        // destructive intent is conveyed by the error container color, not by a
-        // taller button.
-        MinisButton(
-            onClick = { showDeleteDialog = true },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 20.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.error,
-            ),
-        ) {
-            Text(stringResource(R.string.provider_detail_delete_provider))
-        }
-
+        // [T-coding-m10-provider-delete-top] The "Delete provider" button that
+        // used to sit here, at the very end of the page, moved to the top
+        // bar's overflow menu.
         Spacer(modifier = Modifier.height(32.dp))
     }
 
