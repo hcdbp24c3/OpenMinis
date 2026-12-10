@@ -92,6 +92,8 @@ object SessionDeleter {
             // [T-android-browser-cli-own-pool] A pool minis-browser-use made
             // for this session while it had no live view model.
             com.openminis.app.sandbox.offload.BrowserCliPools.release(id)
+            // [T-coding-m10-draft] Unsent composer text kept for this conversation.
+            com.openminis.app.ui.chat.ChatDraftStore.remove(context, id)
         }
         AppLogger.info(
             TAG,

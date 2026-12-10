@@ -5983,6 +5983,11 @@ class ChatViewModel(
 
     init {
         loadSession()
+        // [T-coding-m10-draft] The composer text lives only in this view
+        // model, and the cache drops an idle one that is not on screen (the
+        // user is in Files, Settings, the terminal…) on a memory trim. Keep
+        // the unsent text per conversation outside it and put it back here.
+        ChatDraftStore.bind(context, viewModelScope, _inputText) { activeSessionId }
         // [T-android-context-usage-hint] Loop-END path for the usage line.
         //
         // Driven off the isStreaming EDGE rather than hooked into each
@@ -6284,6 +6289,8 @@ class ChatViewModel(
         // sessionId so re-entering the session reuses the same instance.
         if (isDraft) {
             ChatViewModelStore.rename(sessionId, session.id)
+            // [T-coding-m10-draft] Unsent text typed in the new chat follows it to its real id.
+            ChatDraftStore.rename(context, sessionId, session.id)
             // Bring every disk/shell resource that was opened with the draft
             // id over to the real id *before* agent tools start running against
             // the persisted session — otherwise the first tool call (e.g.
@@ -18421,6 +18428,9 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         if (sid.isEmpty()) return
         if (_isStreaming.value) return
         if (_attachments.value.isNotEmpty()) return
+        // [T-coding-m10-draft] Unsent text is a reason to keep the conversation,
+        // exactly like an attachment: deleting it here threw the text away.
+        if (_inputText.value.isNotBlank()) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val count = chatRepository.messageCount(sid)
