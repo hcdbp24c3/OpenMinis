@@ -163,6 +163,13 @@ fun ProviderDetailScreen(
     // [T-fix-manage-sheet-reopen] rememberSaveable pins the sheet visibility
     // to the NavBackStackEntry so returning from ModelEntryDetail reopens it.
     var showManageModelsSheet by rememberSaveable { mutableStateOf(false) }
+    // [T-coding-m10-back-stuck] The flag above is restored as soon as this
+    // screen is composed again - including as the PREVIEW under a predictive
+    // back gesture that started on Model Detail. Showing the sheet then opened
+    // a new window over Model Detail, which cancelled the gesture, so back
+    // never left Model Detail. The sheet (and its BackHandler) now wait until
+    // this screen has really become the top destination.
+    val manageSheetHostResumed = com.openminis.app.ui.components.rememberHasBeenResumed()
     // [T-android-model-refresh-visible] What the last manual refresh did, shown
     // under the Refresh row - a failed refresh used to look like "nothing happened".
     var refreshOutcome by remember { mutableStateOf<com.openminis.app.data.repository.ProviderRepository.ModelRefreshOutcome?>(null) }
@@ -725,17 +732,23 @@ fun ProviderDetailScreen(
         )
     }
 
-    if (showManageModelsSheet) {
-        // [T-manage-sheet-system-back] If the back press reaches the screen
-        // instead of the sheet's own window, it still closes the sheet first
-        // (same order as the in-app controls: detail -> list -> provider).
-        androidx.activity.compose.BackHandler { showManageModelsSheet = false }
-        ManageProviderModelsSheet(
-            instanceId = instanceId,
-            providerRepository = providerRepository,
-            onDismiss = { showManageModelsSheet = false },
-            onModelEntryClick = onModelEntryClick,
-        )
+    // [T-coding-m10-back-stuck] Outer gate: nothing below exists while this
+    // screen is only the preview of a predictive back gesture (see
+    // rememberHasBeenResumed). The saved flag is untouched, so the sheet still
+    // reopens, with its search keyword, once the pop has completed.
+    if (manageSheetHostResumed) {
+        if (showManageModelsSheet) {
+            // [T-manage-sheet-system-back] If the back press reaches the screen
+            // instead of the sheet's own window, it still closes the sheet first
+            // (same order as the in-app controls: detail -> list -> provider).
+            androidx.activity.compose.BackHandler { showManageModelsSheet = false }
+            ManageProviderModelsSheet(
+                instanceId = instanceId,
+                providerRepository = providerRepository,
+                onDismiss = { showManageModelsSheet = false },
+                onModelEntryClick = onModelEntryClick,
+            )
+        }
     }
 }
 
