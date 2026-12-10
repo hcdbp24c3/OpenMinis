@@ -207,6 +207,12 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // [fork: unit-test-heap] The JVM unit tests ran on Gradle's default
+        // 512 MB heap. RoboGraphicsProbeLegacyTest decodes a 1080x32768 image
+        // (a ~141 MB int raster in Robolectric's LEGACY graphics mode) and ran
+        // out of heap once the suite passed ~7,000 tests in the same worker
+        // JVM. Give the test worker room instead of re-running until it passes.
+        unitTests.all { it.maxHeapSize = "2g" }
     }
 
     // [T-android-downgrade-compat] MigrationTestHelper loads the exported
