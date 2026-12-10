@@ -2945,7 +2945,7 @@ private fun FolderCard(
                 Text(
                     dateText,
                     fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = sessionRowTimeColor(), // [T-coding-m13-home-time]
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -3300,10 +3300,26 @@ private fun SessionRow(
         Text(
             text = timeText,
             fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.outline,
+            color = sessionRowTimeColor(), // [T-coding-m13-home-time]
         )
     }
 }
+
+/**
+ * [T-coding-m13-home-time] Colour of the time label at the right of a home
+ * list row ("2 hr ago", "11/21").
+ *
+ * It used `colorScheme.outline`, which this app's theme sets to a hairline
+ * BORDER colour (#38383A on black, #D1D1D6 on #F2F2F7): about 1.8:1 and 1.4:1
+ * as text. This is the row's secondary text colour, slightly eased so the
+ * label still sits behind the preview line: at least 5:1 on every row
+ * background in both themes (plain, folder card, selected row).
+ */
+@Composable
+private fun sessionRowTimeColor(): Color =
+    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = SESSION_ROW_TIME_ALPHA)
+
+private const val SESSION_ROW_TIME_ALPHA = 0.85f
 
 /**
  * Card frame for a [SectionTextField] used inside a dialog.
