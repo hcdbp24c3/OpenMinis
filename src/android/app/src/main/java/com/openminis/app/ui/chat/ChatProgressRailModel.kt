@@ -15,6 +15,12 @@ package com.openminis.app.ui.chat
  * for is WINDOWED: the rail shows a run of consecutive markers starting at a
  * WINDOW START, and that window slides along the conversation. There is no
  * cap on the number of markers.
+ *
+ * [T-coding-m14-rail] The rail is a short NUMBER WHEEL: at most [WHEEL_SLOTS]
+ * ticks are on screen. While a finger drags along it and nears an end, the
+ * strip rolls (a fractional WHEEL POSITION, in ticks) to bring in older or
+ * newer messages, faster the further the finger goes. Holding is a preview
+ * only: the chat jumps once, on release ([releaseTarget]).
  */
 internal object ChatProgressRailModel {
 
@@ -84,14 +90,21 @@ internal object ChatProgressRailModel {
     }
 
     /**
+     * [T-coding-m14-rail] Most ticks ever on screen: the rail is a short
+     * wheel, not a strip as tall as the chat. Odd, so there is a middle tick.
+     */
+    const val WHEEL_SLOTS = 11
+
+    /**
      * How many ticks to draw: none for a short chat or a rail with no room,
-     * one per marker when they fit, otherwise as many as fit (the rail is
-     * then a window onto the markers; see [followWindowStart]).
+     * one per marker when they fit, otherwise as many as fit, and never more
+     * than [WHEEL_SLOTS] (the rail is then a window onto the markers; see
+     * [followWindowStart] and [wheelAdvance]).
      */
     fun slotCount(markerCount: Int, roomForSlots: Int): Int {
         if (markerCount < MIN_MARKERS) return 0
         if (roomForSlots < MIN_MARKERS) return 0
-        return minOf(markerCount, roomForSlots)
+        return minOf(markerCount, minOf(roomForSlots, WHEEL_SLOTS))
     }
 
     /**
@@ -210,62 +223,163 @@ internal object ChatProgressRailModel {
         return if (t in 0 until slots) t else -1
     }
 
+    // ── [T-coding-m14-rail] The number wheel ────────────────────────────────
+
+    /** Wheel speed, in ticks per second, as the finger enters an edge zone. */
+    const val WHEEL_MIN_SPEED = 2f
+    /** Wheel speed with the finger exactly on the first or last edge of the rail. */
+    const val WHEEL_EDGE_SPEED = 10f
+    /** Fastest the wheel ever rolls, however far past the rail the finger is. */
+    const val WHEEL_MAX_SPEED = 120f
+    /** Speed at which a wheel that stopped between two ticks clicks onto one. */
+    const val WHEEL_SETTLE_SPEED = 8f
+    /** Longest time step taken in one go, so a dropped frame cannot leap. */
+    const val WHEEL_MAX_STEP_SECONDS = 0.05f
+
     /**
-     * The marker under a finger that is SCRUBBING: dragged to [y] on a rail
-     * [height] tall with [slots] ticks, after going down at [pressedY] on the
-     * tick of [pressedMarker].
-     *
-     * When every marker has a tick on screen this is simply the tick under
-     * the finger. On a windowed rail the drag covers the WHOLE conversation:
-     *  - where the finger went down it still points at the pressed marker, so
-     *    starting a drag never jumps;
-     *  - the centre of the top tick is the first message and the centre of
-     *    the bottom tick is the last one;
-     *  - in between the markers are spread evenly, above and below the
-     *    pressed point separately.
-     * So "drag to the top = start of the chat, drag to the bottom = newest
-     * message" holds however long the chat is, and a slow drag passes every
-     * message in order. A press on the very first or last tick still gets one
-     * tick's height of travel past that end to reach the remaining messages.
+     * Height, in ticks, of the zone at each end of the rail in which a
+     * dragging finger makes the wheel roll: two ticks, less on a very short
+     * rail so that a still middle is always left.
      */
-    fun scrubMarker(
-        y: Float,
-        height: Float,
-        markerCount: Int,
-        slots: Int,
-        pressedMarker: Int,
-        pressedY: Float,
-    ): Int {
-        if (markerCount <= 0) return -1
-        if (slots <= 0 || height <= 0f) return 0
-        val last = markerCount - 1
-        if (markerCount <= slots) return slotAt(y, height, slots).coerceIn(0, last)
-        val pitch: Double = height.toDouble() / slots.toDouble()
-        // Finger position in ticks: 0.0 = centre of the top tick.
-        val u: Double = y.toDouble() / pitch - 0.5
-        val u0: Double = pressedY.toDouble() / pitch - 0.5
-        val p: Double = pressedMarker.coerceIn(0, last).toDouble()
-        val exact: Double = if (u < u0) {
-            val span: Double = if (u0 > 1.0) u0 else 1.0
-            p - p * ((u0 - u) / span)
-        } else {
-            val room: Double = (slots - 1).toDouble() - u0
-            val span: Double = if (room > 1.0) room else 1.0
-            p + (last.toDouble() - p) * ((u - u0) / span)
-        }
-        return Math.round(exact).toInt().coerceIn(0, last)
+    fun edgeZoneTicks(slots: Int): Float {
+        if (slots <= 0) return 0f
+        return minOf(2f, slots.toFloat() / 4f)
+    }
+
+    /** Finger position in ticks: 0 = top edge of the rail, [slots] = bottom edge. */
+    fun fingerTicks(y: Float, height: Float, slots: Int): Float {
+        if (slots <= 0 || height <= 0f) return 0f
+        return y / height * slots.toFloat()
     }
 
     /**
-     * Window start while scrubbing: slides so the tick of the pointed
-     * [marker] is the one under the finger at [y] (or as near to it as the
-     * ends of the conversation allow). With [scrubMarker] this leaves the
-     * window untouched at the moment the drag starts.
+     * How fast the wheel rolls, in ticks per second, for a finger at
+     * [fingerTicks]: negative towards older messages (finger near or above
+     * the top), positive towards newer ones, zero in the middle of the rail
+     * and whenever every marker already has a tick ([markerCount] <= [slots]).
+     *
+     * The speed grows with the square of how deep the finger is in the edge
+     * zone: [WHEEL_MIN_SPEED] on entering it, [WHEEL_EDGE_SPEED] on the edge
+     * of the rail, and on up to [WHEEL_MAX_SPEED] as the finger travels on
+     * past the rail (reached a little under six ticks' height beyond the edge).
      */
-    fun scrubWindowStart(marker: Int, y: Float, height: Float, markerCount: Int, slots: Int): Int {
-        val max = maxWindowStart(markerCount, slots)
-        if (max == 0 || marker < 0) return 0
-        return (marker - slotAt(y, height, slots)).coerceIn(0, max)
+    fun wheelVelocity(fingerTicks: Float, markerCount: Int, slots: Int): Float {
+        if (slots <= 0 || markerCount <= slots) return 0f
+        val zone: Float = edgeZoneTicks(slots)
+        if (zone <= 0f) return 0f
+        val bottomStart: Float = slots.toFloat() - zone
+        var depth = 0f
+        var direction = 0f
+        if (fingerTicks < zone) {
+            depth = (zone - fingerTicks) / zone
+            direction = -1f
+        } else if (fingerTicks > bottomStart) {
+            depth = (fingerTicks - bottomStart) / zone
+            direction = 1f
+        }
+        if (direction == 0f) return 0f
+        val speed: Float = WHEEL_MIN_SPEED + (WHEEL_EDGE_SPEED - WHEEL_MIN_SPEED) * depth * depth
+        return direction * minOf(speed, WHEEL_MAX_SPEED)
+    }
+
+    /**
+     * The wheel position one frame later: [position] (the fractional index
+     * of the marker at the top edge of the rail) advanced for [dtSeconds].
+     *
+     * With the finger in an edge zone the wheel rolls at [wheelVelocity].
+     * Otherwise a wheel left between two ticks clicks onto the nearer one at
+     * [WHEEL_SETTLE_SPEED]. The result always stays between 0 and
+     * [maxWindowStart], so the wheel stops at both ends of the conversation.
+     */
+    fun wheelAdvance(position: Float, fingerTicks: Float, dtSeconds: Float, markerCount: Int, slots: Int): Float {
+        val max: Float = maxWindowStart(markerCount, slots).toFloat()
+        if (max <= 0f) return 0f
+        val pos: Float = position.coerceIn(0f, max)
+        val dt: Float = dtSeconds.coerceIn(0f, WHEEL_MAX_STEP_SECONDS)
+        val velocity: Float = wheelVelocity(fingerTicks, markerCount, slots)
+        if (velocity != 0f) return (pos + velocity * dt).coerceIn(0f, max)
+        val rest: Float = Math.round(pos).toFloat().coerceIn(0f, max)
+        val step: Float = WHEEL_SETTLE_SPEED * dt
+        if (pos < rest) return minOf(rest, pos + step)
+        if (pos > rest) return maxOf(rest, pos - step)
+        return pos
+    }
+
+    /**
+     * The tick row under the finger, with a finger above or below the rail
+     * counted as on the first or last row. This is where the preview bubble
+     * sits: a row of the rail, never the raw finger position.
+     */
+    fun wheelSlot(fingerTicks: Float, slots: Int): Int {
+        if (slots <= 0) return 0
+        if (!(fingerTicks > 0f)) return 0
+        return fingerTicks.toInt().coerceIn(0, slots - 1)
+    }
+
+    /**
+     * The marker selected by a finger at [fingerTicks] on a wheel at
+     * [position]: the one whose tick is under the finger, the finger being
+     * clamped onto the rail first. -1 when there are no markers.
+     *
+     * With the wheel at rest (a whole [position]) that is exactly the tick
+     * drawn on row [wheelSlot].
+     */
+    fun wheelMarker(position: Float, fingerTicks: Float, markerCount: Int, slots: Int): Int {
+        if (markerCount <= 0) return -1
+        if (slots <= 0) return 0
+        val max: Float = maxWindowStart(markerCount, slots).toFloat()
+        val pos: Float = if (position > 0f) minOf(position, max) else 0f
+        var finger: Float = if (fingerTicks > 0f) fingerTicks else 0f
+        val lastRow: Float = slots.toFloat() - 0.001f
+        if (finger > lastRow) finger = lastRow
+        val index: Int = Math.floor((pos + finger).toDouble()).toInt()
+        return index.coerceIn(0, markerCount - 1)
+    }
+
+    /** The whole window start nearest to a wheel [position] (negative: not placed, -1). */
+    fun wheelWindowStart(position: Float, markerCount: Int, slots: Int): Int {
+        if (position < 0f) return -1
+        return Math.round(position).coerceIn(0, maxWindowStart(markerCount, slots))
+    }
+
+    /**
+     * How strongly the ticks at one end of the wheel are faded: 0 when no
+     * marker is hidden beyond that end, 1 once a whole one is. [hidden] is
+     * the (fractional) number of markers beyond the end.
+     */
+    fun wheelFadeStrength(hidden: Float): Float = hidden.coerceIn(0f, 1f)
+
+    /**
+     * Size and opacity factor (0.35..1) of a tick whose centre is
+     * [distance] ticks in from an end of the wheel that is faded with
+     * [strength]: smallest at the very end, full size two ticks in.
+     */
+    fun wheelTickScale(distance: Float, strength: Float): Float {
+        val d: Float = (distance / 2f).coerceIn(0f, 1f)
+        val faded: Float = 0.35f + 0.65f * d
+        return 1f - strength.coerceIn(0f, 1f) * (1f - faded)
+    }
+
+    /**
+     * Whether a finger at [x] on a rail [width] wide has left it sideways by
+     * more than [cancelDistance]: letting go there cancels the jump. Coming
+     * back onto the rail re-arms it.
+     */
+    fun offRail(x: Float, width: Float, cancelDistance: Float): Boolean =
+        x < -cancelDistance || x > width + cancelDistance
+
+    /**
+     * The marker to jump to when a gesture ends, or -1 for no jump.
+     *
+     * The chat moves exactly once, on release, to the [selected] marker; and
+     * only when the finger really [lifted] (not when the gesture was taken
+     * away or turned into a sideways swipe) while still on the rail (not
+     * [offRail]).
+     */
+    fun releaseTarget(lifted: Boolean, offRail: Boolean, selected: Int, markerCount: Int): Int {
+        if (!lifted || offRail) return -1
+        if (selected < 0 || selected >= markerCount) return -1
+        return selected
     }
 
     /** How many markers are hidden above a window starting at [windowStart]. */

@@ -44,14 +44,17 @@ class ChatProgressRailModelTest {
     }
 
     @Test
-    fun ticksAreLimitedOnlyByTheRoomOnScreen() {
-        // One tick per message while they fit, however many there are.
+    fun theRailIsAShortWheelOfAtMostElevenTicks() {
+        // [T-coding-m14-rail] One tick per message while they fit in the
+        // wheel; never more ticks than the wheel has, however tall the chat.
+        assertEquals(11, m.WHEEL_SLOTS)
         assertEquals(7, m.slotCount(7, 1000))
-        assertEquals(500, m.slotCount(500, 1000))
-        // Past that the rail is a window of as many ticks as fit.
-        assertEquals(12, m.slotCount(50, 12))
-        assertEquals(40, m.slotCount(5000, 40))
-        // No hard cap is left in the model or the rail.
+        assertEquals(11, m.slotCount(11, 1000))
+        assertEquals(11, m.slotCount(500, 1000))
+        assertEquals(11, m.slotCount(5000, 40))
+        // A box with less room than the wheel shows as many ticks as fit.
+        assertEquals(9, m.slotCount(50, 9))
+        // The number of MESSAGES is still not capped: the old cap is gone.
         val model: String = ProductionSources.read("ui/chat/ChatProgressRailModel.kt")
         assertTrue(!model.contains("MAX_SLOTS"))
         val rail: String = ProductionSources.read("ui/chat/ChatProgressRailUi.kt")
@@ -187,122 +190,239 @@ class ChatProgressRailModelTest {
         assertEquals(0, m.hiddenAfter(180, 200, 20))
     }
 
+    // ── [T-coding-m14-rail] The number wheel ────────────────────────────────
+
+    private val eps = 0.0005f
+
     @Test
-    fun scrubbingARailThatFitsPointsAtTheTickUnderTheFinger() {
-        // 10 markers on 10 ticks, rail 100px tall: 10px per marker.
-        assertEquals(0, m.scrubMarker(0f, 100f, 10, 10, 4, 45f))
-        assertEquals(1, m.scrubMarker(10f, 100f, 10, 10, 4, 45f))
-        assertEquals(5, m.scrubMarker(55f, 100f, 10, 10, 4, 45f))
-        assertEquals(9, m.scrubMarker(99f, 100f, 10, 10, 4, 45f))
-        // Past either end: the first or the last message.
-        assertEquals(0, m.scrubMarker(-400f, 100f, 10, 10, 4, 45f))
-        assertEquals(9, m.scrubMarker(5000f, 100f, 10, 10, 4, 45f))
-        // Fewer markers than ticks never happens, but must not overrun.
-        assertEquals(2, m.scrubMarker(99f, 100f, 3, 10, 1, 45f))
+    fun theWheelOnlyRollsWithTheFingerInAnEdgeZone() {
+        assertEquals(2f, m.edgeZoneTicks(11), eps)
+        assertEquals(1f, m.edgeZoneTicks(4), eps)
+        assertEquals(0f, m.edgeZoneTicks(0), eps)
+        // 100 messages on 11 ticks: the middle seven ticks are still.
+        assertEquals(0f, m.wheelVelocity(5.5f, 100, 11), eps)
+        assertEquals(0f, m.wheelVelocity(2f, 100, 11), eps)
+        assertEquals(0f, m.wheelVelocity(9f, 100, 11), eps)
+        // Half way into a zone, and on the edge of the rail.
+        assertEquals(-4f, m.wheelVelocity(1f, 100, 11), eps)
+        assertEquals(4f, m.wheelVelocity(10f, 100, 11), eps)
+        assertEquals(-10f, m.wheelVelocity(0f, 100, 11), eps)
+        assertEquals(10f, m.wheelVelocity(11f, 100, 11), eps)
+        // Past the rail it keeps speeding up, to a ceiling.
+        assertEquals(-34f, m.wheelVelocity(-2f, 100, 11), eps)
+        assertEquals(34f, m.wheelVelocity(13f, 100, 11), eps)
+        assertEquals(-120f, m.wheelVelocity(-100f, 100, 11), eps)
+        assertEquals(120f, m.wheelVelocity(200f, 100, 11), eps)
+        // Every message already has a tick: nothing to roll.
+        assertEquals(0f, m.wheelVelocity(0f, 11, 11), eps)
+        assertEquals(0f, m.wheelVelocity(-50f, 5, 5), eps)
+        assertEquals(0f, m.wheelVelocity(0f, 100, 0), eps)
     }
 
     @Test
-    fun scrubbingOnEmptyOrDegenerateRails() {
-        assertEquals(-1, m.scrubMarker(10f, 100f, 0, 0, 0, 10f))
-        assertEquals(-1, m.scrubMarker(10f, 100f, 0, 5, 0, 10f))
-        assertEquals(0, m.scrubMarker(10f, 0f, 400, 20, 7, 10f))
-        assertEquals(0, m.scrubMarker(10f, 100f, 400, 0, 7, 10f))
-        assertEquals(0, m.scrubWindowStart(-1, 10f, 100f, 400, 20))
-        assertEquals(0, m.scrubWindowStart(5, 10f, 100f, 9, 9))
-    }
-
-    @Test
-    fun aScrubStartsOnThePressedMessageAndCoversTheWholeChat() {
-        val count = 437
-        val slots = 30
-        val height = 3000f // 100px per tick
-        // Pressed the tick of message 220, drawn at tick 12 (centre 1250px).
-        val pressed = 220
-        val pressedY = 1250f
-        // No jump at the moment the drag starts, and the window stays put.
-        assertEquals(220, m.scrubMarker(pressedY, height, count, slots, pressed, pressedY))
-        assertEquals(208, m.scrubWindowStart(220, pressedY, height, count, slots))
-        // Centre of the top tick = first message, of the bottom tick = last.
-        assertEquals(0, m.scrubMarker(50f, height, count, slots, pressed, pressedY))
-        assertEquals(436, m.scrubMarker(2950f, height, count, slots, pressed, pressedY))
-        // Beyond the rail it stays there.
-        assertEquals(0, m.scrubMarker(-900f, height, count, slots, pressed, pressedY))
-        assertEquals(436, m.scrubMarker(9000f, height, count, slots, pressed, pressedY))
-    }
-
-    @Test
-    fun aSlowScrubVisitsEveryMessageOfALongChatInOrder() {
-        val count = 437
-        val slots = 30
-        val height = 3000f
-        val pressed = 220
-        val pressedY = 1250f
-        val seen = HashSet<Int>()
-        var previous = 0
-        var y = 0f
-        while (y <= height) {
-            val i: Int = m.scrubMarker(y, height, count, slots, pressed, pressedY)
-            assertTrue(i >= previous)
-            assertTrue(i in 0 until count)
-            // The window puts the pointed message's tick on the rail.
-            val start: Int = m.scrubWindowStart(i, y, height, count, slots)
-            assertTrue(start in 0..m.maxWindowStart(count, slots))
-            assertTrue(m.tickOfMarker(i, start, slots) in 0 until slots)
-            seen.add(i)
-            previous = i
-            y += 1f
+    fun theWheelSpeedsUpTheFurtherTheFingerGoes() {
+        var previous = 0f
+        var step = 0
+        while (step <= 120) {
+            // From the inner end of the top zone to far above the rail.
+            val ticks: Float = 2f - step.toFloat() * 0.1f
+            val speed: Float = -m.wheelVelocity(ticks, 300, 11)
+            assertTrue(speed >= previous)
+            assertTrue(speed <= m.WHEEL_MAX_SPEED)
+            // Mirrored at the bottom.
+            assertEquals(speed, m.wheelVelocity(11f - ticks, 300, 11), 0.01f)
+            previous = speed
+            step++
         }
-        assertEquals(count, seen.size)
+        assertEquals(m.WHEEL_MAX_SPEED, previous, eps)
     }
 
     @Test
-    fun whileScrubbingTheTickOfThePointedMessageIsUnderTheFinger() {
+    fun theWheelAdvancesByFramesAndStopsAtBothEndsOfTheChat() {
+        // 100 messages, 11 ticks: positions 0..89.
+        assertEquals(39.84f, m.wheelAdvance(40f, 0f, 0.016f, 100, 11), eps)
+        assertEquals(40.16f, m.wheelAdvance(40f, 11f, 0.016f, 100, 11), eps)
+        // A long frame is cut to 50 ms; a negative one is no time at all.
+        assertEquals(39.5f, m.wheelAdvance(40f, 0f, 1f, 100, 11), eps)
+        assertEquals(40f, m.wheelAdvance(40f, 0f, -1f, 100, 11), eps)
+        // Never past the first or the last message.
+        assertEquals(0f, m.wheelAdvance(0.1f, -100f, 0.05f, 100, 11), eps)
+        assertEquals(89f, m.wheelAdvance(88.9f, 200f, 0.05f, 100, 11), eps)
+        assertEquals(89f, m.wheelAdvance(500f, 5.5f, 0.016f, 100, 11), eps)
+        assertEquals(0f, m.wheelAdvance(-3f, 5.5f, 0.016f, 100, 11), eps)
+        // A chat that fits has no wheel.
+        assertEquals(0f, m.wheelAdvance(3f, 0f, 0.05f, 9, 11), eps)
+    }
+
+    @Test
+    fun aWheelLeftBetweenTwoTicksClicksOntoTheNearerOne() {
+        // Finger in the still middle: 8 ticks per second towards a tick.
+        assertEquals(40.172f, m.wheelAdvance(40.3f, 5.5f, 0.016f, 100, 11), eps)
+        assertEquals(40f, m.wheelAdvance(40.3f, 5.5f, 0.05f, 100, 11), eps)
+        assertEquals(41f, m.wheelAdvance(40.7f, 5.5f, 0.05f, 100, 11), eps)
+        assertEquals(40f, m.wheelAdvance(40f, 5.5f, 0.05f, 100, 11), eps)
+        var pos = 17.49f
+        var frames = 0
+        while (frames < 30) {
+            pos = m.wheelAdvance(pos, 5.5f, 0.016f, 100, 11)
+            frames++
+        }
+        assertEquals(17f, pos, eps)
+    }
+
+    @Test
+    fun theSelectedMessageIsTheTickUnderTheClampedFinger() {
+        // Wheel at rest on message 40 (ticks 40..50 on screen).
+        assertEquals(40, m.wheelMarker(40f, 0.5f, 100, 11))
+        assertEquals(43, m.wheelMarker(40f, 3.2f, 100, 11))
+        assertEquals(50, m.wheelMarker(40f, 10.99f, 100, 11))
+        // A finger past either end counts as on the first or last tick.
+        assertEquals(40, m.wheelMarker(40f, -3f, 100, 11))
+        assertEquals(50, m.wheelMarker(40f, 50f, 100, 11))
+        // While rolling the position is fractional.
+        assertEquals(41, m.wheelMarker(40.6f, 0.5f, 100, 11))
+        assertEquals(40, m.wheelMarker(40.4f, 0.5f, 100, 11))
+        // A chat that fits: simply the tick under the finger.
+        assertEquals(2, m.wheelMarker(0f, 2.5f, 5, 5))
+        assertEquals(2, m.wheelMarker(7f, 2.5f, 5, 5))
+        assertEquals(4, m.wheelMarker(0f, 99f, 5, 5))
+        // Degenerate input never throws.
+        assertEquals(-1, m.wheelMarker(0f, 1f, 0, 0))
+        assertEquals(0, m.wheelMarker(0f, 1f, 9, 0))
+        assertEquals(99, m.wheelMarker(4000f, 50f, 100, 11))
+        // The bubble's row.
+        assertEquals(0, m.wheelSlot(-3f, 11))
+        assertEquals(0, m.wheelSlot(0.5f, 11))
+        assertEquals(3, m.wheelSlot(3.2f, 11))
+        assertEquals(10, m.wheelSlot(11f, 11))
+        assertEquals(10, m.wheelSlot(50f, 11))
+        assertEquals(0, m.wheelSlot(Float.NaN, 11))
+        assertEquals(0, m.wheelSlot(3f, 0))
+        assertEquals(5f, m.fingerTicks(70f, 154f, 11), eps)
+        assertEquals(0f, m.fingerTicks(70f, 0f, 11), eps)
+    }
+
+    @Test
+    fun onAWheelAtRestTheSelectedTickIsOnTheBubbleRow() {
         val count = 437
-        val slots = 30
-        val height = 3000f
-        val pressed = 220
-        val pressedY = 1250f
-        var y = 0f
-        while (y < height) {
-            val i: Int = m.scrubMarker(y, height, count, slots, pressed, pressedY)
-            val start: Int = m.scrubWindowStart(i, y, height, count, slots)
-            val tick: Int = m.tickOfMarker(i, start, slots)
-            val fingerTick: Int = m.slotAt(y, height, slots)
-            // Exactly under the finger, except where an end of the chat is
-            // closer than the finger is to that end of the rail.
-            if (start > 0 && start < m.maxWindowStart(count, slots)) {
-                assertEquals(fingerTick, tick)
+        val slots = 11
+        var start = 0
+        while (start <= m.maxWindowStart(count, slots)) {
+            var y = -40f
+            while (y < 200f) {
+                val ticks: Float = m.fingerTicks(y, 154f, slots)
+                val marker: Int = m.wheelMarker(start.toFloat(), ticks, count, slots)
+                assertEquals(m.wheelSlot(ticks, slots), m.tickOfMarker(marker, start, slots))
+                y += 3f
             }
-            y += 7f
+            start += 71
         }
     }
 
     @Test
-    fun aScrubFromTheFirstOrLastTickStillReachesBothEndsOfTheChat() {
+    fun holdingPastTheTopOrBottomReachesBothEndsOfALongChat() {
         val count = 437
-        val slots = 30
-        val height = 3000f
-        // Pressed the TOP tick (message 300 of a window starting there).
-        assertEquals(300, m.scrubMarker(50f, height, count, slots, 300, 50f))
-        assertEquals(0, m.scrubMarker(-50f, height, count, slots, 300, 50f))
-        assertEquals(436, m.scrubMarker(2950f, height, count, slots, 300, 50f))
-        // Pressed the BOTTOM tick (message 100).
-        assertEquals(100, m.scrubMarker(2950f, height, count, slots, 100, 2950f))
-        assertEquals(436, m.scrubMarker(3050f, height, count, slots, 100, 2950f))
-        assertEquals(0, m.scrubMarker(50f, height, count, slots, 100, 2950f))
+        val slots = 11
+        val dt = 1f / 60f
+        // Finger held well above the rail, wheel starting in the middle.
+        var pos = 200f
+        var frames = 0
+        while (pos > 0f && frames < 1000) {
+            pos = m.wheelAdvance(pos, -6f, dt, count, slots)
+            frames++
+        }
+        assertEquals(0f, pos, eps)
+        // 200 ticks at the top speed of 120 per second: under two seconds.
+        assertTrue(frames <= 120)
+        assertEquals(0, m.wheelMarker(pos, -6f, count, slots))
+        // And well below it.
+        frames = 0
+        while (pos < 426f && frames < 1000) {
+            pos = m.wheelAdvance(pos, 17f, dt, count, slots)
+            frames++
+        }
+        assertEquals(426f, pos, eps)
+        assertTrue(frames <= 240)
+        assertEquals(436, m.wheelMarker(pos, 17f, count, slots))
     }
 
     @Test
-    fun bubbleStaysOnATickWhateverTheWindowAndTheFingerDo() {
+    fun aSlowRollPassesEveryMessageInOrder() {
+        val count = 437
+        val slots = 11
+        val dt = 1f / 60f
+        // Finger resting on the top tick: the wheel creeps towards older
+        // messages and the selection steps one message at a time.
+        var pos = 50f
+        var previous: Int = m.wheelMarker(pos, 0.5f, count, slots)
+        assertEquals(50, previous)
+        var frames = 0
+        while (frames < 3000) {
+            pos = m.wheelAdvance(pos, 0.5f, dt, count, slots)
+            val marker: Int = m.wheelMarker(pos, 0.5f, count, slots)
+            assertTrue(marker == previous || marker == previous - 1)
+            previous = marker
+            frames++
+        }
+        assertEquals(0f, pos, eps)
+        assertEquals(0, previous)
+    }
+
+    @Test
+    fun theWheelClicksOntoAWholeWindowWhenTheFingerLifts() {
+        assertEquals(-1, m.wheelWindowStart(-1f, 100, 11))
+        assertEquals(40, m.wheelWindowStart(40.4f, 100, 11))
+        assertEquals(41, m.wheelWindowStart(40.6f, 100, 11))
+        assertEquals(89, m.wheelWindowStart(500f, 100, 11))
+        assertEquals(0, m.wheelWindowStart(3f, 9, 11))
+    }
+
+    @Test
+    fun ticksShrinkAndFadeTowardsAnEndWithMoreMessagesBeyondIt() {
+        assertEquals(0f, m.wheelFadeStrength(0f), eps)
+        assertEquals(0.5f, m.wheelFadeStrength(0.5f), eps)
+        assertEquals(1f, m.wheelFadeStrength(7f), eps)
+        assertEquals(0f, m.wheelFadeStrength(-1f), eps)
+        // Nothing beyond the end: full size right up to it.
+        assertEquals(1f, m.wheelTickScale(0.5f, 0f), eps)
+        // More beyond it: smallest at the end, full size two ticks in.
+        assertEquals(0.35f, m.wheelTickScale(0f, 1f), eps)
+        assertEquals(0.675f, m.wheelTickScale(1f, 1f), eps)
+        assertEquals(1f, m.wheelTickScale(2f, 1f), eps)
+        assertEquals(1f, m.wheelTickScale(5f, 1f), eps)
+        assertEquals(0.35f, m.wheelTickScale(-1f, 1f), eps)
+        assertEquals(0.675f, m.wheelTickScale(0f, 0.5f), eps)
+    }
+
+    @Test
+    fun theChatJumpsOnlyOnAReleaseOnTheRail() {
+        // Finger lifted on the rail: jump to the selected message.
+        assertEquals(5, m.releaseTarget(true, false, 5, 10))
+        assertEquals(0, m.releaseTarget(true, false, 0, 10))
+        // Gesture taken away or turned into a sideways swipe: no jump.
+        assertEquals(-1, m.releaseTarget(false, false, 5, 10))
+        // Let go after dragging off the rail: no jump.
+        assertEquals(-1, m.releaseTarget(true, true, 5, 10))
+        // Nothing selected, or a selection the list no longer has.
+        assertEquals(-1, m.releaseTarget(true, false, -1, 10))
+        assertEquals(-1, m.releaseTarget(true, false, 10, 10))
+        // Off the rail = further to the side than the cancel distance.
+        assertTrue(!m.offRail(12f, 24f, 56f))
+        assertTrue(!m.offRail(-56f, 24f, 56f))
+        assertTrue(m.offRail(-57f, 24f, 56f))
+        assertTrue(!m.offRail(80f, 24f, 56f))
+        assertTrue(m.offRail(81f, 24f, 56f))
+    }
+
+    @Test
+    fun bubbleStaysOnATickRowWhateverTheFingerDoes() {
         // Rail of 10 ticks, 1000px tall, starting 200px down; bubble 100px.
-        // The UI passes (pointed marker - window start) as the tick.
-        val count = 300
+        // The UI passes the row under the clamped finger as the tick.
         val slots = 10
         var y = -500f
         while (y < 1500f) {
-            val i: Int = m.scrubMarker(y, 1000f, count, slots, 150, 450f)
-            val start: Int = m.scrubWindowStart(i, y, 1000f, count, slots)
-            val top: Int = m.bubbleTopAtSlot(i - start, slots, 200, 1000, 100, -500, 3000)
+            val row: Int = m.wheelSlot(m.fingerTicks(y, 1000f, slots), slots)
+            val top: Int = m.bubbleTopAtSlot(row, slots, 200, 1000, 100, -500, 3000)
             // Tick centres are 250, 350 … 1150: the bubble is centred on one.
             assertTrue(top >= 200)
             assertTrue(top <= 1100)
@@ -458,11 +578,59 @@ class ChatProgressRailModelTest {
         assertTrue(consume > notOurs)
         // The bubble is not a Surface (a Surface swallows touches under it).
         assertTrue(!rail.contains("Surface("))
-        // [T-coding-m13-rail] The bubble's tick comes from the pointed
-        // message and the window, read in the layout phase.
-        assertTrue(rail.contains("shownIndex - windowStart()"))
-        assertTrue(rail.contains("scrubMarker("))
-        assertTrue(rail.contains("scrubWindowStart("))
+        // [T-coding-m14-rail] The bubble sits on a tick row (the row of the
+        // selected message), read in the layout phase.
+        val bubble: Int = rail.indexOf("bubbleTopAtSlot(")
+        val row: Int = rail.indexOf("shownSlot.intValue,", bubble)
+        assertTrue(row > bubble)
+        assertTrue(row - bubble < 120)
+        assertTrue(rail.contains("wheelMarker("))
+        assertTrue(rail.contains("wheelSlot("))
+    }
+
+    private fun occurrences(text: String, needle: String): Int {
+        var count = 0
+        var from: Int = text.indexOf(needle)
+        while (from >= 0) {
+            count++
+            from = text.indexOf(needle, from + needle.length)
+        }
+        return count
+    }
+
+    @Test
+    fun holdingTheRailIsAPreviewAndTheChatJumpsOnceOnRelease() {
+        // [T-coding-m14-rail] The gesture asks the chat to scroll in exactly
+        // one place: after the press/drag loop has ended, with the target
+        // the model allows (none for a cancelled or off-rail release).
+        val rail: String = ProductionSources.read("ui/chat/ChatProgressRailUi.kt")
+        assertEquals(1, occurrences(rail, "jumps.trySend("))
+        val loopEnd: Int = rail.indexOf("} finally {")
+        val decide: Int = rail.indexOf("ChatProgressRailModel.releaseTarget(")
+        val send: Int = rail.indexOf("jumps.trySend(target)")
+        assertTrue(loopEnd >= 0)
+        assertTrue(decide > loopEnd)
+        assertTrue(send > decide)
+        // The list is only ever scrolled through that channel.
+        assertEquals(1, occurrences(rail, "jump.value("))
+        assertTrue(!rail.contains("scrollToItem"))
+        assertTrue(!rail.contains("animateScrollToItem"))
+        // A long still press is no longer special: no long-press timing.
+        assertTrue(!rail.contains("longPressTimeoutMillis"))
+    }
+
+    @Test
+    fun theWheelIsFrameDrivenAndOnlyRunsDuringADrag() {
+        val rail: String = ProductionSources.read("ui/chat/ChatProgressRailUi.kt")
+        assertTrue(rail.contains("withFrameNanos"))
+        assertTrue(rail.contains("ChatProgressRailModel.wheelAdvance("))
+        assertTrue(rail.contains("snapshotFlow { wheeling.value }.collectLatest"))
+        assertTrue(!rail.contains("delay("))
+        // The frame loop is switched off on every way out of the gesture.
+        val cleanup: Int = rail.indexOf("} finally {")
+        val stopped: Int = rail.indexOf("wheeling.value = false", cleanup)
+        assertTrue(cleanup >= 0)
+        assertTrue(stopped > cleanup)
     }
 
     @Test
