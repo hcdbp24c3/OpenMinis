@@ -41,6 +41,21 @@ object ShadowGit {
     const val MARK_PATCH = "MINIS_PATCH"
     const val MARK_REVERTED = "MINIS_REVERTED"
 
+    // [T-coding-m10-diff] One file at a time: its diff, and putting it back.
+    const val MARK_FILE_REVERTED = "MINIS_FILE_PUT_BACK"
+    const val MARK_FILE_UNCHANGED = "MINIS_FILE_UNCHANGED"
+
+    /**
+     * [T-coding-m10-diff] Options every diff against the snapshot shares.
+     * `--no-renames`: a moved file is listed as one deleted and one added path,
+     * so every path in the list is a real path that can be diffed or put back
+     * on its own (and "Revert all" removes the new name of a moved file, which
+     * rename detection used to hide from `--diff-filter=A`). The prefixes are
+     * pinned so a user's `diff.noprefix` / `diff.mnemonicPrefix` cannot change
+     * what [UnifiedDiff] has to read.
+     */
+    const val DIFF_OPTS = "--no-renames --src-prefix=a/ --dst-prefix=b/"
+
     private val MUTATING_TOOLS = setOf("file_write", "file_edit", "file_undo")
 
     /** One conversation's turn: whether a snapshot is still owed, and where the last one was taken. */
@@ -52,6 +67,21 @@ object ShadowGit {
         val added: Int get() = files.sumOf { it.added }
         val removed: Int get() = files.sumOf { it.removed }
     }
+
+    /** [T-coding-m10-diff] A changed file with its parsed diff, null when the capped patch did not reach it. */
+    data class ReviewFile(
+        val path: String,
+        val added: Int,
+        val removed: Int,
+        val binary: Boolean,
+        val diff: UnifiedDiff.FileDiff?,
+    )
+
+    /** [T-coding-m10-diff] Why the review screen has nothing to show, or [READY]. */
+    enum class SnapshotState { NOT_YET, UNAVAILABLE, READY }
+
+    /** [T-coding-m10-diff] What putting one file back did. */
+    enum class FileRevert { REVERTED, UNCHANGED, NO_SNAPSHOT, FAILED }
 
     private val _turns = MutableStateFlow<Map<String, Turn>>(emptyMap())
     val turns: StateFlow<Map<String, Turn>> = _turns.asStateFlow()
@@ -85,9 +115,57 @@ object ShadowGit {
             "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
             "git add -A . >/dev/null 2>&1\n" +
             "echo $MARK_NUMSTAT\n" +
-            "git diff --cached --numstat $REF\n" +
+            "git diff --cached --numstat --no-renames $REF\n" +
             "echo $MARK_PATCH\n" +
-            "git diff --cached --no-color $REF | head -c ${PATCH_MAX_BYTES + 1}\n"
+            "git diff --cached --no-color $DIFF_OPTS $REF | head -c ${PATCH_MAX_BYTES + 1}\n"
+
+    /**
+     * [T-coding-m10-diff] Whether [path] (as the numstat list printed it,
+     * relative to the project) may be put into a script: no NUL or line break,
+     * not absolute, no `..` step out of the project.
+     */
+    fun pathOk(path: String): Boolean {
+        if (path.isEmpty() || path.startsWith("/")) return false
+        if (path.indexOf('\n') >= 0 || path.indexOf('\r') >= 0 || path.indexOf('\u0000') >= 0) return false
+        return path.split('/').none { it == ".." }
+    }
+
+    /** [T-coding-m10-diff] The diff of one file against the snapshot, for a file the capped patch cut off. */
+    fun fileDiffScript(sessionId: String, dir: String, path: String): String? {
+        if (!pathOk(path)) return null
+        return preamble(sessionId, dir) +
+            "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
+            "git add -A . >/dev/null 2>&1\n" +
+            "echo $MARK_PATCH\n" +
+            "git --literal-pathspecs diff --cached --no-color $DIFF_OPTS $REF -- " +
+            SessionProject.shellQuote(path) + " | head -c ${PATCH_MAX_BYTES + 1}\n"
+    }
+
+    /**
+     * [T-coding-m10-diff] Put ONE file back as the snapshot had it. A file the
+     * snapshot holds is rewritten from it (also when it was deleted since); a
+     * file created during the turn is removed. Anything else — an ignored
+     * file, a path the turn did not touch — is left alone and reported as
+     * unchanged. The path is one quoted word after `--`, read literally (no
+     * glob or pathspec magic). Null when the path cannot be passed safely.
+     */
+    fun revertFileScript(sessionId: String, dir: String, path: String): String? {
+        if (!pathOk(path)) return null
+        return preamble(sessionId, dir) +
+            "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
+            "p=" + SessionProject.shellQuote(path) + "\n" +
+            "git add -A . >/dev/null 2>&1\n" +
+            "if git cat-file -e \"$REF:\$p\" 2>/dev/null; then\n" +
+            "  git --literal-pathspecs checkout -q $REF -- \"\$p\" || exit 95\n" +
+            "  echo $MARK_FILE_REVERTED\n" +
+            "elif [ -n \"\$(git --literal-pathspecs diff --cached --no-renames --name-only --diff-filter=A $REF -- \"\$p\")\" ]; then\n" +
+            "  rm -f -- \"\$p\" || exit 95\n" +
+            "  git --literal-pathspecs rm -q --cached --ignore-unmatch -- \"\$p\" >/dev/null 2>&1\n" +
+            "  echo $MARK_FILE_REVERTED\n" +
+            "else\n" +
+            "  echo $MARK_FILE_UNCHANGED\n" +
+            "fi\n"
+    }
 
     /**
      * Put the project back as the snapshot had it: files created since are
@@ -98,7 +176,7 @@ object ShadowGit {
         preamble(sessionId, dir) +
             "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
             "git add -A . >/dev/null 2>&1\n" +
-            "git diff --cached --name-only --diff-filter=A -z $REF | xargs -0 rm -f --\n" +
+            "git diff --cached --no-renames --name-only --diff-filter=A -z $REF | xargs -0 rm -f --\n" +
             "git read-tree $REF || exit 95\n" +
             "git checkout-index -a -f || exit 95\n" +
             "echo $MARK_REVERTED\n"
@@ -114,7 +192,8 @@ object ShadowGit {
             val added = parts[0].toIntOrNull() ?: 0
             val removed = parts[1].toIntOrNull() ?: 0
             if (!binary && parts[0].toIntOrNull() == null) continue
-            out.add(FileChange(parts[2], added, removed, binary))
+            // [T-coding-m10-diff] git quotes a name with a quote, tab or backslash in it.
+            out.add(FileChange(GitPanel.unquotePath(parts[2]), added, removed, binary))
         }
         return out
     }
@@ -129,6 +208,45 @@ object ShadowGit {
         val truncated = patch.length > PATCH_MAX_BYTES
         if (truncated) patch = patch.take(PATCH_MAX_BYTES)
         return Changes(parseNumstat(numstat), patch, truncated)
+    }
+
+    /** [T-coding-m10-diff] The patch part of a [fileDiffScript] run, cut at the cap; null without a snapshot. */
+    fun parseFileDiff(output: String): Pair<String, Boolean>? {
+        val at = output.indexOf(MARK_PATCH)
+        if (at < 0) return null
+        var patch = output.substring(at + MARK_PATCH.length).trimStart('\n', '\r')
+        val truncated = patch.length > PATCH_MAX_BYTES
+        if (truncated) patch = patch.take(PATCH_MAX_BYTES)
+        return Pair(patch, truncated)
+    }
+
+    /**
+     * [T-coding-m10-diff] The numstat list joined with the parsed patch. The
+     * list is complete even when the patch was cut, so a file past the cut has
+     * a null diff and the screen loads it on demand.
+     */
+    fun reviewFiles(changes: Changes): List<ReviewFile> {
+        val parsed = UnifiedDiff.parse(changes.patch, changes.truncated)
+        val byPath = HashMap<String, UnifiedDiff.FileDiff>()
+        for (f in parsed.files) if (!byPath.containsKey(f.path)) byPath[f.path] = f
+        val out = ArrayList<ReviewFile>()
+        val seen = HashSet<String>()
+        for (f in changes.files) {
+            if (!seen.add(f.path)) continue
+            out.add(ReviewFile(f.path, f.added, f.removed, f.binary, byPath[f.path]))
+        }
+        // A patch with no numstat line (should not happen) still shows up.
+        for (f in parsed.files) {
+            if (seen.add(f.path)) out.add(ReviewFile(f.path, f.added, f.removed, f.binary, f))
+        }
+        return out
+    }
+
+    /** [T-coding-m10-diff] Whether this conversation's turn has a snapshot to compare against. */
+    fun snapshotState(turn: Turn?): SnapshotState = when {
+        turn == null || turn.pending -> SnapshotState.NOT_YET
+        turn.dir == null -> SnapshotState.UNAVAILABLE
+        else -> SnapshotState.READY
     }
 
     /** One line for a card or a tool result: "3 files changed, +12 −4". */
@@ -271,6 +389,50 @@ object ShadowGit {
             throw e
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /** [T-coding-m10-diff] One file's diff against the snapshot (patch, cut?); null when it could not be read. */
+    suspend fun fileDiff(sessionId: String, path: String): Pair<String, Boolean>? {
+        val dir = snapshotDir(sessionId) ?: return null
+        val script = fileDiffScript(sessionId, dir, path) ?: return null
+        return try {
+            val result = ExecutionCoordinator.execute(
+                sessionId = sessionId,
+                command = script,
+                timeout = DIFF_TIMEOUT_MS,
+                fsSessionId = sessionId,
+            )
+            if (result.exitCode != 0) null else parseFileDiff(result.output)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** [T-coding-m10-diff] Put one file back as it was when the turn started. */
+    suspend fun revertFile(sessionId: String, path: String): FileRevert {
+        val dir = snapshotDir(sessionId) ?: return FileRevert.NO_SNAPSHOT
+        val script = revertFileScript(sessionId, dir, path) ?: return FileRevert.FAILED
+        return try {
+            val result = ExecutionCoordinator.execute(
+                sessionId = sessionId,
+                command = script,
+                timeout = DIFF_TIMEOUT_MS,
+                fsSessionId = sessionId,
+            )
+            when {
+                result.exitCode != 0 -> FileRevert.FAILED
+                result.output.contains(MARK_FILE_REVERTED) -> FileRevert.REVERTED
+                result.output.contains(MARK_FILE_UNCHANGED) -> FileRevert.UNCHANGED
+                result.output.contains(MARK_NONE) -> FileRevert.NO_SNAPSHOT
+                else -> FileRevert.FAILED
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            FileRevert.FAILED
         }
     }
 }
