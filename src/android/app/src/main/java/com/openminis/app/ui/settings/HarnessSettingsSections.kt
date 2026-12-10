@@ -58,4 +58,6 @@ internal fun HarnessSettingsSections() {
             showDivider = false,
         )
     }
+    // [T-coding-m14-harness] Verification reminder, background jobs, hooks.
+    HarnessM14SettingsSections()
 }

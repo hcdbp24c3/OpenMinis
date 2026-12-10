@@ -65,6 +65,10 @@ object AgentTools {
         // every other caller is unchanged; the chat passes the switch. Never
         // for a sub agent: it reports what it learned, the parent saves it.
         skillManageEnabled: Boolean = false,
+        // [T-coding-m14-jobs] Settings › Tools › Background shell jobs. False
+        // here so every other caller is unchanged; the chat passes the switch.
+        // Never for a sub agent: it cannot ask for approval or watch a job.
+        shellJobEnabled: Boolean = false,
     ): List<AgentToolDefinition> = buildList {
         add(shellExecuteDefinition())
         add(FileReadTool.definition())
@@ -109,6 +113,8 @@ object AgentTools {
         }
         // [T-coding-m13-learn] Create, patch, view and list skills.
         if (skillManageEnabled && !isHelper) add(SkillManageTool.definition())
+        // [T-coding-m14-jobs] Long-running commands in the background.
+        if (shellJobEnabled && !isHelper) add(ShellJobTool.definition())
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
 

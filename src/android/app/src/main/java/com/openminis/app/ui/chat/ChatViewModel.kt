@@ -2560,6 +2560,8 @@ class ChatViewModel(
             userAskExposed = userAskExposedThisRun,
             // [T-coding-m13-learn] Same switch the tool itself checks at dispatch.
             skillManageEnabled = com.openminis.app.agent.SelfLearning.isEnabled(context),
+            // [T-coding-m14-jobs] Same switch the tool itself checks at dispatch.
+            shellJobEnabled = com.openminis.app.agent.ShellJobs.isEnabled(context),
         )))
 
     /**
@@ -11406,6 +11408,23 @@ class ChatViewModel(
         // loop or survive a cancel. A mid-loop injection that carries its own
         // prefill re-arms it (see the injectQueuedPromptsAsNewTurn call site).
         var pendingScriptedTurn: com.openminis.app.scheduled.ScriptedToolTurn? = scriptedTurnFor(prefill)
+        // [T-coding-m14-harness] A run of the loop starts: reset the per-turn
+        // verification state and run the user's user_prompt hooks for a message
+        // that was just sent. Their output joins that newest message (not yet
+        // sent to the provider), so nothing already cached changes.
+        if (helperConfig == null) {
+            val m14Tail = agentHistory.lastOrNull()?.takeIf { it.role == LLMMessage.Role.USER }
+            val m14Note = com.openminis.app.agent.HarnessM14.onLoopStart(
+                context, activeSessionId, fsSessionId, isSubAgent = false,
+                promptText = m14Tail?.content, promptKey = "${agentHistory.size}:${m14Tail?.content?.hashCode()}",
+            )
+            if (m14Note != null && m14Tail != null && agentHistory.lastOrNull() === m14Tail) {
+                agentHistory[agentHistory.lastIndex] = m14Tail.copy(
+                    content = m14Tail.content + "\n\n" + m14Note,
+                    contentParts = if (m14Tail.contentParts.isEmpty()) m14Tail.contentParts else m14Tail.contentParts + AgentContentPart.Text("\n\n" + m14Note),
+                )
+            }
+        }
         for (turn in 0 until turnCap) {
             // [stop-diag] Every iteration is one model request; turn>0 means the
             // previous turn's tool results were judged worth sending on.
@@ -13503,6 +13522,34 @@ class ChatViewModel(
                     )
                     continue
                 }
+                // [T-coding-m14-verify] The turn would end here. When it changed
+                // files and nothing was run or re-read since, or a turn_end hook
+                // of the user failed, send ONE hidden <system-reminder> user turn
+                // (appended at the tail, so the cached prefix is untouched) and
+                // let the model answer it. At most once per run of the loop for
+                // each of the two; never for a sub agent, on the last round, or
+                // while a message of the user is waiting.
+                if (helperConfig == null && turn < turnCap - 1 && !isEmptyTurn && cleanStop && !userPromptWaiting) {
+                    val m14Nudge = com.openminis.app.agent.HarnessM14.turnEndReminder(context, activeSessionId, fsSessionId, isSubAgent = false)
+                    if (m14Nudge != null) {
+                        agentHistory.add(
+                            LLMMessage(
+                                role = LLMMessage.Role.USER,
+                                content = m14Nudge,
+                                contentParts = listOf(AgentContentPart.Text(m14Nudge)),
+                            ),
+                        )
+                        val m14Sid = activeSessionId
+                        viewModelScope.launch(Dispatchers.IO) {
+                            chatRepository.appendMessage(m14Sid, "user", """[{"type":"text","value":${escapeJson(m14Nudge)}}]""")
+                        }
+                        withContext(Dispatchers.Main) {
+                            updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
+                        }
+                        AppLogger.info(TAG_STREAM, "[HarnessM14] turn-end reminder sent (turn=$turn)")
+                        continue
+                    }
+                }
                 // [T-subagent-steer-continues-loop] Port of iOS 671a12ce2. A
                 // course correction that arrived while this turn was converging
                 // keeps the loop alive for one more turn.
@@ -13867,7 +13914,14 @@ class ChatViewModel(
                             id, name,
                             cancellable = name != "shell_execute" && !isDelegation,
                             onInterrupted = { ToolExecutionResult(ForegroundToolInterrupts.INTERRUPTED_RESULT, false) },
-                        ) { executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText) }
+                        ) {
+                            // [T-coding-m14-harness] post_tool hooks, the verification tracker, ended background jobs.
+                            com.openminis.app.agent.HarnessM14.afterTool(
+                                context, activeSessionId, fsSessionId, id, name, argsStr,
+                                executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText),
+                                isSubAgent = helperConfig != null,
+                            )
+                        }
                         val toolInterrupted = toolRun.interrupted && !isDelegation
                         val result = if (toolInterrupted && toolRun.value.output != ForegroundToolInterrupts.INTERRUPTED_RESULT) {
                             toolRun.value.copy(output = ForegroundToolInterrupts.withInterruptNote(toolRun.value.output), success = false)
@@ -14320,6 +14374,12 @@ class ChatViewModel(
         com.openminis.app.agent.AgentMadeSubAgents.callRefusal(context, helperConfig?.agentName, { providerRepository.subAgents }, name)?.let {
             return ToolExecutionResult(it, false, toolTitle = toolTitle)
         }
+        // [T-coding-m14-hooks] The user's pre_tool hooks: a non-zero exit blocks
+        // this call and its output is the reason the model reads. After the
+        // app's own refusals, so a hook never sees a call that would not run.
+        com.openminis.app.agent.HarnessM14.preTool(context, activeSessionId, fsSessionId, toolId, name, argsJson, isSubAgent = helperConfig != null)?.let {
+            return ToolExecutionResult(it, false, toolTitle = toolTitle)
+        }
         // [T-coding-m3-shadow] Snapshot the project before the turn's first
         // change, so the turn can be reviewed and reverted as a whole.
         com.openminis.app.agent.ShadowGit.beforeTool(context, activeSessionId, fsSessionId, name, argsJson)
@@ -14327,6 +14387,9 @@ class ChatViewModel(
         com.openminis.app.agent.SelfLearning.onToolCall(context, activeSessionId, name, isSubAgent = helperConfig != null)
 
         return when (name) {
+            // [T-coding-m14-jobs] Background commands: start, list, read, stop.
+            com.openminis.app.tools.ShellJobTool.NAME ->
+                com.openminis.app.tools.ShellJobTool.execute(argsJson, context, activeSessionId, fsSessionId, isSubAgent = helperConfig != null)
             // [T-coding-m3-shadow] What this turn changed, for self-review and reviewers.
             com.openminis.app.tools.TurnChangesTool.NAME ->
                 com.openminis.app.tools.TurnChangesTool.execute(argsJson, fsSessionId)
@@ -15815,6 +15878,11 @@ class ChatViewModel(
             if (foregroundTools.isInterrupted(toolId) || ExecutionCoordinator.stoppedSince(dispatchSessionId, stopEpoch)) {
                 return stoppedBeforeStart(toolBlocks, toolId, toolTitle, "while preparing bash")
             }
+            // [T-coding-m14-live-redact] The card shows lines while the command
+            // runs; mask them with the patterns the finished result gets.
+            val m14LiveRedactor = com.openminis.app.agent.StreamingSecretRedactor(
+                com.openminis.app.agent.SecretRedactor.isEnabled(context),
+            )
             var result = ExecutionCoordinator.execute(
                 sessionId = dispatchSessionId,
                 stopEpoch = stopEpoch,
@@ -15841,10 +15909,12 @@ class ChatViewModel(
                         noteStopLateLine(toolId, cleanedLine, "reader")
                         return@lc
                     }
+                    // [T-coding-m14-live-redact] null = a private-key body line: show nothing.
+                    val shownLine = m14LiveRedactor.line(cleanedLine) ?: return@lc
                     val idx = toolBlocks.indexOfFirst { it.id == toolId }
                     if (idx >= 0) {
                         val current = toolBlocks[idx].content
-                        val updated = if (current.isEmpty()) cleanedLine else "$current\n$cleanedLine"
+                        val updated = if (current.isEmpty()) shownLine else "$current\n$shownLine"
                         // Keep last 50 lines for display
                         val trimmed = updated.lines().takeLast(50).joinToString("\n")
                         toolBlocks[idx] = toolBlocks[idx].copy(content = trimmed)
@@ -18498,6 +18568,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         // Tear down whichever shell was actually serving this VM. Terminate
         // both ids when the rename happened, since a draft shell may still
         // linger if the agent ran a tool before `ensureSession()`.
+        // [T-coding-m14-jobs] Background jobs end with their conversation.
+        if (helperConfig == null) com.openminis.app.agent.ShellJobs.killSession(activeSessionId)
         ExecutionCoordinator.sessionDidTerminate(activeSessionId)
         if (activeSessionId != sessionId) {
             ExecutionCoordinator.sessionDidTerminate(sessionId)

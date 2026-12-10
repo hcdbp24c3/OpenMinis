@@ -6012,6 +6012,9 @@ fun ChatScreen(
                     messageCount = messages.size,
                     onSend = { viewModel.sendMessage(it) },
                 )
+                // [T-coding-m14-jobs] [T-coding-m14-hooks] Running background jobs
+                // (with a stop button) and "project hooks need review".
+                HarnessM14Bar(sessionId = { viewModel.currentSessionId }, messageCount = messages.size)
 
                 // T13 banner moved INSIDE the LazyColumn so it renders at the
                 // visual end of the message list (mirrors iOS — see the
