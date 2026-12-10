@@ -25,7 +25,11 @@ import com.openminis.app.tools.AgentToolSwitch
  * it as "available tools" instead.
  */
 @Composable
-fun AgentToolsSettingsScreen(onBack: () -> Unit) {
+fun AgentToolsSettingsScreen(
+    onBack: () -> Unit,
+    // [T-coding-m13-learn] Opens the Self-learning screen (switches + learned skills).
+    onSelfLearningClick: () -> Unit = {},
+) {
     val context = LocalContext.current
     var browserEnabled by remember {
         mutableStateOf(AgentToolSwitch.BROWSER.isEnabled(context))
@@ -114,6 +118,22 @@ fun AgentToolsSettingsScreen(onBack: () -> Unit) {
                 },
                 // [T-ask-merge] Last row now: the "Ask user" switch moved into
                 // the single User Interaction switch further down.
+                showDivider = false,
+            )
+        }
+        // [T-coding-m13-learn] Its switches live on its own screen, next to the
+        // skills the agent wrote. The value is read on every composition, so it
+        // is current when the user comes back from that screen.
+        SettingsSection(
+            header = "Self-learning",
+            footer = "The agent saves procedures it worked out as skills, fixes a skill " +
+                "it finds wrong, and keeps facts about you in memory. Every change " +
+                "keeps the previous version.",
+        ) {
+            SettingsValueRow(
+                title = "Self-learning and learned skills",
+                value = if (com.openminis.app.agent.SelfLearning.isEnabled(context)) "On" else "Off",
+                onClick = onSelfLearningClick,
                 showDivider = false,
             )
         }

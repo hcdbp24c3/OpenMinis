@@ -179,6 +179,8 @@ object Routes {
     const val SUB_AGENT_DETAIL = "sub_agent/{agentId}"
     /** [T-tools-granular-switches] Settings > Agent Runtime > Tools. */
     const val AGENT_TOOLS = "agent_tools"
+    /** [T-coding-m13-learn] Settings > Tools > Self-learning. */
+    const val LEARNED_SKILLS = "learned_skills"
     /** [T-android-web-search] Settings > Agent Runtime > Web search. */
     const val WEB_SEARCH = "web_search"
     /** [T-android-repo-digest] Settings > Agent Runtime > Repository digest. */
@@ -1542,6 +1544,15 @@ fun AppNavigation(
 
         composable(Routes.AGENT_TOOLS) {
             com.openminis.app.ui.settings.AgentToolsSettingsScreen(
+                onBack = { navController.safePopBackStack() },
+                onSelfLearningClick = { navController.safeNavigate(Routes.LEARNED_SKILLS) },
+            )
+        }
+
+        // [T-coding-m13-learn] Self-learning switches and the skills the agent wrote.
+        composable(Routes.LEARNED_SKILLS) {
+            com.openminis.app.ui.settings.LearnedSkillsScreen(
+                skillRepository = skillRepository,
                 onBack = { navController.safePopBackStack() },
             )
         }

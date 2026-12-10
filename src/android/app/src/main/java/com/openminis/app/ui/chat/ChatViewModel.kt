@@ -2558,6 +2558,8 @@ class ChatViewModel(
             // [T-coding-m13-subagent-define] Agent-made rows are not offered while their switch is off.
             rosterNames = com.openminis.app.agent.AgentMadeSubAgents.offeredRoster(context, providerRepository.subAgents).map { it.name },
             userAskExposed = userAskExposedThisRun,
+            // [T-coding-m13-learn] Same switch the tool itself checks at dispatch.
+            skillManageEnabled = com.openminis.app.agent.SelfLearning.isEnabled(context),
         )))
 
     /**
@@ -9576,6 +9578,9 @@ class ChatViewModel(
         // [T-coding-m10-todo] A finished task list is cleared with the next
         // message; an unfinished one the model stops updating ages by a turn.
         com.openminis.app.tools.TodoStore.onUserTurn(context, activeSessionId)
+        // [T-coding-m13-learn] Closes the previous turn's tool count; may mark
+        // this conversation for the skill reminder before the prompt is built.
+        com.openminis.app.agent.SelfLearning.onUserTurn(context, activeSessionId)
         sendMessage(text, skipContextCheck = false, headless = false)
     }
 
@@ -14304,6 +14309,8 @@ class ChatViewModel(
         // [T-coding-m3-shadow] Snapshot the project before the turn's first
         // change, so the turn can be reviewed and reverted as a whole.
         com.openminis.app.agent.ShadowGit.beforeTool(context, activeSessionId, fsSessionId, name, argsJson)
+        // [T-coding-m13-learn] Counts tool calls per turn for the skill reminder.
+        com.openminis.app.agent.SelfLearning.onToolCall(context, activeSessionId, name, isSubAgent = helperConfig != null)
 
         return when (name) {
             // [T-coding-m3-shadow] What this turn changed, for self-review and reviewers.
@@ -14321,6 +14328,12 @@ class ChatViewModel(
             // agent; refused for a sub agent and when the switch is off.
             com.openminis.app.tools.SubAgentDefineTool.NAME ->
                 com.openminis.app.tools.SubAgentDefineTool.execute(argsJson, context, providerRepository, isSubAgent = helperConfig != null)
+            // [T-coding-m13-learn] The agent's own skills: create, patch, view,
+            // list. Refused for a sub agent and when the switch is off.
+            com.openminis.app.tools.SkillManageTool.NAME ->
+                com.openminis.app.tools.SkillManageTool.execute(
+                    argsJson, context, skillRepository, activeSessionId, fsSessionId, isSubAgent = helperConfig != null,
+                )
             FileReadTool.NAME -> {
                 val result = FileReadTool.execute(argsJson, fsSessionId, context)
                 // Record skill usage when SKILL.md under /var/minis/skills/<id>/ is read.
@@ -14330,6 +14343,8 @@ class ChatViewModel(
                         if (readPath.isNotEmpty()) {
                             skillRepository?.skillIdFromPath(readPath)?.let { sid ->
                                 skillRepository.recordSkillUse(sid)
+                                // [T-coding-m13-learn] Last used + count of a learned skill.
+                                com.openminis.app.agent.SelfLearning.recordUse(context, sid)
                             }
                         }
                     }
@@ -16598,6 +16613,10 @@ class ChatViewModel(
         // must be dropped when browser_use is switched off (same prompt/schema
         // drift rule as the parent's browser bullet below).
         val browserToolEnabled = com.openminis.app.tools.AgentToolSwitch.BROWSER.isEnabled(context)
+        // [T-coding-m13-learn] Static guidance on saving skills vs. memory. ""
+        // when the switch is off or for a sub agent (neither has skill_manage),
+        // which leaves the base prompt byte-identical to before.
+        val selfLearningSection = com.openminis.app.agent.SelfLearning.basePromptSection(context, isSubAgent = isHelper)
         val identitySection = helperConfig?.let {
             com.openminis.app.agent.jobs.HelperRunner.identitySection(it, browserEnabled = browserToolEnabled)
         }
@@ -16733,7 +16752,7 @@ File creation guidelines:
 - Background services: each shell_execute runs in an isolated process. When starting a background server (e.g. `python3 -m http.server &`), you MUST redirect stdout/stderr to avoid SIGPIPE when the shell exits: `python3 -m http.server 8765 > /dev/null 2>&1 &`. Without redirection the server dies silently after the command finishes.
 - File search & text scanning: use ripgrep (`rg`) for EVERY scan of files — finding names, keyword/regex search, field extraction, log analysis — on one file or a whole tree. Never use grep/awk/sed/find here, rg is far faster. Contents: `rg -n 'pattern' <dir>` (`-i` ignore case, `-w` whole word, `-F` literal, `-l` file names only, `-t py` or `-g '*.md'` to filter files). File names: `rg --files <dir> -g '*.pdf'`, or `rg --files <dir> | rg 'name'`. rg skips hidden, .gitignored and binary files by default; add `-uuu` to search everything. If `which rg` finds nothing, install it once with `apk add ripgrep`. `**` recursive glob (globstar) is not supported by the shell — use rg instead. When looking for user files, do NOT scan the whole filesystem: search /var/minis/ first (workspace/attachments/shared for the current session, mounts/* for user-provided external folders), and widen the scope only if the file is clearly not there.
 
-${com.openminis.app.agent.CodingPrompt.BASE_SECTION}
+${com.openminis.app.agent.CodingPrompt.BASE_SECTION}${selfLearningSection}
 
 Tool call style:
 - Default: do not narrate routine, low-risk tool calls — just call the tool directly.
@@ -16855,6 +16874,12 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             // [T-coding-m3-plan] Same place and same reason: present only while
             // plan mode is on, so every other conversation's prompt is unchanged.
             com.openminis.app.agent.PlanMode.promptFragmentFor(context, fsSessionId)?.let {
+                append("\n").append(it)
+            }
+            // [T-coding-m13-learn] One fixed line, only in a conversation that
+            // was marked after tool-heavy turns; it then stays, so it costs one
+            // cache miss in the conversation's life. Null everywhere else.
+            com.openminis.app.agent.SelfLearning.promptFragmentFor(context, activeSessionId, isHelper)?.let {
                 append("\n").append(it)
             }
         }

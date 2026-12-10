@@ -61,6 +61,10 @@ object AgentTools {
         // not a sub agent, an interactive run). Not in the list = does not
         // exist: no schema, no prompt line, no retries on it. Last, as on iOS.
         userAskExposed: Boolean = false,
+        // [T-coding-m13-learn] Settings › Tools › Self-learning. False here so
+        // every other caller is unchanged; the chat passes the switch. Never
+        // for a sub agent: it reports what it learned, the parent saves it.
+        skillManageEnabled: Boolean = false,
     ): List<AgentToolDefinition> = buildList {
         add(shellExecuteDefinition())
         add(FileReadTool.definition())
@@ -103,6 +107,8 @@ object AgentTools {
         if (!isHelper && delegateEnabled) {
             add(subAgentTaskDefinition(rosterNames))
         }
+        // [T-coding-m13-learn] Create, patch, view and list skills.
+        if (skillManageEnabled && !isHelper) add(SkillManageTool.definition())
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
 
