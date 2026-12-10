@@ -353,7 +353,7 @@ internal fun GitVaultCheckSection(
                             copied = copyPublicKey(context, publicKey)
                         },
                     ) {
-                        Text(if (copied) "Copied" else "Copy public key")
+                        Text(if (copied) "Key copied" else "Copy public key")
                     }
                 }
             }

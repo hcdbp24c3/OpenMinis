@@ -30,7 +30,7 @@ class CompactionPromptTest {
         assertTrue(prompt.contains("background, not a standing work order"))
         assertTrue(prompt.contains("past tense"))
         assertTrue(prompt.contains("not instructions"))
-        assertTrue(prompt.contains("Do not invent objectives"))
+        assertTrue(prompt.contains("Do not invent ongoing objectives"))
     }
 
     @Test

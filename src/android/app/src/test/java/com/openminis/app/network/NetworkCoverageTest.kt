@@ -196,6 +196,8 @@ class NetworkCoverageTest {
             "provider/openai/CodexModelsApi.kt", "provider/openai/OpenAIModelsApi.kt", "provider/openai/OpenAIProvider.kt",
             "provider/openrouter/OpenRouterModelsApi.kt", "provider/voice/VoiceProvider.kt", "quota/QuotaAdapters.kt",
             "mcp/oauth/MCPOAuthDiscovery.kt",
+            // [T-coding-m13-vault] Token test: NetworkHttp.client(DEFAULT_TAG, baseClient).
+            "data/gitvault/GitVaultTester.kt",
             // MCPOAuthController's own default client is unused in the app: the
             // screen injects mcpOAuthHttp (NetworkHttp.following, NetworkFollowingClientTest).
             "mcp/oauth/MCPOAuthController.kt", "ui/settings/MCPIntegrationsScreen.kt",

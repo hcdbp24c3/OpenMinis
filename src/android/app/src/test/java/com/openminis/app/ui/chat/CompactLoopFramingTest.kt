@@ -204,8 +204,11 @@ class CompactLoopFramingTest {
         assertTrue(vm.contains("Do NOT continue the conversation above — summarize it."))
         assertTrue(vm.contains("NOT as an ongoing goal or todo list."))
         // System prompt: past events, no carried-over objectives (old-task bleed).
-        assertTrue(vm.contains("Do not invent ongoing objectives or carry-over tasks from old turns"))
-        assertTrue(vm.contains("NOT a \"todo\" or \"pending\" list"))
+        // [T-coding-m13-compact] The system prompt text moved to agent/CompactionPrompt.
+        val compactSystem = com.openminis.app.agent.CompactionPrompt.SYSTEM
+        assertTrue(vm.contains("com.openminis.app.agent.CompactionPrompt.SYSTEM"))
+        assertTrue(compactSystem.contains("Do not invent ongoing objectives or carry-over tasks from old turns"))
+        assertTrue(compactSystem.contains("NOT a \"todo\" or \"pending\" list"))
         // Summary wrapper at read time: newest user instruction wins.
         assertTrue(vm.contains("The user's most recent message (below or in the next turn) takes precedence"))
         assertTrue(vm.contains("do not resume the old plan from this summary"))

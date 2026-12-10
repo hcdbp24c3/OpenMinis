@@ -83,8 +83,9 @@ object CompactionPrompt {
                 "code snippets and error messages verbatim. Never translate or reword them.\n",
         )
         out.append(
-            "- Write in the past tense. Do not invent objectives, next steps or tasks that the conversation " +
-                "does not contain; if the user wants to continue, they will say so.\n",
+            "- Write in the past tense. Do not invent ongoing objectives or carry-over tasks from old turns, " +
+                "or next steps the conversation does not contain; if the user wants to continue, they will say so. " +
+                "The state section records what had been done, NOT a \"todo\" or \"pending\" list.\n",
         )
         out.append(
             "- Recent turns matter most: give the latest requests, edits and results the most detail and " +
