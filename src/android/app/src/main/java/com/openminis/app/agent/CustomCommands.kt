@@ -31,6 +31,11 @@ import java.io.File
  *
  * Names that collide with a built-in command are ignored, as are files that
  * are too big, empty or binary.
+ *
+ * [T-coding-m14-plugins] An installed, enabled plugin can bring command files
+ * too (Settings > Plugins). They behave exactly the same - a tap only fills
+ * the message box - are labelled with the plugin's name in the menu, and
+ * lose to a project or shared file of the same name.
  */
 object CustomCommands {
     const val PROJECT_SUBDIR = ".minis/commands"
@@ -44,7 +49,8 @@ object CustomCommands {
     const val MAX_DESCRIPTION_CHARS = 120
     private const val CACHE_MS = 3_000L
 
-    enum class Source { PROJECT, SHARED }
+    // [T-coding-m14-plugins] PLUGIN: a command file that came with an installed, enabled plugin.
+    enum class Source { PROJECT, SHARED, PLUGIN }
 
     data class Command(
         val name: String,
@@ -52,6 +58,8 @@ object CustomCommands {
         val argumentHint: String,
         val prompt: String,
         val source: Source,
+        /** [T-coding-m14-plugins] The plugin's name when [source] is PLUGIN, else empty. */
+        val origin: String = "",
     ) {
         val id: String get() = ID_PREFIX + name
     }
@@ -143,7 +151,12 @@ object CustomCommands {
 
     /** The menu subtitle: the description, where it comes from and the argument hint. */
     fun subtitle(command: Command): String {
-        val origin = if (command.source == Source.PROJECT) "project command" else "my command"
+        // [T-coding-m14-plugins] A plugin's command says whose text it is.
+        val origin = when (command.source) {
+            Source.PROJECT -> "project command"
+            Source.PLUGIN -> if (command.origin.isEmpty()) "plugin command" else "plugin: " + command.origin
+            else -> "my command"
+        }
         val hint = if (command.argumentHint.isEmpty()) "" else " " + command.argumentHint
         val text = command.description.ifEmpty { "/" + command.name }
         return "$text · $origin$hint"
@@ -153,10 +166,16 @@ object CustomCommands {
      * Project commands first, then shared ones not shadowed by a project
      * command; names in [reserved] (built-in titles, lower-case) are dropped.
      */
-    fun merge(project: List<Command>, shared: List<Command>, reserved: Set<String>): List<Command> {
+    fun merge(
+        project: List<Command>,
+        shared: List<Command>,
+        reserved: Set<String>,
+        // [T-coding-m14-plugins] Plugin commands come last: the user's own files with the same name win.
+        plugin: List<Command> = emptyList(),
+    ): List<Command> {
         val out = ArrayList<Command>()
         val seen = HashSet<String>()
-        for (c in project.sortedBy { it.name } + shared.sortedBy { it.name }) {
+        for (c in project.sortedBy { it.name } + shared.sortedBy { it.name } + plugin.sortedBy { it.name }) {
             if (c.name in reserved || !seen.add(c.name)) continue
             out.add(c)
         }
@@ -217,7 +236,13 @@ object CustomCommands {
                 readDir(host(context, sessionId, projectDir.trimEnd('/') + "/" + PROJECT_SUBDIR), Source.PROJECT)
             }
             val shared = readDir(host(context, sessionId, SHARED_DIR), Source.SHARED)
-            val merged = merge(project, shared, reserved)
+            // [T-coding-m14-plugins] Commands of enabled plugins (answered from memory after the first read).
+            val plugin = try {
+                com.openminis.app.plugins.Plugins.commands(context)
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            val merged = merge(project, shared, reserved, plugin)
             cache = Cached(key, now, merged)
             merged
         } catch (_: Throwable) {

@@ -81,6 +81,8 @@ class SkillRepository(private val context: Context) {
             var name = ""
             var description = ""
             var version = "1.0.0"
+            // [T-coding-m14-skills] `when_to_use:` / `when-to-use:` stands in for a missing description.
+            var whenToUse = ""
 
             var i = 1
             while (i < frontmatterEndLine) {
@@ -128,10 +130,15 @@ class SkillRepository(private val context: Context) {
                     "name" -> name = resolved
                     "description" -> description = resolved
                     "version" -> version = resolved
+                    "when_to_use", "when-to-use" -> whenToUse = resolved
                 }
             }
 
             if (name.isBlank()) return null
+            // [T-coding-m14-skills] The description is the only text the model sees before it
+            // opens a skill. A file that puts its trigger under when_to_use and has no
+            // description would otherwise be listed with nothing to go on.
+            if (description.isBlank() && whenToUse.isNotBlank()) description = whenToUse
 
             val bodyStartLine = frontmatterEndLine + 1
             val body = if (bodyStartLine < lines.size) {
@@ -394,6 +401,16 @@ class SkillRepository(private val context: Context) {
                 append("    <name>").append(escapeXml(skill.name)).append("</name>\n")
                 append("    <description>").append(escapeXml(desc)).append("</description>\n")
                 append("    <path>/var/minis/skills/").append(skill.id).append("/SKILL.md</path>\n")
+                // [T-coding-m14-plugins] A skill a plugin installed is someone else's text: say so
+                // where the model picks skills. Answered from memory; other skills are listed as before.
+                val pluginOrigin = try {
+                    com.openminis.app.plugins.Plugins.skillOriginLabel(context, skill.id)
+                } catch (_: Throwable) {
+                    null
+                }
+                if (pluginOrigin != null) {
+                    append("    <origin>").append(escapeXml(pluginOrigin)).append("</origin>\n")
+                }
                 append("  </skill>\n")
             }
             append("</available_skills>")

@@ -181,6 +181,8 @@ object Routes {
     const val AGENT_TOOLS = "agent_tools"
     /** [T-coding-m13-learn] Settings > Tools > Self-learning. */
     const val LEARNED_SKILLS = "learned_skills"
+    // [T-coding-m14-plugins]
+    const val PLUGINS = "plugins"
     /** [T-android-web-search] Settings > Agent Runtime > Web search. */
     const val WEB_SEARCH = "web_search"
     /** [T-android-repo-digest] Settings > Agent Runtime > Repository digest. */
@@ -663,6 +665,8 @@ fun AppNavigation(
                 onProxiesClick = { navController.safeNavigate(Routes.NETWORK_PROXIES) },
                 onContainerDnsClick = { navController.safeNavigate(Routes.CONTAINER_DNS) },
                 onSkillsClick = { navController.safeNavigate(Routes.SKILLS) },
+                // [T-coding-m14-plugins]
+                onPluginsClick = { navController.safeNavigate(Routes.PLUGINS) },
                 onTerminalClick = { navController.safeNavigate(Routes.terminal()) },
                 onMemoryClick = { navController.safeNavigate(Routes.MEMORY) },
                 onAgentsClick = { navController.safeNavigate(Routes.AGENTS) },
@@ -1546,6 +1550,13 @@ fun AppNavigation(
             com.openminis.app.ui.settings.AgentToolsSettingsScreen(
                 onBack = { navController.safePopBackStack() },
                 onSelfLearningClick = { navController.safeNavigate(Routes.LEARNED_SKILLS) },
+            )
+        }
+
+        // [T-coding-m14-plugins] Installed plugins: install, switch parts on and off, update, remove.
+        composable(Routes.PLUGINS) {
+            com.openminis.app.ui.settings.PluginsScreen(
+                onBack = { navController.safePopBackStack() },
             )
         }
 

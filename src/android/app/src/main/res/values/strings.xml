@@ -198,6 +198,9 @@
     <string name="settings_section_agent_runtime">Agent Runtime</string>
     <string name="settings_skills">Skills</string>
     <string name="settings_skills_subtitle">Manage Minis Agent skills and instructions</string>
+    <!-- [T-coding-m14-plugins] -->
+    <string name="settings_plugins">Plugins</string>
+    <string name="settings_plugins_subtitle">Skill and command packs from others</string>
     <string name="settings_memory">Memory</string>
     <string name="settings_memory_subtitle">Persistent knowledge across sessions</string>
     <!-- [T-mcp-integration-android] MCP Integrations settings entry + management screen -->

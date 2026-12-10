@@ -95,6 +95,8 @@ fun SettingsScreen(
     onProxiesClick: () -> Unit = {},
     onContainerDnsClick: () -> Unit = {},
     onSkillsClick: () -> Unit = {},
+    /** [T-coding-m14-plugins] Settings › Plugins, directly below Skills. */
+    onPluginsClick: () -> Unit = {},
     onTerminalClick: () -> Unit = {},
     onMemoryClick: () -> Unit = {},
     /** [T-p2-agent-settings] Settings › Agents (delegation on/off), below Memory. */
@@ -256,6 +258,14 @@ fun SettingsScreen(
                         title = stringResource(R.string.settings_skills),
                         subtitle = stringResource(R.string.settings_skills_subtitle),
                         onClick = onSkillsClick,
+                    )
+                    // [T-coding-m14-plugins] Packs of skills, commands and more, installed by the user.
+                    SettingsItem(
+                        icon = Icons.Outlined.Extension,
+                        iconColor = Color(0xFF34C759),
+                        title = stringResource(R.string.settings_plugins),
+                        subtitle = stringResource(R.string.settings_plugins_subtitle),
+                        onClick = onPluginsClick,
                     )
                     // [T-soul-md] Between Skills and Memory, as on iOS.
                     SettingsItem(
