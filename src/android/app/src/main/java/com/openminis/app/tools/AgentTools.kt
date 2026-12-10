@@ -75,6 +75,9 @@ object AgentTools {
         // [T-coding-m4-search] Bounded search without shell quoting.
         add(SearchTools.grepDefinition())
         add(SearchTools.globDefinition())
+        // [T-coding-m10-panels] Opens Review changes / Git / the todo card for
+        // the user. Not for a sub agent: it has no screen of its own.
+        if (!isHelper) add(ShowPanelTool.definition())
         if (supportsImageInput || visionGroupConfigured) {
             add(ReadImageTool.definition())
         }

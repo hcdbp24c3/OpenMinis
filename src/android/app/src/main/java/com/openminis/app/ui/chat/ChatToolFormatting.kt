@@ -149,6 +149,8 @@ internal fun friendlyToolTitleFor(toolName: String?): String = when (toolName) {
     "file_edit" -> "Edit File"
     "file_undo" -> "Undo File Change"
     "todo_write" -> "Update Tasks"
+    "turn_changes" -> "Review Changes"
+    "show_panel" -> "Open Panel" // [T-coding-m10-panels]
     "browser_use" -> "Browse Web"
     "read_image" -> "Read Image"
     "memory_write" -> "Write Memory"

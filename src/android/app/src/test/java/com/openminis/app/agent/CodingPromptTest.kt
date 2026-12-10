@@ -26,7 +26,7 @@ class CodingPromptTest {
     @Test
     fun theSectionNamesOnlyToolsThatExistAndStaysBounded() {
         val s = CodingPrompt.BASE_SECTION
-        for (tool in listOf("file_read", "file_edit", "file_write", "file_undo", "todo_write", "turn_changes", "subagent_task", "repo_digest", "browser_use")) {
+        for (tool in listOf("file_read", "file_edit", "file_write", "file_undo", "todo_write", "turn_changes", "subagent_task", "repo_digest", "browser_use", "show_panel", "grep", "glob")) {
             assertTrue(tool, s.contains(tool))
         }
         assertFalse("the retired ask tool must not come back", s.contains("ask_user_question"))

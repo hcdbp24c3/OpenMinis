@@ -53,12 +53,25 @@ object TurnChangesTool {
         return sb.toString()
     }
 
+    /**
+     * [T-coding-m10-panels] One closing line when there is a diff: the user can
+     * look at the same thing in the app. Kept out of [render], whose exact
+     * output is pinned by tests.
+     */
+    const val PANEL_HINT =
+        "[The user can see this same diff in the app's Review changes panel; " +
+            "show_panel with panel \"changes\" opens it when they ask to see it.]"
+
+    fun withPanelHint(text: String, changes: ShadowGit.Changes?): String =
+        if (changes == null || changes.files.isEmpty()) text else text + "\n\n" + PANEL_HINT
+
     suspend fun execute(argsJson: String, fsSessionId: String): ToolExecutionResult {
         val toolTitle = try {
             JSONObject(argsJson).optString("tool_title", NAME)
         } catch (_: Exception) {
             NAME
         }
-        return ToolExecutionResult(render(ShadowGit.changes(fsSessionId)), true, toolTitle = toolTitle)
+        val changes = ShadowGit.changes(fsSessionId)
+        return ToolExecutionResult(withPanelHint(render(changes), changes), true, toolTitle = toolTitle)
     }
 }

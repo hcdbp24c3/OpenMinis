@@ -3833,7 +3833,10 @@ class ChatViewModel(
             title = "Plan",
             subtitle = "",
         ),
-    ) + com.openminis.app.agent.CodingCommands.ALL.map { c ->
+    ) + com.openminis.app.agent.PanelCommands.ALL.map { c ->
+        // [T-coding-m10-panels] /changes, /git, /todo open a coding panel directly.
+        SlashCommand(id = c.id, icon = Icons.Outlined.Build, title = c.title, subtitle = c.subtitle)
+    } + com.openminis.app.agent.CodingCommands.ALL.map { c ->
         // [T-coding-m5-commands] Prompt commands: a tap fills the message box.
         SlashCommand(id = c.id, icon = Icons.Outlined.Build, title = c.title, subtitle = c.subtitle)
     }
@@ -3926,6 +3929,8 @@ class ChatViewModel(
             "memory" -> toggleMemoryEnabled()
             "thinking" -> toggleThinking()
             "plan" -> com.openminis.app.agent.PlanMode.toggle(context, activeSessionId)
+            // [T-coding-m10-panels] Same id the chat screen reads as currentSessionId.
+            in com.openminis.app.agent.PanelCommands.IDS -> com.openminis.app.agent.CodingPanels.open(currentSessionId, cmd.id)
             "clear" -> _clearChatConfirmRequested.value = true
             else -> AppLogger.info(TAG, "[Slash] unrecognized id=${cmd.id} — no dispatch")
         }
@@ -6291,6 +6296,8 @@ class ChatViewModel(
             ChatViewModelStore.rename(sessionId, session.id)
             // [T-coding-m10-draft] Unsent text typed in the new chat follows it to its real id.
             ChatDraftStore.rename(context, sessionId, session.id)
+            // [T-coding-m10-panels] A panel asked for in the unsent chat keeps its coding bar.
+            com.openminis.app.agent.CodingPanels.rename(sessionId, session.id)
             // Bring every disk/shell resource that was opened with the draft
             // id over to the real id *before* agent tools start running against
             // the persisted session — otherwise the first tool call (e.g.
@@ -14269,6 +14276,11 @@ class ChatViewModel(
             // [T-coding-m4-search] ripgrep behind two bounded, read-only tools.
             com.openminis.app.tools.SearchTools.GREP, com.openminis.app.tools.SearchTools.GLOB ->
                 com.openminis.app.tools.SearchTools.execute(name, argsJson, activeSessionId, fsSessionId, context)
+            // [T-coding-m10-panels] Asks the chat screen to open a coding panel.
+            // activeSessionId is what the screen compares (currentSessionId);
+            // a sub agent has no screen and is refused.
+            com.openminis.app.tools.ShowPanelTool.NAME ->
+                com.openminis.app.tools.ShowPanelTool.execute(argsJson, activeSessionId, isSubAgent = helperConfig != null)
             FileReadTool.NAME -> {
                 val result = FileReadTool.execute(argsJson, fsSessionId, context)
                 // Record skill usage when SKILL.md under /var/minis/skills/<id>/ is read.
@@ -18854,6 +18866,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         "file_undo" -> "Undo File Change"
         "todo_write" -> "Update Tasks"
         "turn_changes" -> "Review Changes"
+        "show_panel" -> "Open Panel" // [T-coding-m10-panels]
         "grep" -> "Search Files"
         "glob" -> "Find Files"
         "browser_use" -> "Browse Web"
