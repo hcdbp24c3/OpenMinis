@@ -59,6 +59,9 @@ object WebSearchTool {
             "Follow up with browser_use only when you need to interact with a specific page. " +
             "Uses Settings → Web search. First-class backends: Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG. " +
             "Falls back to DuckDuckGo, then suggest browser_use for a specific URL. " +
+            // [T-coding-m13-websearch]
+            "Several providers can be enabled: they are tried in order, or (parallel mode) asked together and merged — " +
+            "then each result ends with the providers that returned it, e.g. [brave+ddg]. " +
             "Optional filters: include_domains / exclude_domains, recency, max_per_domain. " +
             "Set fetch_top to also get a short main-content excerpt of the first results in the same call; " +
             "read a result fully with web_fetch.",
@@ -104,7 +107,13 @@ object WebSearchTool {
         val language: String = "en",
     )
 
-    private class CachedSearch(val results: List<Result>, val engine: String, val notes: List<String>) {
+    private class CachedSearch(
+        val results: List<Result>,
+        val engine: String,
+        val notes: List<String>,
+        // [T-coding-m13-websearch] Provenance tag per result (parallel mode), else empty.
+        val tags: List<String> = emptyList(),
+    ) {
         fun weight(): Long {
             var w = 64L
             for (r in results) w += r.title.length + r.url.length + r.snippet.length
@@ -121,6 +130,56 @@ object WebSearchTool {
     )
 
     private val cooldown = EngineCooldown()
+
+    /**
+     * [T-coding-m13-websearch] Forget cached searches. Called when a web-search
+     * setting changes, so a new endpoint or key is not answered from memory.
+     */
+    fun clearSearchCache() {
+        searchCache.clear()
+    }
+
+    /**
+     * [T-coding-m13-websearch] Per-thread request timeout: parallel mode and the
+     * settings "Test" button give each provider its own, shorter deadline.
+     */
+    private val requestTimeoutMs = ThreadLocal<Int>()
+
+    /** [T-coding-m13-websearch] What Settings › Web search › Test shows. Never contains a key. */
+    data class ProviderTest(val ok: Boolean, val count: Int, val latencyMs: Long, val message: String)
+
+    /**
+     * [T-coding-m13-websearch] One small query against [engine] with the stored
+     * credentials. Blocking — call it off the main thread. The message is
+     * result count + latency, or the backend's error with every credential
+     * blanked out.
+     */
+    fun testProvider(
+        context: Context?,
+        engine: WebSearchSettings.Engine,
+        timeoutSeconds: Int = WebSearchMulti.DEFAULT_TIMEOUT_SECONDS,
+    ): ProviderTest {
+        val started = System.currentTimeMillis()
+        val attempt = try {
+            requestTimeoutMs.set(WebSearchMulti.clampTimeoutSeconds(timeoutSeconds) * 1000)
+            search(engine, TEST_QUERY, 3, context, SearchOptions())
+        } catch (e: Exception) {
+            Attempt(emptyList(), WebSearchMulti.redact(e.message, WebSearchSettings.secrets(context, engine)))
+        } finally {
+            requestTimeoutMs.remove()
+        }
+        val elapsed = System.currentTimeMillis() - started
+        val ok = attempt.results.isNotEmpty()
+        if (ok) cooldown.recordSuccess(engine.id)
+        return ProviderTest(
+            ok = ok,
+            count = attempt.results.size,
+            latencyMs = elapsed,
+            message = WebSearchMulti.testSummary(attempt.results.size, elapsed, attempt.error),
+        )
+    }
+
+    private const val TEST_QUERY = "wikipedia"
 
     /** Test seam: forget cached searches and engine cooldowns. */
     internal fun resetState() {
@@ -150,7 +209,59 @@ object WebSearchTool {
     private fun stringArg(args: JSONObject, key: String): String =
         if (!args.has(key) || args.isNull(key)) "" else args.opt(key)?.toString().orEmpty()
 
+    /**
+     * [T-coding-m13-websearch] Which providers one call uses and how: resolved
+     * from Settings › Web search once per call.
+     */
+    internal class SearchSetup(
+        /** Enabled provider ids, in the user's order. Never empty. */
+        val enabled: List<String>,
+        /** True = ask all of them at once and fuse; false = in order, first answer wins. */
+        val parallel: Boolean,
+        /** Whether the public no-key engines are asked when everything else was empty. */
+        val lastResort: Boolean,
+        /** Parallel mode: deadline per provider. */
+        val timeoutSeconds: Int,
+    )
+
+    /** With no context (unit tests) this is the old default: DuckDuckGo, then Bing HTML. */
+    internal fun resolveSetup(context: Context?): SearchSetup {
+        val plan = if (context != null) {
+            WebSearchSettings.providers(context)
+        } else {
+            WebSearchMulti.migrate(null, false, true, emptyList(), WebSearchSettings.allEngineIds())
+        }
+        val enabled = WebSearchMulti.enabledIds(plan).ifEmpty { listOf(WebSearchSettings.Engine.DDG.id) }
+        val wantsParallel = context != null && WebSearchSettings.mode(context) == WebSearchMulti.MODE_PARALLEL
+        return SearchSetup(
+            enabled = enabled,
+            // One enabled provider has nothing to fuse with: that is plain fallback mode.
+            parallel = wantsParallel && enabled.size > 1,
+            lastResort = context?.let { WebSearchSettings.lastResortEnabled(it) } ?: true,
+            timeoutSeconds = context?.let { WebSearchSettings.parallelTimeoutSeconds(it) }
+                ?: WebSearchMulti.DEFAULT_TIMEOUT_SECONDS,
+        )
+    }
+
     fun execute(argsJson: String, context: Context? = null): ToolExecutionResult {
+        val setup = try {
+            resolveSetup(context)
+        } catch (e: Exception) {
+            return ToolExecutionResult("web_search failed: could not read Settings → Web search", success = false)
+        }
+        return executeWith(argsJson, context, setup, null)
+    }
+
+    /**
+     * The whole call. [searcher] is a test seam: when set it answers instead of
+     * the network (engine id, query, wanted count → rows + optional error).
+     */
+    internal fun executeWith(
+        argsJson: String,
+        context: Context?,
+        setup: SearchSetup,
+        searcher: ((String, String, Int) -> Pair<List<Result>, String?>)?,
+    ): ToolExecutionResult {
         return try {
             val args = JSONObject(argsJson)
             val query = args.optString("query", "").trim()
@@ -178,72 +289,148 @@ object WebSearchTool {
                 language = WebSearchPolicy.searchLanguage(query, deviceLanguage),
             )
 
-            val preferred = context?.let { WebSearchSettings.engine(it) } ?: WebSearchSettings.Engine.DDG
-            val allowFallback = context?.let { WebSearchSettings.fallbackEnabled(it) } ?: true
-            val cacheKey = searchCacheKey(preferred.id, allowFallback, max, maxPerDomain, options, query)
+            // [T-coding-m13-websearch] The ordered provider list replaces the single
+            // chosen engine.
+            val enabled = setup.enabled.ifEmpty { listOf(WebSearchSettings.Engine.DDG.id) }
+            val preferredId = enabled.first()
+            val lastResort = setup.lastResort
+            val parallel = setup.parallel && enabled.size > 1
+            val mode = if (parallel) WebSearchMulti.MODE_PARALLEL else WebSearchMulti.MODE_FALLBACK
+            val ask: (WebSearchSettings.Engine) -> Attempt = { engine ->
+                if (searcher != null) {
+                    val answer = searcher(engine.id, query, want)
+                    Attempt(answer.first, answer.second)
+                } else {
+                    search(engine, query, want, context, options)
+                }
+            }
+            val cacheKey = searchCacheKey(
+                WebSearchMulti.cacheScope(mode, enabled), lastResort, max, maxPerDomain, options, query,
+            )
 
             var results: List<Result> = emptyList()
-            var usedLabel = preferred.id
+            var tags: List<String> = emptyList()
+            var usedLabel = preferredId
             val notes = ArrayList<String>()
             var cachedAgeMs: Long? = null
 
             val hit = searchCache.get(cacheKey)
             if (hit != null) {
                 results = hit.value.results
+                tags = hit.value.tags
                 usedLabel = hit.value.engine
                 notes.addAll(hit.value.notes)
                 cachedAgeMs = hit.ageMs
             } else {
-                // A user who picked a no-key engine must not silently spend keyed
-                // quotas when it returns nothing. Keyed fallback only runs after a
-                // KEYED engine was the one they asked for. The key-less engines
-                // (DuckDuckGo, Bing HTML) follow in both cases.
-                val configured = if (context != null) WebSearchSettings.configuredKeyed(context).map { it.id } else emptyList()
-                val order = WebSearchPolicy.engineOrder(
-                    preferred = preferred.id,
-                    preferredNeedsKey = preferred.needsKey,
-                    configuredKeyed = configured,
-                    allowFallback = allowFallback,
-                    coolingDown = cooldown.cooling(),
-                )
                 val failures = ArrayList<String>()
+                val tried = ArrayList<String>()
                 var filteredAway = 0
                 var used: WebSearchSettings.Engine? = null
-                for (engineId in order) {
-                    val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == engineId } ?: continue
-                    val attempt = search(engine, query, want, context, options)
-                    if (attempt.results.isEmpty()) {
-                        val reason = attempt.error ?: "no results"
-                        failures += "${engine.id}: $reason"
-                        if (!reason.contains("not configured")) cooldown.recordFailure(engine.id)
-                        continue
+                if (parallel) {
+                    // [T-coding-m13-websearch] Ask every enabled provider at once, each
+                    // with its own deadline, and fuse what came back. A provider that
+                    // fails or is late is left out and named in the output.
+                    val ids = WebSearchMulti.parallelSet(enabled, cooldown.cooling())
+                    val timeoutSeconds = WebSearchMulti.clampTimeoutSeconds(setup.timeoutSeconds)
+                    tried.addAll(ids)
+                    val outcomes = WebSearchMulti.runParallel(ids, timeoutSeconds * 1000L) { id ->
+                        val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == id }
+                        if (engine == null) {
+                            Pair(emptyList<Result>(), "unknown provider")
+                        } else {
+                            try {
+                                requestTimeoutMs.set(timeoutSeconds * 1000)
+                                val attempt = ask(engine)
+                                Pair(attempt.results, attempt.error)
+                            } finally {
+                                requestTimeoutMs.remove()
+                            }
+                        }
                     }
-                    cooldown.recordSuccess(engine.id)
-                    val refined = WebSearchPolicy.refine(attempt.results, include, exclude, maxPerDomain, max)
-                    if (refined.isEmpty()) {
-                        filteredAway += attempt.results.size
-                        failures += "${engine.id}: ${attempt.results.size} results, none matched the domain filters"
-                        continue
+                    val lists = ArrayList<WebSearchMulti.ProviderResults>()
+                    val unfiltered = ArrayList<String>()
+                    for (o in outcomes) {
+                        if (o.results.isEmpty()) {
+                            val reason = if (o.timedOut) "timed out after ${timeoutSeconds}s" else (o.error ?: "no results")
+                            failures += "${o.id}: $reason"
+                            if (!reason.contains("not configured")) cooldown.recordFailure(o.id)
+                            continue
+                        }
+                        cooldown.recordSuccess(o.id)
+                        val allowed = o.results.filter { WebSearchPolicy.allowedByDomains(it.url, include, exclude) }
+                        if (allowed.isEmpty()) {
+                            filteredAway += o.results.size
+                            failures += "${o.id}: ${o.results.size} results, none matched the domain filters"
+                            continue
+                        }
+                        lists += WebSearchMulti.ProviderResults(o.id, allowed)
+                        if (recency != null && WebSearchPolicy.recencyToken(o.id, recency) == null) unfiltered += o.id
                     }
-                    results = refined
-                    used = engine
-                    break
+                    val fused = WebSearchMulti.fuse(lists)
+                    if (fused.isNotEmpty()) {
+                        val tagByUrl = HashMap<String, String>()
+                        for (f in fused) tagByUrl[f.result.url] = WebSearchMulti.provenanceTag(f.providers)
+                        results = WebSearchPolicy.capPerDomain(fused.map { it.result }, maxPerDomain, max)
+                        tags = results.map { tagByUrl[it.url].orEmpty() }
+                        usedLabel = WebSearchMulti.MODE_PARALLEL
+                        notes += "providers: " + WebSearchMulti.outcomeSummary(outcomes, timeoutSeconds) + "."
+                        if (unfiltered.isNotEmpty()) {
+                            notes += "recency=$recency is not supported by ${unfiltered.joinToString(", ")}; " +
+                                "their results are not time-filtered."
+                        }
+                    }
+                } else {
+                    // The enabled providers, in the user's order. Which engines are
+                    // enabled is the user's explicit choice now; the migration from
+                    // the single-engine setting keeps the old rule that a key-less
+                    // choice never silently spends keyed quota.
+                    val order = WebSearchMulti.fallbackOrder(enabled, cooldown.cooling())
+                    tried.addAll(order)
+                    for (engineId in order) {
+                        val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == engineId } ?: continue
+                        val attempt = ask(engine)
+                        if (attempt.results.isEmpty()) {
+                            val reason = attempt.error ?: "no results"
+                            failures += "${engine.id}: $reason"
+                            if (!reason.contains("not configured")) cooldown.recordFailure(engine.id)
+                            continue
+                        }
+                        cooldown.recordSuccess(engine.id)
+                        val refined = WebSearchPolicy.refine(attempt.results, include, exclude, maxPerDomain, max)
+                        if (refined.isEmpty()) {
+                            filteredAway += attempt.results.size
+                            failures += "${engine.id}: ${attempt.results.size} results, none matched the domain filters"
+                            continue
+                        }
+                        results = refined
+                        used = engine
+                        break
+                    }
                 }
                 if (results.isEmpty()) {
-                    val skipBing = WebSearchSettings.Engine.BING_LOCAL.id in order
-                    val fallback = WebSearchPolicy.refine(
-                        searchNoKeyFallback(query, want, context, options, skipBing),
-                        include, exclude, maxPerDomain, max,
-                    )
+                    val skipBing = WebSearchSettings.Engine.BING_LOCAL.id in tried
+                    val fallback = if (lastResort) {
+                        WebSearchPolicy.refine(
+                            searchNoKeyFallback(query, want, context, options, skipBing),
+                            include, exclude, maxPerDomain, max,
+                        )
+                    } else {
+                        emptyList()
+                    }
                     if (fallback.isEmpty()) {
                         val filterHint = if (filteredAway > 0) {
                             " $filteredAway results were found but none matched include_domains/exclude_domains — loosen the filters."
                         } else {
                             ""
                         }
+                        val lastResortText = if (lastResort) {
+                            "DuckDuckGo HTML returned no cards, and the no-key Wikipedia/Bing/Mojeek fallback was also empty. "
+                        } else {
+                            "The last-resort public engines are switched off in Settings → Web search. "
+                        }
                         return ToolExecutionResult(
-                            "web_search failed for \"$query\" via ${preferred.id}: ${failures.firstOrNull()?.substringAfter(": ") ?: "no results"}. " +
-                                "DuckDuckGo HTML returned no cards, and the no-key Wikipedia/Bing/Mojeek fallback was also empty. " +
+                            "web_search failed for \"$query\" via $preferredId: ${failures.firstOrNull()?.substringAfter(": ") ?: "no results"}. " +
+                                lastResortText +
                                 "Tried: ${failures.joinToString("; ").take(700)}.$filterHint " +
                                 "Configure Settings → Web search, or open a known URL with browser_use.",
                             success = false,
@@ -251,22 +438,30 @@ object WebSearchTool {
                         )
                     }
                     results = fallback
+                    tags = emptyList()
                     usedLabel = "no-key-fallback"
+                    if (parallel && failures.isNotEmpty()) {
+                        notes += "no enabled provider answered (${failures.joinToString("; ").take(400)}); these results are from the last-resort public engines."
+                    }
                     if (recency != null) notes += "recency=$recency could not be applied by the fallback engines; results are not time-filtered."
                 } else if (used != null) {
                     usedLabel = used.id
-                    if (used != preferred) {
-                        val why = failures.firstOrNull { it.startsWith(preferred.id + ":") }?.substringAfter(": ") ?: "no results"
-                        notes += "${preferred.id} did not answer ($why); these results are from ${used.id}."
+                    if (used.id != preferredId) {
+                        val why = failures.firstOrNull { it.startsWith("$preferredId:") }?.substringAfter(": ") ?: "no results"
+                        notes += "$preferredId did not answer ($why); these results are from ${used.id}."
                     }
                     if (recency != null && WebSearchPolicy.recencyToken(used.id, recency) == null) {
                         notes += "recency=$recency is not supported by ${used.id}; results are not time-filtered."
                     }
                 }
-                searchCache.put(cacheKey, CachedSearch(results, usedLabel, notes.toList()))
+                // [T-coding-m13-websearch] A parallel answer that is missing a provider
+                // is not pinned for ten minutes: the next call asks everyone again.
+                if (!(parallel && failures.isNotEmpty())) {
+                    searchCache.put(cacheKey, CachedSearch(results, usedLabel, notes.toList(), tags))
+                }
             }
 
-            val output = StringBuilder(format(query, results, usedLabel))
+            val output = StringBuilder(format(query, results, usedLabel, tags))
             if (cachedAgeMs != null) notes += "served from the in-memory cache (searched ${cachedAgeMs / 1000}s ago)."
             if (notes.isNotEmpty()) {
                 output.appendLine()
@@ -275,7 +470,10 @@ object WebSearchTool {
             if (fetchTop > 0) output.append(excerptsSection(results, fetchTop))
             ToolExecutionResult(output.toString(), success = true, toolTitle = toolTitle)
         } catch (e: Exception) {
-            ToolExecutionResult("web_search failed: ${e.message}", success = false)
+            // [T-coding-m13-websearch] An exception message can quote a URL or a body
+            // that carries a credential.
+            val safe = WebSearchMulti.redact(e.message, WebSearchSettings.allSecrets(context))
+            ToolExecutionResult("web_search failed: $safe", success = false)
         }
     }
 
@@ -345,7 +543,24 @@ object WebSearchTool {
     private fun scrapeHeaders(options: SearchOptions): Map<String, String> =
         mapOf("Accept-Language" to WebSearchPolicy.acceptLanguage(options.language))
 
+    /**
+     * [T-coding-m13-websearch] One engine, with its error text cleaned of that
+     * engine's credentials: backends echo a rejected key in the error body, and
+     * a URL that carries one can end up in an exception message.
+     */
     private fun search(
+        engine: WebSearchSettings.Engine,
+        rawQuery: String,
+        max: Int,
+        context: Context?,
+        options: SearchOptions = SearchOptions(),
+    ): Attempt {
+        val attempt = searchUnredacted(engine, rawQuery, max, context, options)
+        val error = attempt.error ?: return attempt
+        return Attempt(attempt.results, WebSearchMulti.redact(error, WebSearchSettings.secrets(context, engine)))
+    }
+
+    private fun searchUnredacted(
         engine: WebSearchSettings.Engine,
         rawQuery: String,
         max: Int,
@@ -1081,11 +1296,18 @@ object WebSearchTool {
         return normalized
     }
 
-    private fun format(query: String, results: List<Result>, engine: String = "ddg"): String = buildString {
+    private fun format(
+        query: String,
+        results: List<Result>,
+        engine: String = "ddg",
+        tags: List<String> = emptyList(),
+    ): String = buildString {
         appendLine("web_search ($engine) results for \"$query\" (${results.size}):")
         results.forEachIndexed { i, r ->
             appendLine()
-            appendLine("${i + 1}. ${clip(r.title, MAX_TITLE_CHARS)}")
+            // [T-coding-m13-websearch] Parallel mode: which providers returned this row.
+            val tag = tags.getOrNull(i).orEmpty()
+            appendLine("${i + 1}. ${clip(r.title, MAX_TITLE_CHARS)}" + if (tag.isEmpty()) "" else "  $tag")
             appendLine("   ${r.url}")
             // Bounded: some backends return whole page text as the "snippet".
             if (r.snippet.isNotBlank()) appendLine("   ${clip(r.snippet, MAX_SNIPPET_CHARS)}")
@@ -1320,10 +1542,12 @@ object WebSearchTool {
     ): String? {
         var attempt = 0
         while (true) {
+            // [T-coding-m13-websearch] Parallel mode / the Test button set a shorter deadline.
+            val timeoutMs = requestTimeoutMs.get() ?: TIMEOUT_MS
             val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 requestMethod = method
                 setRequestProperty("User-Agent", httpUserAgent(context))
                 if (json == null) {

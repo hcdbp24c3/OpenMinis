@@ -4,9 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,13 +36,19 @@ import com.openminis.app.ui.components.DialogTextField
 @Composable
 fun WebSearchSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var engine by remember { mutableStateOf(WebSearchSettings.engine(context)) }
+    // [T-coding-m13-websearch] An ordered list of providers, each on or off,
+    // replaces the single chosen engine.
+    var providers by remember { mutableStateOf(WebSearchSettings.providers(context)) }
+    val saveProviders: (List<com.openminis.app.tools.WebSearchMulti.ProviderEntry>) -> Unit = { next ->
+        providers = next
+        WebSearchSettings.setProviders(context, next)
+        com.openminis.app.tools.WebSearchTool.clearSearchCache()
+    }
     var searx by remember { mutableStateOf(WebSearchSettings.searxngUrl(context)) }
     var searxAuth by remember { mutableStateOf(WebSearchSettings.searxngAuth(context)) }
     var customUrl by remember { mutableStateOf(WebSearchSettings.customUrl(context)) }
     var customKey by remember { mutableStateOf(WebSearchSettings.customKey(context)) }
     var customHeader by remember { mutableStateOf(WebSearchSettings.customKeyHeader(context)) }
-    var fallback by remember { mutableStateOf(WebSearchSettings.fallbackEnabled(context)) }
     var detail by remember { mutableStateOf<WebSearchSettings.Engine?>(null) }
 
     BackHandler(enabled = detail != null) { detail = null }
@@ -64,43 +67,21 @@ fun WebSearchSettingsScreen(onBack: () -> Unit) {
     ) {
         val current = detail
         if (current == null) {
-            SettingsSection(
-                header = stringResource(R.string.web_search_engine_header),
-                footer = stringResource(R.string.web_search_engine_footer),
-            ) {
-                WebSearchSettings.Engine.entries.forEachIndexed { index, item ->
-                    EngineNavRow(
-                        title = item.displayName,
-                        subtitle = subtitleFor(context, item),
-                        selected = engine == item,
-                        showDivider = index < WebSearchSettings.Engine.entries.lastIndex,
-                        onClick = { detail = item },
-                    )
-                }
-            }
-
-            SettingsSection(footer = stringResource(R.string.web_search_fallback_footer)) {
-                SettingsSwitchRow(
-                    title = stringResource(R.string.web_search_fallback),
-                    subtitle = stringResource(R.string.web_search_fallback_sub),
-                    checked = fallback,
-                    onCheckedChange = {
-                        fallback = it
-                        WebSearchSettings.setFallbackEnabled(context, it)
-                    },
-                    showDivider = false,
-                )
-            }
+            // [T-coding-m13-websearch] Mode + ordered provider list (WebSearchProvidersUi.kt).
+            WebSearchProvidersPage(
+                entries = providers,
+                onEntriesChange = saveProviders,
+                onOpen = { detail = it },
+            )
         } else {
             SettingsSection(footer = detailFooter(current)) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.web_search_use_engine),
-                    checked = engine == current,
+                    checked = providers.any { it.id == current.id && it.enabled },
                     onCheckedChange = { on ->
-                        if (on) {
-                            engine = current
-                            WebSearchSettings.setEngine(context, current)
-                        }
+                        saveProviders(
+                            com.openminis.app.tools.WebSearchMulti.setEnabled(providers, current.id, on),
+                        )
                     },
                     showDivider = current.needsKey,
                 )
@@ -175,6 +156,9 @@ fun WebSearchSettingsScreen(onBack: () -> Unit) {
                     }
                 }
             }
+
+            // [T-coding-m13-websearch] One small query with the saved settings.
+            WebSearchProviderTestSection(current)
         }
     }
 
@@ -232,32 +216,6 @@ private fun KeysEditor(engine: WebSearchSettings.Engine) {
 }
 
 @Composable
-private fun EngineNavRow(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    showDivider: Boolean,
-    onClick: () -> Unit,
-) {
-    SettingsRow(
-        title = title,
-        subtitle = subtitle,
-        showChevron = true,
-        showDivider = showDivider,
-        onClick = onClick,
-        trailing = {
-            if (selected) {
-                Icon(
-                    Icons.Default.Check,
-                    contentDescription = stringResource(R.string.web_search_in_use),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-        },
-    )
-}
-
-@Composable
 private fun CredentialField(
     label: String,
     value: String,
@@ -282,37 +240,7 @@ private fun CredentialField(
     }
 }
 
-/**
- * [T-android-web-search] Configured / not-configured line under an engine row,
- * and the footer on its detail page. File-level so they can be used from the
- * list body without being declared after their call site.
- */
-@Composable
-private fun subtitleFor(context: android.content.Context, item: WebSearchSettings.Engine): String = when {
-    item == WebSearchSettings.Engine.DDG -> stringResource(R.string.web_search_no_key_needed)
-    item == WebSearchSettings.Engine.BING_LOCAL -> stringResource(R.string.web_search_no_key_needed)
-    item == WebSearchSettings.Engine.SEARXNG -> if (WebSearchSettings.searxngUrl(context).isBlank()) {
-        stringResource(R.string.web_search_not_configured)
-    } else {
-        stringResource(R.string.web_search_configured)
-    }
-    item == WebSearchSettings.Engine.CUSTOM -> if (WebSearchSettings.customUrl(context).isBlank()) {
-        stringResource(R.string.web_search_not_configured)
-    } else {
-        stringResource(R.string.web_search_configured)
-    }
-    else -> {
-        val count = WebSearchSettings.keys(context, item).size
-        when {
-            count == 0 -> stringResource(R.string.web_search_not_configured)
-            count == 1 -> stringResource(R.string.web_search_configured)
-            // Multiple keys are the point of the rotation: say how many rather
-            // than hiding the difference behind "Configured".
-            else -> context.getString(R.string.web_search_keys_configured, count)
-        }
-    }
-}
-
+/** [T-android-web-search] The footer on an engine's detail page. */
 @Composable
 private fun detailFooter(engine: WebSearchSettings.Engine): String = when (engine) {
     WebSearchSettings.Engine.DDG -> stringResource(R.string.web_search_ddg_detail)

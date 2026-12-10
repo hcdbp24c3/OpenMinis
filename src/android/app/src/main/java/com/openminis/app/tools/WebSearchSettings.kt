@@ -147,6 +147,7 @@ object WebSearchSettings {
             // disagree about what is configured.
             remove(engine.legacyKeyPref)
         }.apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch] new keys must not be answered from memory
     }
 
     fun setKeys(context: Context, engine: Engine, keys: List<String>) {
@@ -184,6 +185,7 @@ object WebSearchSettings {
 
     fun setSearxngUrl(context: Context, url: String) {
         prefs(context).edit().putString(KEY_SEARXNG_URL, url.trim()).apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch]
     }
 
     /** `user:password` for instances behind Basic auth; blank = anonymous. */
@@ -192,6 +194,7 @@ object WebSearchSettings {
 
     fun setSearxngAuth(context: Context, value: String) {
         prefs(context).edit().putString(KEY_SEARXNG_AUTH, value.trim()).apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch]
     }
 
     fun customUrl(context: Context): String =
@@ -199,6 +202,7 @@ object WebSearchSettings {
 
     fun setCustomUrl(context: Context, url: String) {
         prefs(context).edit().putString(KEY_CUSTOM_URL, url.trim()).apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch]
     }
 
     fun customKey(context: Context): String =
@@ -206,6 +210,7 @@ object WebSearchSettings {
 
     fun setCustomKey(context: Context, key: String) {
         prefs(context).edit().putString(KEY_CUSTOM_KEY, key.trim()).apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch]
     }
 
     fun customKeyHeader(context: Context): String =
@@ -213,6 +218,7 @@ object WebSearchSettings {
 
     fun setCustomKeyHeader(context: Context, header: String) {
         prefs(context).edit().putString(KEY_CUSTOM_KEY_HEADER, header.trim()).apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch]
     }
 
     // ── misc ────────────────────────────────────────────────────────────────
@@ -222,6 +228,7 @@ object WebSearchSettings {
     fun setUrlOverride(context: Context, engine: Engine, url: String) {
         val key = engine.urlKey ?: return
         prefs(context).edit().putString(key, url.trim()).apply()
+        WebSearchTool.clearSearchCache() // [T-coding-m13-websearch]
     }
 
     fun fallbackEnabled(context: Context): Boolean =
@@ -229,6 +236,136 @@ object WebSearchSettings {
 
     fun setFallbackEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_FALLBACK, enabled).apply()
+    }
+
+    // ── [T-coding-m13-websearch] several providers at once ──────────────────
+
+    /** Ordered provider list, `id:1,id:0,…` ([WebSearchMulti.encode]). */
+    const val KEY_PROVIDERS = "providers_v2"
+    const val KEY_MODE = "multi_mode"
+    const val KEY_PARALLEL_TIMEOUT = "parallel_timeout_s"
+    const val KEY_LAST_RESORT = "last_resort_public"
+
+    fun allEngineIds(): List<String> = Engine.entries.map { it.id }
+
+    /**
+     * The ordered provider list, every engine present exactly once.
+     *
+     * Before the user has edited the list it is DERIVED from the old
+     * single-engine setting ([WebSearchMulti.migrate]) and so behaves exactly
+     * like the old tool. An install that had explicitly picked an engine gets
+     * that derived list written once, here; a fresh install keeps deriving, so
+     * "the first keyed engine that gets a key becomes the first choice" still
+     * holds until the user arranges the list themselves. Keys and URLs live in
+     * their own preferences and are never touched by this.
+     */
+    fun providers(context: Context): List<WebSearchMulti.ProviderEntry> {
+        val p = prefs(context)
+        val stored = p.getString(KEY_PROVIDERS, null)
+        if (!stored.isNullOrBlank()) {
+            return WebSearchMulti.normalize(WebSearchMulti.decode(stored), allEngineIds())
+        }
+        val chosen = engine(context)
+        val derived = WebSearchMulti.migrate(
+            legacyEngineId = chosen.id,
+            legacyEngineNeedsKey = chosen.needsKey,
+            legacyFallback = fallbackEnabled(context),
+            configuredKeyed = configuredKeyed(context).map { it.id },
+            allIds = allEngineIds(),
+        )
+        if (!p.getString(KEY_ENGINE, null).isNullOrBlank()) {
+            p.edit().putString(KEY_PROVIDERS, WebSearchMulti.encode(derived)).apply()
+        }
+        return derived
+    }
+
+    /**
+     * Save the list. The legacy single-engine preference follows the first
+     * enabled provider, so an older build reading these preferences still
+     * lands on the user's first choice.
+     */
+    fun setProviders(context: Context, list: List<WebSearchMulti.ProviderEntry>) {
+        val normalized = WebSearchMulti.normalize(list, allEngineIds())
+        val first = WebSearchMulti.enabledIds(normalized).firstOrNull()
+        prefs(context).edit().apply {
+            putString(KEY_PROVIDERS, WebSearchMulti.encode(normalized))
+            if (first != null) putString(KEY_ENGINE, first)
+        }.apply()
+    }
+
+    /** [WebSearchMulti.MODE_FALLBACK] (default) or [WebSearchMulti.MODE_PARALLEL]. */
+    fun mode(context: Context): String =
+        WebSearchMulti.normalizeMode(prefs(context).getString(KEY_MODE, null))
+
+    fun setMode(context: Context, mode: String) {
+        prefs(context).edit().putString(KEY_MODE, WebSearchMulti.normalizeMode(mode)).apply()
+    }
+
+    /** Parallel mode: how long each provider gets before it is left out. */
+    fun parallelTimeoutSeconds(context: Context): Int = WebSearchMulti.clampTimeoutSeconds(
+        prefs(context).getInt(KEY_PARALLEL_TIMEOUT, WebSearchMulti.DEFAULT_TIMEOUT_SECONDS),
+    )
+
+    fun setParallelTimeoutSeconds(context: Context, seconds: Int) {
+        prefs(context).edit()
+            .putInt(KEY_PARALLEL_TIMEOUT, WebSearchMulti.clampTimeoutSeconds(seconds))
+            .apply()
+    }
+
+    /**
+     * Whether the public no-key engines (Bing HTML, Mojeek, Wikipedia) are
+     * asked when every enabled provider came back empty. On by default — it is
+     * what the tool always did.
+     */
+    fun lastResortEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_LAST_RESORT, true)
+
+    fun setLastResortEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_LAST_RESORT, enabled).apply()
+    }
+
+    /** True when [engine] has what it needs to be asked (a key, or its URL). */
+    fun isConfigured(context: Context, engine: Engine): Boolean = when {
+        engine == Engine.SEARXNG -> searxngUrl(context).isNotBlank()
+        engine == Engine.CUSTOM -> customUrl(context).isNotBlank()
+        engine.needsKey -> keys(context, engine).isNotEmpty()
+        else -> true
+    }
+
+    /**
+     * Every credential [engine] sends, in each spelling it can appear in, for
+     * [WebSearchMulti.redact]. Never log or display the return value.
+     */
+    fun secrets(context: Context?, engine: Engine): List<String> {
+        if (context == null) return emptyList()
+        val out = ArrayList<String>()
+        out.addAll(keys(context, engine))
+        if (engine == Engine.CUSTOM) {
+            val key = customKey(context)
+            if (key.isNotBlank()) out += key
+        }
+        if (engine == Engine.SEARXNG) {
+            val auth = searxngAuth(context)
+            if (auth.isNotBlank()) {
+                out += auth
+                val password = auth.substringAfter(':', "")
+                if (password.isNotBlank()) out += password
+                try {
+                    out += java.util.Base64.getEncoder()
+                        .encodeToString(auth.toByteArray(Charsets.UTF_8))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return out
+    }
+
+    /** [secrets] of every engine — for error text that is not tied to one engine. */
+    fun allSecrets(context: Context?): List<String> {
+        if (context == null) return emptyList()
+        val out = ArrayList<String>()
+        for (engine in Engine.entries) out.addAll(secrets(context, engine))
+        return out
     }
 
     private fun prefs(context: Context) =
