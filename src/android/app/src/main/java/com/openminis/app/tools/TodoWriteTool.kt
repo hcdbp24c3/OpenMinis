@@ -1,6 +1,7 @@
 package com.openminis.app.tools
 
 import android.content.Context
+import com.openminis.app.data.model.AgentSchemaNode
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
 import org.json.JSONObject
@@ -13,18 +14,50 @@ import org.json.JSONObject
 object TodoWriteTool {
     const val NAME = "todo_write"
 
+    /**
+     * [T-coding-m10-todo] Rewritten for models that follow instructions
+     * literally: short sentences, one rule each, one literal example.
+     */
+    const val DESCRIPTION = """Write the task list for multi-step work. The user sees it as a card above the message box and can tick or remove items there.
+
+Rules:
+- Every call REPLACES the whole list. Always send ALL items with their current status, not only the changed one.
+- status is one of: pending, in_progress, done.
+- Exactly one item is in_progress while you are working. Set an item to done as soon as it is finished, then set the next one to in_progress.
+- Use it for work with 3 or more steps, or when the user asks for several things. Do not use it for a single step or a plain question.
+- Send "todos": [] to clear the list when the work is finished or abandoned.
+
+Example: {"tool_title": "Start the fix", "todos": [{"content": "Read the code", "status": "done"}, {"content": "Write the fix", "status": "in_progress"}, {"content": "Run the tests", "status": "pending"}]}"""
+
+    /**
+     * [T-coding-m10-todo] `todos` is declared as a real array of objects, the
+     * way user_ask declares `questions` ([AgentSchemaNode], rendered for every
+     * provider dialect). It used to be a "string" holding JSON, which asked the
+     * model to escape a JSON document inside a JSON string - the single most
+     * common way weaker models broke the call. A string holding the array is
+     * still accepted (AgentToolDefinition.coerceNestedJsonStrings and
+     * [TodoList.parse] both decode it).
+     */
     fun definition(): AgentToolDefinition = AgentToolDefinition(
         name = NAME,
-        description = """Keep a short task list for multi-step work. The user sees it as a card above the message box, so it is how they follow your progress.
-
-Use it when a job has three or more distinct steps, or when the user gives you several things to do. Skip it for a single step or a plain question.
-
-Every call REPLACES the whole list: always send every item, not just the changed one. Each item is {"content": "what to do, in a few words", "status": "pending" | "in_progress" | "done"}. Mark an item in_progress when you start it and done the moment it is finished — do not save updates up. Keep one item in_progress at a time. Leave an item out to drop it; send [] to clear the list when the work is over or abandoned.""",
+        description = DESCRIPTION,
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 5-10 word summary of what this tool call does, shown to the user (e.g. 'Mark tests as done')."),
             "todos" to AgentToolParam(
-                "string",
-                "JSON array of {content, status} objects — the full list (see tool description). Also accepted as a JSON array value.",
+                "array",
+                "The full list, every item, in order. [] clears it.",
+                schema = AgentSchemaNode.Arr(
+                    items = AgentSchemaNode.Obj(
+                        properties = listOf(
+                            "content" to AgentSchemaNode.Str("What to do, in a few words."),
+                            "status" to AgentSchemaNode.Str(
+                                "The item's current state.",
+                                listOf(TodoList.PENDING, TodoList.IN_PROGRESS, TodoList.DONE),
+                            ),
+                        ),
+                        required = listOf("content", "status"),
+                    ),
+                ),
             ),
         ),
         required = listOf("tool_title", "todos"),
@@ -40,11 +73,21 @@ Every call REPLACES the whole list: always send every item, not just the changed
             if (error != null) {
                 ToolExecutionResult(error, false, toolTitle = toolTitle)
             } else {
+                // [T-coding-m10-todo] If the user changed the list on the card
+                // since the model's last write, the result says what it was, so
+                // the two do not drift apart silently. Read before the write:
+                // the write resets the mark.
+                val userListBefore: List<TodoItem>? =
+                    if (TodoStore.metaOf(sessionId).userEdited) TodoStore.get(sessionId) else null
                 TodoStore.set(context, sessionId, parsed.items, persist)
-                ToolExecutionResult(TodoList.render(parsed.items), true, toolTitle = toolTitle)
+                ToolExecutionResult(
+                    TodoList.renderResult(parsed.items, parsed.notes, userListBefore),
+                    true,
+                    toolTitle = toolTitle,
+                )
             }
         } catch (e: Exception) {
-            ToolExecutionResult("Error updating the todo list: ${e.message}", false)
+            ToolExecutionResult("Error updating the todo list: ${e.message}. ${TodoList.EXPECTED_SHAPE}", false)
         }
     }
 }

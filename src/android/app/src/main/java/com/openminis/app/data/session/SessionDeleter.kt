@@ -94,6 +94,9 @@ object SessionDeleter {
             com.openminis.app.sandbox.offload.BrowserCliPools.release(id)
             // [T-coding-m10-draft] Unsent composer text kept for this conversation.
             com.openminis.app.ui.chat.ChatDraftStore.remove(context, id)
+            // [T-coding-m10-todo] Its task list, and any pending "open this panel" request.
+            com.openminis.app.tools.TodoStore.remove(context, id)
+            com.openminis.app.agent.CodingPanels.forget(id)
         }
         AppLogger.info(
             TAG,

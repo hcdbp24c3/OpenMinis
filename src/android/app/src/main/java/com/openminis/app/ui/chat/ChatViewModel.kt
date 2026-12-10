@@ -8102,6 +8102,9 @@ class ChatViewModel(
         // newly cleared chat doesn't briefly flash a stale tool's sheet
         // before the existence-guard catches up.
         _selectedToolDetailId.value = null
+        // [T-coding-m10-todo] The task list belonged to the conversation that
+        // was just wiped.
+        if (helperConfig == null) com.openminis.app.tools.TodoStore.remove(context, sid)
         // Drop any browser tabs the agent spawned for this session, and
         // delete the persisted tab snapshot so a future open starts clean.
         // iOS calls BrowserTabPool.deletePersistedData(for:) +
@@ -9546,6 +9549,9 @@ class ChatViewModel(
         com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
         // [T-coding-m3-shadow] A new user turn: its first change gets a fresh snapshot.
         com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        // [T-coding-m10-todo] A finished task list is cleared with the next
+        // message; an unfinished one the model stops updating ages by a turn.
+        com.openminis.app.tools.TodoStore.onUserTurn(context, activeSessionId)
         sendMessage(text, skipContextCheck = false, headless = false)
     }
 
