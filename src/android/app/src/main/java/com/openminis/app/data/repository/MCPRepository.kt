@@ -295,6 +295,8 @@ class MCPRepository(private val context: Context) {
 
     fun delete(id: String) {
         db.execSQL("DELETE FROM mcp_session_overrides WHERE mcp_id=?", arrayOf(id))
+        // [T-coding-m15-mcp-tokens] A server added again under this name starts with every tool on.
+        com.openminis.app.mcp.McpToolPrefs.forContext(context).forget(id)
         _servers.value = _servers.value.filter { it.id != id }
         save()
         Log.i(TAG, "Deleted MCP server: $id")
@@ -448,25 +450,17 @@ class MCPRepository(private val context: Context) {
             .sortedByDescending { it.createdAt }
         if (enabled.isEmpty()) return null
 
-        val selected = enabled.take(MAX_MCPS_IN_PROMPT)
-
-        return buildString {
-            append("Available MCP Servers (use minis-mcp-cli to discover and call):\n")
-            for (s in selected) {
-                var note = s.note ?: ""
-                if (note.length > MAX_NOTE_LENGTH) note = note.substring(0, MAX_NOTE_LENGTH) + "…"
-                append("- ").append(s.id)
-                if (note.isNotBlank()) append(": ").append(note)
-                append("\n")
-            }
-            append("\n")
-            append("To use: run `minis-mcp-cli tools <server>` to see available tools,\n")
-            append("then `minis-mcp-cli call <server> <tool> [args]` to invoke.\n")
-            // [T-mcp-dollar-var-systemprompt-android] Document the $$VAR runtime
-            // env placeholder (mirrors iOS 5fa9e6a9). Agent-facing English — not
-            // localized; wording must match iOS verbatim.
-            append("When adding or modifying an MCP server config (via minis-mcp-cli add / the UI), use \$\$VARNAME in env/headers/url values as a placeholder resolved at runtime from the system/App environment variables — do not hardcode secrets; reference an existing App environment variable as \$\$NAME.")
-        }
+        // [T-coding-m15-mcp-tokens] The wording lives in McpPromptText (pure,
+        // unit-tested): shorter than before, and it names the cheap commands
+        // (`tools` one line per tool, `schema` for one tool) instead of the
+        // full dump. Same servers, same order, same note cap. The $$VAR rule
+        // [T-mcp-dollar-var-systemprompt-android] is kept, in fewer words (the
+        // Android wording no longer matches iOS verbatim).
+        return com.openminis.app.mcp.McpPromptText.fragment(
+            servers = enabled.map { it.id to it.note },
+            maxServers = MAX_MCPS_IN_PROMPT,
+            maxNote = MAX_NOTE_LENGTH,
+        )
     }
 
     // -- Database Helper (session overrides only) --

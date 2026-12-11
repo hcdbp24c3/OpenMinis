@@ -3,8 +3,9 @@
 
 Subcommands:
   list [--all] [--pretty]                       list configured servers
-  tools <server> [--refresh] [--pretty]         list a server's tools
-  refresh <server> [--pretty]                   force-reconnect + re-list tools
+  tools <server> [keyword ...] [--refresh]      one line per tool (--json: full JSON)
+  schema <server> <tool> [<tool> ...]           description + argument schema of those tools
+  refresh <server>                              force-reconnect + re-list tools
   info <server> [--pretty]                      show a server's config
   ping <server> [--pretty]                      reachability check
   call <server> <tool> ['{...}'] [--input '{}'] [k=v ...] invoke a tool
@@ -16,7 +17,12 @@ Subcommands:
   disable <server>
   shutdown                                      stop the background daemon
 
-All structured output is JSON on stdout (use --pretty for indentation).
+[T-coding-m15-mcp-tokens] `tools`, `schema` and `call` print compact plain text
+by default, because that text is what the agent pays for: a one-line-per-tool
+catalogue instead of the raw tools/list array, one tool's minified schema on
+demand, and a tool's text as the server wrote it instead of a JSON envelope
+that escapes it. `--json` (or `--pretty`) on those commands prints the JSON
+they printed before. Everything else is JSON on stdout as before.
 Errors print the unified envelope {"error","code","server"} and exit non-zero.
 Diagnostics go to /var/minis/mcp-servers/mcp-cli.log, never to stdout.
 
@@ -38,6 +44,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from transport.http import MCPError  # noqa: E402
 from utils import config  # noqa: E402
+from utils import compact  # noqa: E402  [T-coding-m15-mcp-tokens]
+from utils import toolcache  # noqa: E402  [T-coding-m15-mcp-tokens]
 
 LOG_PATH = "/var/minis/mcp-servers/mcp-cli.log"
 
@@ -318,16 +326,63 @@ def cmd_info(args, pretty):
     _emit({"name": name, "config": server}, pretty)
 
 
+def _listed_tools(name, refresh, pretty):
+    """[T-coding-m15-mcp-tokens] (visible tools, hidden count, disabled names)
+    for a server: the daemon's list minus the tools switched off in the app."""
+    result = call_daemon({"cmd": "tools", "server": name, "refresh": refresh}, pretty)
+    tools = result.get("tools") if isinstance(result, dict) else None
+    tools = tools if isinstance(tools, list) else []
+    disabled = toolcache.disabled_tools(name)
+    visible, hidden = compact.without_disabled(tools, disabled)
+    return visible, hidden, disabled
+
+
 def cmd_tools(args, pretty, force_refresh=False):
     # [T-mcp-tools-refresh] `tools --refresh` / the `refresh` alias evict the
     # daemon's live session first, so the tools list reflects tools the remote
     # server added after we first connected (fresh initialize + tools/list).
     refresh = _pop_flag(args, "--refresh") or force_refresh
+    # [T-coding-m15-mcp-tokens] Default output is the compact catalogue; the
+    # JSON this command used to print is behind --json (and --pretty).
+    as_json = _pop_flag(args, "--json") or _pop_flag(args, "--full") or pretty
     name = args[0] if args else None
     if not name:
-        _fail("usage: tools <server> [--refresh]", "PARSE_ERROR", None, pretty)
-    result = call_daemon({"cmd": "tools", "server": name, "refresh": refresh}, pretty)
-    _emit(result, pretty)
+        _fail("usage: tools <server> [keyword ...] [--refresh] [--json]", "PARSE_ERROR", None, pretty)
+    words = args[1:]
+    visible, hidden, _ = _listed_tools(name, refresh, pretty)
+    if as_json:
+        if words:
+            visible = compact.search(visible, words)
+        _emit({"server": name, "tools": visible, "count": len(visible)}, pretty)
+        return
+    print(compact.catalogue(name, visible, words, hidden))
+
+
+def cmd_schema(args, pretty):
+    """[T-coding-m15-mcp-tokens] Full description + minified input schema of
+    the named tools only, so using one tool does not cost every schema."""
+    as_json = _pop_flag(args, "--json") or pretty
+    refresh = _pop_flag(args, "--refresh")
+    if len(args) < 2:
+        _fail("usage: schema <server> <tool> [<tool> ...]", "PARSE_ERROR",
+              args[0] if args else None, pretty)
+    name, wanted = args[0], args[1:]
+    visible, _, disabled = _listed_tools(name, refresh, pretty)
+    by_name = {t.get("name"): t for t in visible if isinstance(t, dict)}
+    off = [w for w in wanted if w in disabled]
+    if off:
+        _fail("switched off in Settings > MCP Integrations: %s" % ", ".join(off),
+              "TOOL_DISABLED", name, pretty)
+    missing = [w for w in wanted if w not in by_name]
+    if missing:
+        close = compact.closest_names(missing[0], visible)
+        hint = ". Did you mean: %s?" % ", ".join(close) if close else ""
+        _fail("tool not found: %s%s" % (", ".join(missing), hint), "TOOL_NOT_FOUND", name, pretty)
+    picked = [by_name[w] for w in wanted]
+    if as_json:
+        _emit({"server": name, "tools": picked, "count": len(picked)}, pretty)
+        return
+    print("\n".join(compact.describe_tool(t) for t in picked))
 
 
 def cmd_ping(args, pretty):
@@ -369,6 +424,10 @@ def cmd_call(args, pretty):
               "Run 'minis-mcp-cli --help' for examples.", "PARSE_ERROR", None, pretty)
     name, tool = args[0], args[1]
     rest = args[2:]
+    # [T-coding-m15-mcp-tokens] Output options (see _print_call_result).
+    as_json = _pop_flag(rest, "--json") or pretty
+    keep_raw = _pop_flag(rest, "--raw")
+    max_chars = _pop_opt(rest, "--max-chars")
     raw_input = _pop_opt(rest, "--input")
     pos = next((i for i, token in enumerate(rest) if _looks_like_json(token)), None)
     raw_pos = rest.pop(pos).strip() if pos is not None else None
@@ -381,16 +440,47 @@ def cmd_call(args, pretty):
     if raw_pos is not None:
         arguments.update(_parse_json_object(raw_pos, "positional JSON argument", name, pretty))
     # key=value pairs extend / override the JSON object.
+    kv_keys = []
     for token in rest:
         if "=" in token:
             k, v = token.split("=", 1)
             arguments[k] = v
+            kv_keys.append(k)
         else:
             _fail("unexpected argument: %s. Expected a JSON object '{\"...\"}' or a key=value pair. "
                   "Example: minis-mcp-cli call %s %s '{\"query\":\"test\"}'" % (token, name, tool),
                   "PARSE_ERROR", name, pretty)
-    result = call_daemon({"cmd": "call", "server": name, "tool": tool, "args": arguments}, pretty)
-    _emit(result, pretty)
+    # [T-coding-m15-mcp-tokens] A tool switched off in the app cannot be called.
+    if tool in toolcache.disabled_tools(name):
+        _fail("tool '%s' is switched off in Settings > MCP Integrations" % tool,
+              "TOOL_DISABLED", name, pretty)
+    request = {"cmd": "call", "server": name, "tool": tool, "args": arguments}
+    if kv_keys:
+        # The daemon gives these the type the tool's schema declares
+        # (page=2 -> 2). `args` still carries them as strings, as before.
+        request["kv"] = kv_keys
+    result = call_daemon(request, pretty)
+    if as_json:
+        _emit(result, pretty)
+        return
+    _print_call_result(name, tool, result, keep_raw, max_chars)
+
+
+def _print_call_result(name, tool, result, keep_raw, max_chars):
+    """[T-coding-m15-mcp-tokens] Print a tool result the cheap way: the text
+    parts as the server wrote them (no JSON envelope, no escaped quotes and
+    newlines), JSON documents without their indentation, images saved to a
+    file instead of printed as base64, and anything longer than the cap cut
+    with a marker naming the file that holds all of it. A tool-level error
+    (isError) is prefixed ERROR: and exits 1."""
+    inner = result.get("result") if isinstance(result, dict) else None
+    text, is_error = compact.render_result(
+        inner, raw=keep_raw,
+        save_blob=lambda kind, mime, data: toolcache.save_result_blob(name, tool, kind, mime, data))
+    limit = compact.resolve_max_output(max_chars, os.environ)
+    print(compact.cap_output(text, limit, lambda full: toolcache.save_result_text(name, tool, full)))
+    if is_error:
+        sys.exit(1)
 
 
 def cmd_shutdown(args, pretty):
@@ -542,15 +632,39 @@ def cmd_set_enabled(args, pretty, enabled):
     _emit({"server": name, "enabled": enabled}, pretty)
 
 
+# [T-coding-m15-mcp-tokens] What `--help` prints: the commands an agent needs,
+# in about a fifth of the full text below (`minis-mcp-cli help all`).
+SHORT_USAGE = """minis-mcp-cli - MCP client. tools/schema/call print plain text; --json gives raw JSON.
+  list                                configured servers
+  tools <server> [keyword ...]        one line per tool: name(args, * = required) - summary
+  schema <server> <tool> [<tool> ..]  full description + argument schema of those tools
+  call <server> <tool> key=value ...  run a tool (values are typed from the schema)
+  call <server> <tool> '{"k":"v"}'    same, arguments as one JSON object
+      --max-chars N   result cap (default 20000, 0 = none); a longer result is cut
+                      and saved whole to a file named in the output
+      --raw           keep JSON indentation as sent      --json  JSON envelope
+  refresh <server>                    reconnect + re-list after the server changed
+  ping|info|enable|disable|remove <server>, shutdown
+  add / OAuth / timeouts / files:     minis-mcp-cli help all
+"""
+
 USAGE = """minis-mcp-cli — MCP (Model Context Protocol) client for the Minis agent.
 
 Usage: minis-mcp-cli <command> [args] [--pretty]
 
 Commands:
   list [--all]                          List configured servers (--all includes disabled).
-  tools <server> [--refresh]            List a server's tools. --refresh forces a
-                                        reconnect first, picking up tools the
-                                        remote added after we last connected.
+  tools <server> [keyword ...] [--refresh] [--json]
+                                        One line per tool: name(arguments, * =
+                                        required) - summary. Keywords filter.
+                                        --json prints the full tools/list JSON.
+                                        --refresh forces a reconnect first,
+                                        picking up tools the remote added after
+                                        we last connected. Tools switched off in
+                                        the app are never listed.
+  schema <server> <tool> [<tool> ...] [--json]
+                                        Full description and argument schema of
+                                        the named tools only.
   refresh <server>                      Alias for `tools <server> --refresh`.
   info <server>                         Show a server's stored config.
   ping <server>                         Reachability check (initialize handshake).
@@ -559,6 +673,14 @@ Commands:
                                         object (directly or via --input, not both)
                                         and/or key=value pairs; trailing key=value
                                         pairs extend/override the JSON object.
+                                        key=value values are given the type the
+                                        tool's schema declares (n=5 -> 5).
+                                        Prints the tool's text; --json prints
+                                        the JSON envelope instead; --raw keeps
+                                        JSON indentation; --max-chars N caps the
+                                        output (default 20000, 0 = no cap; env
+                                        MINIS_MCP_MAX_OUTPUT_CHARS) and saves a
+                                        longer result to /tmp/minis-mcp-results.
   add --name <n> --url <url> [--header "K: V" ...] [--note "..."]
   add --name <n> --command <cmd> [--args "..."] [--env "K=V" ...] [--note "..."]
       [--startup-timeout <seconds>]
@@ -585,15 +707,19 @@ Commands:
 
 Global flags:
   --pretty                              Pretty-print JSON output.
-  --help, -h                            Show this usage.
+  --help, -h                            Short usage. `help all` shows this text.
 
 Files:
   Servers:  /var/minis/mcp-servers/servers.json   (mcpServers object, Claude-Desktop compatible)
   Log:      /var/minis/mcp-servers/mcp-cli.log
+  Tools cache: /var/minis/mcp-servers/tools-cache/   (24h; `refresh <server>` renews)
+  Tool switches: /var/minis/mcp-servers/tool-prefs.json   (written by the app)
 
 Examples:
   minis-mcp-cli list --pretty
   minis-mcp-cli tools notion
+  minis-mcp-cli tools notion page
+  minis-mcp-cli schema notion search
   minis-mcp-cli call notion search '{"query":"meeting"}'
   minis-mcp-cli call notion search --input '{"query":"meeting"}'
   minis-mcp-cli call notion search query="meeting" page_size=10
@@ -623,16 +749,18 @@ Server startup timeout (Minis config, not part of the MCP protocol):
 """
 
 
-def _print_usage():
+def _print_usage(full=False):
     """Print usage to stdout (human-facing; not the JSON channel)."""
-    print(USAGE.rstrip())
+    print((USAGE if full else SHORT_USAGE).rstrip())
 
 
 def main():
     argv = sys.argv[1:]
     # Help / no-args: print usage to stdout and exit 0 (not the JSON error path).
-    if not argv or argv[0] in ("--help", "-h", "help"):
-        _print_usage()
+    if not argv or argv[0] in ("--help", "-h", "help", "--help-all"):
+        # [T-coding-m15-mcp-tokens] Short by default; `help all` (or any word
+        # after help, e.g. `help add`) prints the full reference.
+        _print_usage(full=argv[:1] == ["--help-all"] or len(argv) > 1)
         sys.exit(0)
     pretty = _pop_flag(argv, "--pretty")
     cmd = argv[0]
@@ -642,6 +770,8 @@ def main():
             cmd_list(rest, pretty)
         elif cmd == "tools":
             cmd_tools(rest, pretty)
+        elif cmd == "schema":
+            cmd_schema(rest, pretty)
         elif cmd == "refresh":
             # High-frequency intent alias (CLI-design-for-LLM-priors): a model
             # or user asking to "refresh" a server's tools shouldn't need to

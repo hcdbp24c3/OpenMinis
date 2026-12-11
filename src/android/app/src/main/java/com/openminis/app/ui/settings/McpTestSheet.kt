@@ -229,6 +229,7 @@ fun McpTestSheet(
                 )
             } else {
                 McpOutcomePane(
+                    serverId = server.id, // [T-coding-m15-mcp-tokens]
                     outcome = testOutcome,
                     wallMs = testWallMs,
                     onTryTool = { tool ->
@@ -438,6 +439,7 @@ private fun McpErrors(report: McpTestLogic.Report, optionalOnly: Boolean) {
 
 @Composable
 private fun McpOutcomePane(
+    serverId: String, // [T-coding-m15-mcp-tokens] for the per-tool switches
     outcome: McpTestLogic.Outcome?,
     wallMs: Long,
     onTryTool: (McpTestLogic.ToolInfo) -> Unit,
@@ -448,12 +450,13 @@ private fun McpOutcomePane(
             McpBanner(Icons.Filled.Info, MaterialTheme.colorScheme.onSurfaceVariant, "Cancelled", "The test was stopped.")
         is McpTestLogic.Outcome.NoResult ->
             McpBanner(Icons.Filled.Warning, MaterialTheme.colorScheme.error, outcome.title, outcome.detail)
-        is McpTestLogic.Outcome.Finished -> McpReportPane(outcome.report, wallMs, onTryTool)
+        is McpTestLogic.Outcome.Finished -> McpReportPane(serverId, outcome.report, wallMs, onTryTool)
     }
 }
 
 @Composable
 private fun McpReportPane(
+    serverId: String, // [T-coding-m15-mcp-tokens]
     report: McpTestLogic.Report,
     wallMs: Long,
     onTryTool: (McpTestLogic.ToolInfo) -> Unit,
@@ -526,7 +529,9 @@ private fun McpReportPane(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        for (tool in tools) McpToolRow(tool, onTryTool)
+        // [T-coding-m15-mcp-tokens] Each row carries a switch; say what it does.
+        if (tools.isNotEmpty()) McpFootnote(MCP_TOOL_SWITCH_HINT)
+        for (tool in tools) McpToolRow(serverId, tool, onTryTool)
         if (report.toolsTotal > tools.size) {
             McpFootnote("Showing the first ${tools.size} of ${report.toolsTotal}.")
         }
@@ -621,7 +626,7 @@ private fun McpExpandable(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun McpToolRow(tool: McpTestLogic.ToolInfo, onTryTool: (McpTestLogic.ToolInfo) -> Unit) {
+private fun McpToolRow(serverId: String, tool: McpTestLogic.ToolInfo, onTryTool: (McpTestLogic.ToolInfo) -> Unit) {
     var open by remember(tool.name) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -644,6 +649,9 @@ private fun McpToolRow(tool: McpTestLogic.ToolInfo, onTryTool: (McpTestLogic.Too
                     )
                 }
             }
+            // [T-coding-m15-mcp-tokens] Off = hidden from the agent, not callable.
+            McpToolSwitch(serverId, tool.name)
+            Spacer(Modifier.width(8.dp))
             Icon(
                 if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 contentDescription = if (open) "Collapse" else "Expand",

@@ -39,6 +39,8 @@ sys.path.insert(0, "/usr/local/lib/minis-mcp-cli")
 from transport.http import HTTPTransport, MCPError, expand_env  # noqa: E402
 from utils import config  # noqa: E402
 from utils import deps  # noqa: E402
+from utils import compact  # noqa: E402  [T-coding-m15-mcp-tokens]
+from utils import toolcache  # noqa: E402  [T-coding-m15-mcp-tokens]
 
 TTL_SECONDS = 600          # per-server idle TTL: 10 minutes
 WATCHDOG_INTERVAL = 30     # TTL scan cadence
@@ -82,6 +84,10 @@ class MCPServerProcess:
         # (MCPPool.get(lease=True) .. release). Guarded by the pool lock; a
         # session with inflight > 0 is never chosen for LRU eviction.
         self.inflight = 0
+        # [T-coding-m15-mcp-tokens] Set when the server sends
+        # notifications/tools/list_changed; the daemon then re-lists instead of
+        # answering `tools` / `schema` from its cache.
+        self.tools_changed = False
 
     def _next_id(self):
         self._id += 1
@@ -142,6 +148,10 @@ class MCPServerProcess:
                     if msg.get("id") == want_id:
                         result_box["msg"] = msg
                         return
+                    # [T-coding-m15-mcp-tokens] A notification read while
+                    # waiting for the reply (it may have been sent earlier).
+                    if isinstance(msg, dict) and msg.get("method") == "notifications/tools/list_changed":
+                        self.tools_changed = True
             except (OSError, ValueError):
                 pass
             result_box.setdefault("eof", True)
@@ -327,6 +337,7 @@ class MCPHTTPSession:
         self._lock = threading.Lock()
         self.last_activity = time.time()
         self.inflight = 0
+        self.tools_changed = False  # [T-coding-m15-mcp-tokens] never set over HTTP
 
     def is_alive(self):
         return True
@@ -488,6 +499,15 @@ class MCPPool:
         self._on_active()
         return session
 
+    def peek(self, name):
+        """[T-coding-m15-mcp-tokens] The live session for `name`, or None.
+        Never creates one."""
+        with self._lock:
+            session = self._pool.get(name)
+            if session is not None and session.is_alive():
+                return session
+            return None
+
     def release(self, session):
         """End a lease taken by get(lease=True). The session counts as used
         now, so a long request finishing does not leave it looking stale."""
@@ -570,6 +590,62 @@ class DaemonServer:
         self._running = True
         self._empty_since = None
         self.pool = MCPPool(on_empty=self._on_pool_empty, on_active=self._on_pool_active)
+        # [T-coding-m15-mcp-tokens] server name -> (session it was listed on, tools).
+        self._tools_mem = {}
+        self._tools_lock = threading.Lock()
+
+    def tools_for(self, server, refresh=False, spawn=True):
+        """[T-coding-m15-mcp-tokens] A server's tools without listing them
+        again when nothing can have changed.
+
+        While the server's session is alive, the list read on that session is
+        reused (a STDIO server announces a change with
+        notifications/tools/list_changed, which drops it). When the server is
+        not running, the on-disk copy answers, so reading the catalogue or one
+        schema does not start a STDIO server. `refresh` reconnects and re-lists.
+        With spawn=False a server that is not running is never started: the
+        answer is then None.
+        """
+        cfg = config.get_server(server)
+        if cfg is None:
+            raise MCPError("NOT_FOUND", "server '%s' not found" % server)
+        if not cfg.get("enabled", True):
+            raise MCPError("DISABLED", "server '%s' is disabled" % server)
+        if refresh:
+            self.pool.evict(server)
+            toolcache.drop_tools(server)
+            with self._tools_lock:
+                self._tools_mem.pop(server, None)
+        live = self.pool.peek(server)
+        with self._tools_lock:
+            entry = self._tools_mem.get(server)
+        if live is not None and entry is not None and entry[0] is live and not live.tools_changed:
+            return entry[1]
+        if live is None and not refresh:
+            cached = toolcache.load_tools(server, cfg)
+            if cached is not None:
+                return cached
+        if not spawn and live is None:
+            return None
+        holder = {}
+
+        def fetch(session):
+            session.tools_changed = False  # cleared before listing, so a change during it is kept
+            holder["session"] = session
+            return session.list_tools()
+
+        tools = self.pool.call_with_retry(server, fetch)
+        with self._tools_lock:
+            self._tools_mem[server] = (holder.get("session"), tools)
+        toolcache.save_tools(server, cfg, tools)
+        return tools
+
+    def _known_tools(self, server):
+        """The tools list if it can be had without talking to the server."""
+        try:
+            return self.tools_for(server, spawn=False)
+        except Exception:  # noqa: BLE001 - a hint must never fail a request
+            return None
 
     def _on_pool_empty(self):
         if self._empty_since is None:
@@ -619,15 +695,34 @@ class DaemonServer:
                 # next call re-handshakes (fresh initialize + tools/list) —
                 # picks up tools the remote server added after we connected.
                 # [T-mcp-tools-refresh]
-                if data.get("refresh"):
-                    self.pool.evict(server)
-                tools = self.pool.call_with_retry(server, lambda s: s.list_tools())
+                # [T-coding-m15-mcp-tokens] Served from the session / disk
+                # cache; --refresh still reconnects and re-lists.
+                tools = self.tools_for(server, refresh=bool(data.get("refresh")))
                 return {"ok": True, "result": {"server": server, "tools": tools, "count": len(tools)}}
 
             if cmd == "call":
                 tool = data.get("tool", "")
                 args = data.get("args") or {}
-                result = self.pool.call_with_retry(server, lambda s: s.call_tool(tool, args))
+                # [T-coding-m15-mcp-tokens] key=value arguments arrive as
+                # strings; give them the type the tool's schema declares
+                # (issue_number=7 -> 7). Without a schema they stay strings.
+                kv = data.get("kv")
+                if kv and isinstance(args, dict):
+                    try:
+                        listed = self.tools_for(server)
+                    except MCPError:
+                        listed = None
+                    spec = next((t for t in listed or [] if isinstance(t, dict) and t.get("name") == tool), None)
+                    if spec is not None:
+                        args = compact.coerce_args(args, kv, spec)
+
+                def do_call(session):
+                    out = session.call_tool(tool, args)
+                    if session.tools_changed:
+                        toolcache.drop_tools(server)
+                    return out
+
+                result = self.pool.call_with_retry(server, do_call)
                 return {"ok": True, "result": {"server": server, "tool": tool, "result": result}}
 
             if cmd == "ping":
@@ -646,7 +741,18 @@ class DaemonServer:
             code = exc.code
             if code == "MCP_ERROR" and "not found" in (exc.message or "").lower():
                 code = "TOOL_NOT_FOUND"
-            return {"ok": False, "error": exc.message, "code": code, "server": server}
+            message = exc.message
+            # [T-coding-m15-mcp-tokens] A wrong tool name: say which names are
+            # close, so the agent does not need to list the tools again.
+            if cmd == "call" and code in ("MCP_ERROR", "TOOL_NOT_FOUND"):
+                known = self._known_tools(server)
+                wanted = data.get("tool", "")
+                if known and not any(isinstance(t, dict) and t.get("name") == wanted for t in known):
+                    code = "TOOL_NOT_FOUND"
+                    close = compact.closest_names(wanted, known)
+                    if close:
+                        message = "%s. Did you mean: %s?" % ((message or "unknown tool").rstrip("."), ", ".join(close))
+            return {"ok": False, "error": message, "code": code, "server": server}
         except Exception as exc:  # noqa: BLE001 - never crash the connection thread
             log.exception("unexpected error handling %s", cmd)
             return {"ok": False, "error": str(exc), "code": "MCP_ERROR", "server": server}
