@@ -3,13 +3,18 @@ package com.openminis.app.ui.sandbox
 import android.app.Activity
 import android.content.ClipData
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import com.openminis.app.R
 import com.openminis.app.logging.AppLogger
@@ -28,6 +33,11 @@ import java.nio.file.Files
  *  - one file      -> ACTION_CREATE_DOCUMENT ("Save as")
  *  - as a zip      -> ACTION_CREATE_DOCUMENT with one .zip
  *  - to a folder   -> ACTION_OPEN_DOCUMENT_TREE, then one document per file
+ *
+ * [fork: files-m16] "Save to Downloads" needs no picker at all: on Android 10
+ * and later an app may add its own files to the Downloads collection through
+ * MediaStore without holding any permission. Older versions do not have that
+ * collection, so the option is not offered there.
  *
  * Every copy is streamed (FileExportIo.copy). A document that could not be
  * finished is deleted again, never left half-written without saying so.
@@ -293,6 +303,192 @@ internal object FileExporter {
             fatal = fatal,
             leftover = leftover,
         )
+    }
+
+    /** [fork: files-m16] "Save to Downloads" exists from Android 10 (MediaStore.Downloads). */
+    val canSaveToDownloads: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    /** Removes a Downloads entry this export created. True when it is gone. */
+    private fun discardDownload(resolver: ContentResolver, uri: Uri): Boolean = try {
+        resolver.delete(uri, null, null) > 0
+    } catch (e: Exception) {
+        AppLogger.warning(TAG, "could not remove unfinished download: ${e.message}")
+        false
+    }
+
+    /**
+     * [fork: files-m16] Every file of the plan as its own file in the phone's
+     * Downloads: no zip, no folder to pick. A selected file lands directly in
+     * Downloads; files of a selected folder keep their place under a folder of
+     * that name (see [DownloadsPaths]). The system gives a name that is
+     * already taken a free one ("a (1).txt"), so nothing is overwritten. Each
+     * entry stays hidden from other apps (pending) until it is complete, and
+     * is removed again when it could not be finished.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    fun saveToDownloads(
+        resolver: ContentResolver,
+        plan: ExportPlan,
+        isCancelled: () -> Boolean,
+        onProgress: (ExportProgress, String) -> Unit,
+    ): ExportResult {
+        val failures = ArrayList<ExportFailure>()
+        val filesTotal = plan.fileCount
+        val bytesTotal = plan.totalBytes
+        var filesDone = 0
+        var bytesDone = 0L
+        var filesSaved = 0
+        var bytesSaved = 0L
+        var cancelled = false
+        var fatal: String? = null
+        var leftover = false
+        val buffer = ByteArray(FileExportIo.BUFFER_BYTES)
+        val collection: Uri = try {
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } catch (e: Exception) {
+            return ExportResult(ExportKind.DOWNLOADS, skipped = plan.skipped, fatal = e.message ?: "Downloads is not available")
+        }
+        for (entry in plan.entries) {
+            if (isCancelled()) {
+                cancelled = true
+                break
+            }
+            // Folders are not created on their own: the system makes them as files arrive.
+            if (entry.isDirectory) continue
+            onProgress(ExportProgress(filesDone, filesTotal, bytesDone, bytesTotal), entry.path)
+            var copied = 0L
+            val name = DownloadsPaths.displayName(entry.path)
+            val doc: Uri? = try {
+                val values = ContentValues()
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mimeOf(name))
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, DownloadsPaths.relativePath(entry.path))
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1)
+                resolver.insert(collection, values)
+            } catch (e: Exception) {
+                AppLogger.warning(TAG, "create download failed: ${e.message}")
+                null
+            }
+            if (doc == null) {
+                failures.add(ExportFailure(entry.path, "could not be created in Downloads"))
+            } else {
+                try {
+                    val input = try {
+                        FileInputStream(entry.source)
+                    } catch (e: Exception) {
+                        throw SourceReadException(e.message)
+                    }
+                    input.use { inp ->
+                        val out = resolver.openOutputStream(doc, "w")
+                            ?: throw IOException("the destination could not be opened")
+                        out.use { o ->
+                            FileExportIo.copy(inp, o, buffer, isCancelled) { n ->
+                                copied += n
+                                onProgress(
+                                    ExportProgress(filesDone, filesTotal, bytesDone + copied, bytesTotal),
+                                    entry.path,
+                                )
+                            }
+                        }
+                    }
+                    // Complete: let other apps see it.
+                    val publish = ContentValues()
+                    publish.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(doc, publish, null, null)
+                    filesSaved++
+                    bytesSaved += copied
+                } catch (e: ExportCancelledException) {
+                    leftover = !discardDownload(resolver, doc)
+                    cancelled = true
+                } catch (e: SourceReadException) {
+                    val gone = discardDownload(resolver, doc)
+                    failures.add(
+                        ExportFailure(
+                            entry.path,
+                            (e.message ?: "could not be read") + if (gone) "" else " (an unfinished copy was left)",
+                        ),
+                    )
+                } catch (e: Exception) {
+                    leftover = !discardDownload(resolver, doc)
+                    if (isCancelled()) cancelled = true else fatal = e.message ?: e.javaClass.simpleName
+                }
+            }
+            if (cancelled || fatal != null) break
+            filesDone++
+            bytesDone += maxOf(entry.size, copied)
+        }
+        if (fatal != null) AppLogger.warning(TAG, "save to Downloads stopped: $fatal")
+        if (!cancelled && fatal == null) {
+            onProgress(ExportProgress(filesDone, filesTotal, maxOf(bytesDone, bytesTotal), bytesTotal), "")
+        }
+        return ExportResult(
+            ExportKind.DOWNLOADS,
+            filesSaved = filesSaved,
+            bytesSaved = bytesSaved,
+            failures = failures,
+            skipped = plan.skipped,
+            cancelled = cancelled,
+            fatal = fatal,
+            leftover = leftover,
+        )
+    }
+
+    /** [fork: files-m16] The name a document picked on the phone goes by. */
+    private fun pickedName(resolver: ContentResolver, uri: Uri): String {
+        val shown: String? = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+        val name = shown ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        return FileNameRules.clean(name)
+    }
+
+    /**
+     * [fork: files-m16] Copies documents picked on the phone into [destDir], a
+     * folder of the sandbox. A name already there gets " (1)"; nothing is
+     * overwritten, and a copy that could not be finished is removed.
+     */
+    fun importDocuments(
+        resolver: ContentResolver,
+        uris: List<Uri>,
+        destDir: File,
+        isCancelled: () -> Boolean,
+        onProgress: (Int, Int, String) -> Unit,
+    ): TransferReport {
+        val problems = ArrayList<String>()
+        var done = 0
+        var cancelled = false
+        val buffer = ByteArray(FileExportIo.BUFFER_BYTES)
+        for ((index, uri) in uris.withIndex()) {
+            if (isCancelled()) {
+                cancelled = true
+                break
+            }
+            val name = pickedName(resolver, uri)
+            onProgress(index, uris.size, name)
+            val target = File(destDir, FileOps.freeName(destDir, name, false))
+            try {
+                val input = resolver.openInputStream(uri) ?: throw IOException("could not be opened")
+                input.use { inp ->
+                    FileOutputStream(target).use { out ->
+                        FileExportIo.copy(inp, out, buffer, isCancelled) { }
+                    }
+                }
+                done++
+            } catch (e: ExportCancelledException) {
+                target.delete()
+                cancelled = true
+                break
+            } catch (e: Exception) {
+                target.delete()
+                problems.add("$name: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        return TransferReport(done, problems, cancelled)
     }
 
     /** Where zips made for the share sheet live; emptied before each new one. */
