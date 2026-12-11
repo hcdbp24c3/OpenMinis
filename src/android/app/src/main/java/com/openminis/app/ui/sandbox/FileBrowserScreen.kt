@@ -849,7 +849,7 @@ private fun FileItemRow(
             val mtime = item.formattedDate
             if (!item.isDirectory || mtime.isNotEmpty()) {
                 val parts = buildList {
-                    if (!item.isDirectory) add(item.formattedSize)
+                    if (!item.isDirectory && item.formattedSize.isNotEmpty()) add(item.formattedSize)
                     if (mtime.isNotEmpty()) add(mtime)
                 }
                 Text(
@@ -892,12 +892,16 @@ private fun FileItemRow(
                 rowMenu()
             }
             // A softer chevron than the name's color (iOS: tertiary, semibold).
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.padding(end = 8.dp).size(22.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            )
+            // The chevron sits in the same 44 dp slot as a file row's Share
+            // button, so the "More" buttons line up down the whole list.
+            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+            }
         } else {
             // [T-file-row-polish] "More" (the long-press actions) and Export:
             // 32 dp circles in 44 dp touch targets.

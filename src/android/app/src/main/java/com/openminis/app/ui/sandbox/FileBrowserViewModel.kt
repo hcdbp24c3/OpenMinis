@@ -1,6 +1,5 @@
 package com.openminis.app.ui.sandbox
 
-import android.text.format.Formatter
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -59,8 +58,20 @@ data class FileItem(
             }
         }
 
+    // Formatter.formatFileSize(null, …) returns "" (it needs a Context), which
+    // left every file row showing " · date" with no size. Format it here.
     val formattedSize: String
-        get() = Formatter.formatFileSize(null, size)
+        get() {
+            if (size < 0) return ""
+            if (size < 1000) return "$size B"
+            val units = arrayOf("kB", "MB", "GB", "TB")
+            var v = size / 1000.0
+            var i = 0
+            while (v >= 1000 && i < units.size - 1) { v /= 1000; i++ }
+            return if (v < 10) String.format(java.util.Locale.US, "%.2f %s", v, units[i])
+            else if (v < 100) String.format(java.util.Locale.US, "%.1f %s", v, units[i])
+            else String.format(java.util.Locale.US, "%.0f %s", v, units[i])
+        }
 
     /** Whether this file can be previewed inline (text, image, etc.) */
     val isPreviewable: Boolean
