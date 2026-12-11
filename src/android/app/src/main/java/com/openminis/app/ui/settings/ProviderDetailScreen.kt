@@ -182,6 +182,42 @@ fun ProviderDetailScreen(
         title = instance.label,
         onBack = onBack,
         actions = {
+            // [fork: files-m16] Save sits in the top bar, beside Export, in
+            // place of the "Save URL Settings" row that closed the Custom API
+            // base card: it is reachable without scrolling and reads as the
+            // page's save. It writes what that row wrote (base URL, auto-append
+            // /v1, User-Agent) with the same call, plus a changed label, which
+            // otherwise would stay unsaved behind a top-bar "Save". Enabled
+            // only while something differs from what is stored, so the button
+            // going dim is the confirmation that the save went through.
+            val urlSettingsChanged = customBaseURL.ifBlank { null } != instance.customBaseURL?.ifBlank { null } ||
+                appendV1Suffix != instance.appendV1Suffix ||
+                customUserAgent.ifBlank { null } != instance.customUserAgent?.ifBlank { null }
+            MinisTextButton(
+                onClick = {
+                    providerRepository.updateInstance(
+                        instance.copy(
+                            label = label,
+                            customBaseURL = customBaseURL.ifBlank { null },
+                            appendV1Suffix = appendV1Suffix,
+                            // [T-provider-custom-user-agent] Blank → null →
+                            // default UA. Only the gated providers can edit
+                            // this; for others customUserAgent equals the
+                            // unchanged instance value, so the copy is inert.
+                            customUserAgent = customUserAgent.ifBlank { null },
+                        )
+                    )
+                    AppLogger.info(
+                        TAG,
+                        "Saved base URL for ${instance.id}: " +
+                            "url='${customBaseURL.ifBlank { "<default>" }}', appendV1=$appendV1Suffix, " +
+                            "ua='${customUserAgent.ifBlank { "<default>" }}'",
+                    )
+                },
+                enabled = urlSettingsChanged || labelChanged,
+            ) {
+                Text(stringResource(R.string.common_save))
+            }
             IconButton(onClick = {
                 AppLogger.info(TAG, "Export instance ${instance.id} (${instance.label})")
                 exportProviderInstance(exportContext, providerRepository, instance)
@@ -360,11 +396,6 @@ fun ProviderDetailScreen(
                         onCheckedChange = { appendV1Suffix = it },
                     )
                 }
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                )
                 // [T-provider-custom-user-agent] Custom User-Agent input —
                 // only for OpenAI-/Anthropic-compat (relay) protocols. Some
                 // gateways reject Minis' default UA and only allow official
@@ -377,6 +408,11 @@ fun ProviderDetailScreen(
                 val showUserAgentField = instance.providerType == ProviderType.openAI ||
                     instance.providerType == ProviderType.anthropic
                 if (showUserAgentField) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    )
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                         Text(
                             text = stringResource(R.string.provider_detail_custom_user_agent),
@@ -390,38 +426,9 @@ fun ProviderDetailScreen(
                             fieldModifier = Modifier.bringIntoViewOnFocus(),
                         )
                     }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                    )
                 }
-                // Save action — TextButton presentation so it reads as a list
-                // row rather than a floating filled button inside the card.
-                MinisSmallTextButton(
-                    onClick = {
-                        providerRepository.updateInstance(
-                            instance.copy(
-                                customBaseURL = customBaseURL.ifBlank { null },
-                                appendV1Suffix = appendV1Suffix,
-                                // [T-provider-custom-user-agent] Blank → null →
-                                // default UA. Only the gated providers can edit
-                                // this; for others customUserAgent equals the
-                                // unchanged instance value, so the copy is inert.
-                                customUserAgent = customUserAgent.ifBlank { null },
-                            )
-                        )
-                        AppLogger.info(
-                            TAG,
-                            "Saved base URL for ${instance.id}: " +
-                                "url='${customBaseURL.ifBlank { "<default>" }}', appendV1=$appendV1Suffix, " +
-                                "ua='${customUserAgent.ifBlank { "<default>" }}'",
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.provider_detail_save_url_settings))
-                }
+                // [fork: files-m16] The "Save URL Settings" row that closed this
+                // card is gone: Save is in the top bar now.
             }
         }
 
