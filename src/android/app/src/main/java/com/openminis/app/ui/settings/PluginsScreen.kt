@@ -36,8 +36,12 @@ import androidx.compose.ui.unit.sp
 import com.openminis.app.ui.components.safeLaunchPicker
 import com.openminis.app.plugins.PluginBundle
 import com.openminis.app.plugins.PluginException
+import com.openminis.app.plugins.PluginMarketStore
+import com.openminis.app.plugins.PluginMarketplace
+import com.openminis.app.plugins.PluginPrefs
 import com.openminis.app.plugins.PluginSources
 import com.openminis.app.plugins.PluginStore
+import com.openminis.app.plugins.PluginUpdates
 import com.openminis.app.plugins.Plugins
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,6 +58,12 @@ import kotlinx.coroutines.withContext
  *
  * Nothing here runs plugin code: installing only unpacks and reads files.
  * Strings are literals, like the other screens of this fork.
+ *
+ * [T-coding-m15-plugins] Also: installing from npm and from marketplaces
+ * the user added (their own pages inside this screen), "Check for updates"
+ * (looks only, never installs) and "Update" for one plugin or for all.
+ * Every install and update still goes through the same confirmation
+ * dialog, which now also says what happens to the gated parts.
  */
 @Composable
 fun PluginsScreen(onBack: () -> Unit) {
@@ -74,6 +84,20 @@ fun PluginsScreen(onBack: () -> Unit) {
     var askFolder by remember { mutableStateOf(false) }
     var allowKind by remember { mutableStateOf<String?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
+    // [T-coding-m15-plugins] npm, marketplaces, updates.
+    var updates by remember { mutableStateOf<Map<String, PluginUpdates.State>>(emptyMap()) }
+    var prefs by remember { mutableStateOf(PluginPrefs.Settings()) }
+    var markets by remember { mutableStateOf<List<PluginMarketStore.Market>>(emptyList()) }
+    // null = not in the marketplace pages, "" = the list of marketplaces, else one marketplace's id.
+    var marketPage by remember { mutableStateOf<String?>(null) }
+    var marketDoc by remember { mutableStateOf<PluginMarketplace.Doc?>(null) }
+    var marketQuery by remember { mutableStateOf("") }
+    var entryShown by remember { mutableStateOf<PluginMarketplace.Entry?>(null) }
+    var askNpm by remember { mutableStateOf(false) }
+    var askMarket by remember { mutableStateOf(false) }
+    var askRegistry by remember { mutableStateOf(false) }
+    var confirmRemoveMarket by remember { mutableStateOf(false) }
+    var batch by remember { mutableStateOf<Plugins.Batch?>(null) }
 
     LaunchedEffect(refresh, selectedId) {
         val id = selectedId
@@ -88,12 +112,44 @@ fun PluginsScreen(onBack: () -> Unit) {
             } catch (_: Throwable) {
                 null
             }
-            Pair(list, contents)
+            val extra = try {
+                Triple(Plugins.prefs(appContext).updates(), Plugins.prefs(appContext).settings(), Plugins.marketStore(appContext).list())
+            } catch (_: Throwable) {
+                Triple(emptyMap<String, PluginUpdates.State>(), PluginPrefs.Settings(), emptyList<PluginMarketStore.Market>())
+            }
+            Triple(list, contents, extra)
         }
         records = result.first
         selectedContents = result.second
+        updates = result.third.first
+        prefs = result.third.second
+        markets = result.third.third
         loaded = true
         if (id != null && result.first.none { it.id == id }) selectedId = null
+    }
+
+    // The stored list of the marketplace that is open.
+    LaunchedEffect(refresh, marketPage) {
+        val id = marketPage
+        marketDoc = if (id.isNullOrEmpty()) null else withContext(Dispatchers.IO) {
+            try {
+                Plugins.marketDoc(appContext, id)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    // Only when the user switched it on, at most once a day, and it only looks: nothing is installed.
+    LaunchedEffect(Unit) {
+        val checked = withContext(Dispatchers.IO) {
+            try {
+                Plugins.autoCheckIfDue(appContext)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (checked != null) refresh++
     }
 
     // A plugin that was fetched but never confirmed leaves nothing behind.
@@ -101,6 +157,8 @@ fun PluginsScreen(onBack: () -> Unit) {
         onDispose {
             val left = prepared
             if (left != null) Plugins.discard(left)
+            val many = batch
+            if (many != null) for (p in many.ready) Plugins.discard(p)
         }
     }
 
@@ -153,6 +211,78 @@ fun PluginsScreen(onBack: () -> Unit) {
         }
     }
 
+    /** Run [work] off the main thread and show what it says under [title]. */
+    fun report(label: String, title: String, work: () -> String) {
+        if (busy != null) return
+        busy = label
+        scope.launch {
+            val result: Pair<String, String?> = withContext(Dispatchers.IO) {
+                try {
+                    Pair(work(), null)
+                } catch (e: PluginException) {
+                    Pair("", e.message ?: "Something went wrong.")
+                } catch (e: Throwable) {
+                    Pair("", e.message ?: e.javaClass.simpleName)
+                }
+            }
+            busy = null
+            refresh++
+            val error = result.second
+            if (error != null) message = Pair("Could not finish", error) else if (result.first.isNotEmpty()) message = Pair(title, result.first)
+        }
+    }
+
+    /** Fetch every plugin that changed at its source, then show them together for one confirmation. */
+    fun updateAll() {
+        if (busy != null) return
+        busy = "Fetching updates…"
+        scope.launch {
+            val result: Pair<Plugins.Batch?, String?> = withContext(Dispatchers.IO) {
+                try {
+                    Pair(Plugins.prepareUpdateAll(appContext), null)
+                } catch (e: Throwable) {
+                    Pair(null, e.message ?: e.javaClass.simpleName)
+                }
+            }
+            busy = null
+            refresh++
+            val got = result.first
+            if (got == null) {
+                message = Pair("Could not finish", result.second ?: "Something went wrong.")
+            } else if (got.ready.isEmpty()) {
+                message = Pair("Nothing to update", PluginsScreenText.batchSummary(0, got.upToDate, got.skipped, got.problems))
+            } else {
+                batch = got
+            }
+        }
+    }
+
+    /** Download a marketplace's list, keep it, and open it. Installs nothing. */
+    fun addMarket(input: String) {
+        if (busy != null) return
+        busy = "Downloading the list…"
+        scope.launch {
+            val result: Pair<PluginMarketStore.Market?, String?> = withContext(Dispatchers.IO) {
+                try {
+                    Pair(Plugins.addMarket(appContext, input), null)
+                } catch (e: PluginException) {
+                    Pair(null, e.message ?: "Something went wrong.")
+                } catch (e: Throwable) {
+                    Pair(null, e.message ?: e.javaClass.simpleName)
+                }
+            }
+            busy = null
+            refresh++
+            val added = result.first
+            if (added != null) {
+                marketQuery = ""
+                marketPage = added.id
+            } else {
+                message = Pair("Could not add the marketplace", result.second ?: "Something went wrong.")
+            }
+        }
+    }
+
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             prepare("Reading the zip…") {
@@ -164,11 +294,111 @@ fun PluginsScreen(onBack: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = selectedId != null) { selectedId = null }
+    BackHandler(enabled = selectedId != null || marketPage != null) {
+        if (selectedId != null) selectedId = null else if (marketPage.isNullOrEmpty()) marketPage = null else marketPage = ""
+    }
 
     val selected = records.firstOrNull { it.id == selectedId }
+    val openMarket = markets.firstOrNull { it.id == marketPage }
 
-    if (selected == null) {
+    if (selected == null && marketPage != null && openMarket == null) {
+        // ------------------------------------------------ marketplaces
+        SettingsScaffold(title = "Marketplaces", onBack = { marketPage = null }) {
+            if (busy != null) BusyLine(busy.orEmpty())
+            SettingsSection(
+                footer = "A marketplace is a list of plugins that someone publishes, usually as a file in a repository. " +
+                    "None is built in: you add the ones you trust. Adding or refreshing one only downloads its list; " +
+                    "nothing is installed until you pick a plugin and confirm it.",
+            ) {
+                SettingsRow(
+                    title = "Add a marketplace",
+                    subtitle = "owner/repo or a link to a marketplace.json",
+                    onClick = { askMarket = true },
+                    showDivider = false,
+                )
+            }
+            SettingsSection(header = "Added") {
+                if (markets.isEmpty()) SettingsRow(title = "No marketplaces yet", showDivider = false)
+                markets.forEachIndexed { index, m ->
+                    SettingsRow(
+                        title = m.name,
+                        subtitle = m.source + " · " + PluginsScreenText.count(m.entryCount, "plugin"),
+                        onClick = {
+                            marketQuery = ""
+                            marketPage = m.id
+                        },
+                        showDivider = index < markets.size - 1,
+                        minHeight = 72.dp,
+                    )
+                }
+            }
+        }
+    } else if (selected == null && openMarket != null) {
+        // ---------------------------------------------- one marketplace
+        val doc = marketDoc
+        val all = doc?.entries ?: emptyList()
+        val found = PluginMarketplace.search(all, marketQuery)
+        val visible = found.take(PluginsScreenText.MAX_ENTRIES_SHOWN)
+        SettingsScaffold(title = openMarket.name, onBack = { marketPage = "" }) {
+            if (busy != null) BusyLine(busy.orEmpty())
+            SettingsSection(
+                footer = listOf(openMarket.description, if (openMarket.owner.isEmpty()) "" else "Published by " + openMarket.owner)
+                    .filter { it.isNotEmpty() }.joinToString("\n").ifEmpty { null },
+            ) {
+                SettingsRow(title = "Source", subtitle = openMarket.source)
+                SettingsRow(
+                    title = "Refresh",
+                    subtitle = "Downloads the list again · last " + PluginsScreenText.whenText(openMarket.refreshedAt),
+                    onClick = {
+                        val id = openMarket.id
+                        run("Refreshing…") {
+                            Plugins.refreshMarket(appContext, id)
+                            emptyList()
+                        }
+                    },
+                    showChevron = false,
+                )
+                SettingsRow(
+                    title = "Remove marketplace",
+                    titleColor = MaterialTheme.colorScheme.error,
+                    onClick = { confirmRemoveMarket = true },
+                    showChevron = false,
+                    showDivider = false,
+                )
+            }
+            SettingsSection {
+                SettingsCardBlock {
+                    OutlinedTextField(
+                        value = marketQuery,
+                        onValueChange = { marketQuery = it.take(80) },
+                        singleLine = true,
+                        placeholder = { Text("Search this marketplace") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            SettingsSection(
+                header = if (marketQuery.isBlank()) "Plugins (${all.size})" else "Matches (${found.size})",
+                footer = PluginsScreenText.entriesFooter(visible.size, found.size, doc?.dropped ?: 0),
+            ) {
+                if (doc == null) {
+                    SettingsRow(title = "This list could not be read", subtitle = "Refresh the marketplace", showDivider = false)
+                } else if (visible.isEmpty()) {
+                    SettingsRow(title = if (all.isEmpty()) "This marketplace lists no plugins" else "Nothing matches", showDivider = false)
+                }
+                visible.forEachIndexed { index, e ->
+                    val installed = records.any { it.marketId == openMarket.id && it.marketEntry == e.name }
+                    SettingsRow(
+                        title = e.name,
+                        subtitle = PluginsScreenText.entrySubtitle(e.version, e.description, installed, e.target == null),
+                        onClick = { entryShown = e },
+                        showDivider = index < visible.size - 1,
+                        minHeight = 72.dp,
+                    )
+                }
+            }
+        }
+    } else if (selected == null) {
         SettingsScaffold(title = "Plugins", onBack = onBack) {
             if (busy != null) BusyLine(busy.orEmpty())
             SettingsSection(
@@ -178,8 +408,55 @@ fun PluginsScreen(onBack: () -> Unit) {
             ) {
                 SettingsRow(
                     title = "Install a plugin",
-                    subtitle = "From a zip file, a sandbox folder or a repository link",
+                    subtitle = "From a zip file, a sandbox folder, a repository link, npm or a marketplace",
                     onClick = { showInstall = true },
+                )
+                SettingsRow(
+                    title = "Marketplaces",
+                    subtitle = if (markets.isEmpty()) "Lists of plugins you can add and browse" else PluginsScreenText.count(markets.size, "marketplace") + " added",
+                    onClick = { marketPage = "" },
+                    showDivider = false,
+                )
+            }
+            SettingsSection(
+                header = "Updates",
+                footer = "Checking only asks each plugin's source whether it changed; it never installs anything. " +
+                    "Updating always shows what will change first. If an update changes a plugin's MCP servers, hooks or " +
+                    "sub-agents, that part is switched off until you review and allow it again.",
+            ) {
+                SettingsRow(
+                    title = "Check all for updates",
+                    subtitle = PluginsScreenText.checkedSummary(records.map { it.id }, updates),
+                    onClick = if (busy != null || records.isEmpty()) null else {
+                        { report("Checking for updates…", "Update check") { PluginUpdates.summary(Plugins.checkAll(appContext)) } }
+                    },
+                    showChevron = false,
+                )
+                SettingsRow(
+                    title = "Update all",
+                    subtitle = "Fetches every plugin that changed and asks once before installing",
+                    onClick = if (busy != null || records.isEmpty()) null else {
+                        { updateAll() }
+                    },
+                    showChevron = false,
+                )
+                SettingsSwitchRow(
+                    title = "Check when this screen opens",
+                    subtitle = "At most once a day. Only checks; never installs",
+                    checked = prefs.autoCheck,
+                    onCheckedChange = { on ->
+                        run("Saving…") {
+                            val p = Plugins.prefs(appContext)
+                            p.saveSettings(p.settings().copy(autoCheck = on))
+                            emptyList()
+                        }
+                    },
+                    enabled = busy == null,
+                )
+                SettingsRow(
+                    title = "npm registry",
+                    subtitle = prefs.npmRegistry.ifEmpty { "Default (registry.npmjs.org)" },
+                    onClick = { askRegistry = true },
                     showDivider = false,
                 )
             }
@@ -190,7 +467,7 @@ fun PluginsScreen(onBack: () -> Unit) {
                 records.forEachIndexed { index, r ->
                     SettingsRow(
                         title = r.name,
-                        subtitle = listSubtitle(r),
+                        subtitle = PluginsScreenText.withUpdate(listSubtitle(r), updates[r.id]),
                         onClick = { selectedId = r.id },
                         showDivider = index < records.size - 1,
                         minHeight = 72.dp,
@@ -322,10 +599,23 @@ fun PluginsScreen(onBack: () -> Unit) {
             }
 
             SettingsSection {
-                if (r.sourceKind != PluginSources.KIND_ZIP) {
+                if (PluginUpdates.hasSource(r.sourceKind)) {
                     SettingsRow(
-                        title = "Check for an update",
-                        subtitle = "Fetches the source again and shows what would change",
+                        title = "Check for updates",
+                        subtitle = PluginsScreenText.checkSubtitle(updates[r.id]),
+                        onClick = if (busy != null) null else {
+                            {
+                                val id = r.id
+                                report("Checking for updates…", "Update check") {
+                                    PluginsScreenText.checkResult(Plugins.checkUpdate(appContext, id))
+                                }
+                            }
+                        },
+                        showChevron = false,
+                    )
+                    SettingsRow(
+                        title = "Update",
+                        subtitle = "Fetches the source again and shows what would change before anything is replaced",
                         onClick = {
                             prepare("Fetching…") { Plugins.prepareUpdate(appContext, r) }
                         },
@@ -334,7 +624,7 @@ fun PluginsScreen(onBack: () -> Unit) {
                 } else {
                     SettingsRow(
                         title = "Update",
-                        subtitle = "Installed from a zip file: install the newer zip to update it",
+                        subtitle = PluginUpdates.NO_SOURCE_TEXT,
                     )
                 }
                 SettingsRow(
@@ -386,6 +676,24 @@ fun PluginsScreen(onBack: () -> Unit) {
                             askLink = true
                         },
                         showChevron = false,
+                    )
+                    SettingsRow(
+                        title = "npm package",
+                        subtitle = "name, name@version or @scope/name. Downloaded and unpacked only; npm is never run",
+                        onClick = {
+                            showInstall = false
+                            askNpm = true
+                        },
+                        showChevron = false,
+                    )
+                    SettingsRow(
+                        title = "From a marketplace",
+                        subtitle = "Browse the lists you added",
+                        onClick = {
+                            showInstall = false
+                            marketPage = ""
+                        },
+                        showChevron = false,
                         showDivider = false,
                     )
                 }
@@ -424,6 +732,205 @@ fun PluginsScreen(onBack: () -> Unit) {
         )
     }
 
+    if (askNpm) {
+        InputDialog(
+            title = "npm package",
+            hint = "@scope/name",
+            help = "The package's archive is downloaded over HTTPS from the registry, checked against the registry's checksum and " +
+                "unpacked. npm is never run and no install script of the package is run. Its dependencies are NOT installed, " +
+                "so a package that needs them for an MCP server or hook will not work as is. " +
+                "Add @version, @tag or a range such as @^1.2.0 to choose a version; the default is the latest tag.",
+            confirm = "Fetch",
+            onDismiss = { askNpm = false },
+            onConfirm = { text ->
+                askNpm = false
+                prepare("Downloading…") { Plugins.prepareFromNpm(appContext, text) }
+            },
+        )
+    }
+
+    if (askMarket) {
+        InputDialog(
+            title = "Add a marketplace",
+            hint = "owner/repo",
+            help = "A public GitHub repository that holds .claude-plugin/marketplace.json (add @branch-or-tag for a version), " +
+                "or an https link to a marketplace.json. Only the list is downloaded. A marketplace added as a link to one " +
+                "file cannot offer plugins that live in folders next to that file.",
+            confirm = "Add",
+            onDismiss = { askMarket = false },
+            onConfirm = { text ->
+                askMarket = false
+                addMarket(text)
+            },
+        )
+    }
+
+    if (askRegistry) {
+        InputDialog(
+            title = "npm registry",
+            hint = "https://registry.npmjs.org",
+            help = "An https address of a public npm registry. Leave empty for the default. Registries that need a login are not supported.",
+            confirm = "Save",
+            initial = prefs.npmRegistry,
+            allowEmpty = true,
+            onDismiss = { askRegistry = false },
+            onConfirm = { text ->
+                askRegistry = false
+                run("Saving…") {
+                    val value = if (text.isBlank()) "" else com.openminis.app.plugins.PluginNpm.registryOrDefault(text)
+                    val p = Plugins.prefs(appContext)
+                    p.saveSettings(p.settings().copy(npmRegistry = if (value == com.openminis.app.plugins.PluginNpm.DEFAULT_REGISTRY) "" else value))
+                    emptyList()
+                }
+            },
+        )
+    }
+
+    val entry = entryShown
+    if (entry != null && openMarket != null) {
+        val target = entry.target
+        AlertDialog(
+            onDismissRequest = { entryShown = null },
+            title = { Text(entry.name) },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(PluginsScreenText.entryFacts(entry.version, entry.author, entry.category), style = MaterialTheme.typography.bodySmall)
+                    if (entry.description.isNotEmpty()) Text(entry.description, modifier = Modifier.padding(top = 8.dp))
+                    Text("Source", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
+                    SelectionContainer {
+                        Text(
+                            target?.shown ?: entry.problem,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (target == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (entry.homepage.isNotEmpty()) {
+                        Text("Homepage: " + entry.homepage, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    Text(
+                        "Fetching downloads and reads it, then shows what it holds before anything is installed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = target != null && busy == null,
+                    onClick = {
+                        entryShown = null
+                        val marketId = openMarket.id
+                        val name = entry.name
+                        prepare("Downloading…") { Plugins.prepareFromMarket(appContext, marketId, name) }
+                    },
+                ) { Text("Fetch") }
+            },
+            dismissButton = { TextButton(onClick = { entryShown = null }) { Text("Close") } },
+        )
+    }
+
+    if (confirmRemoveMarket && openMarket != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRemoveMarket = false },
+            title = { Text("Remove \"${openMarket.name}\"?") },
+            text = {
+                Text(
+                    "Only the list is removed. Plugins you installed from it stay installed and keep updating from their own source.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveMarket = false
+                    val id = openMarket.id
+                    marketPage = ""
+                    run("Removing…") {
+                        Plugins.removeMarket(appContext, id)
+                        emptyList()
+                    }
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveMarket = false }) { Text("Cancel") } },
+        )
+    }
+
+    val many = batch
+    if (many != null) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(if (many.ready.size == 1) "Update 1 plugin?" else "Update ${many.ready.size} plugins?") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    many.ready.forEachIndexed { index, p ->
+                        Text(
+                            p.contents.manifest.name + ":  " + p.change,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = if (index == 0) 0.dp else 12.dp),
+                        )
+                        Text(
+                            "From: " + p.sourceLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (p.surface.isNotEmpty()) {
+                            Text(
+                                p.surface.joinToString("\n") { "• $it" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (p.remarks.isNotEmpty()) {
+                            Text(
+                                p.remarks.joinToString("\n") { "• $it" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    val rest = PluginsScreenText.batchSummary(0, many.upToDate, many.skipped, many.problems)
+                    if (rest.isNotEmpty()) {
+                        Text(
+                            rest,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                    }
+                    Text(
+                        "Open one plugin and use Update there to see everything a single update holds.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    batch = null
+                    run("Updating…") {
+                        val notes = ArrayList<String>()
+                        for (p in many.ready) {
+                            val name = p.contents.manifest.name
+                            try {
+                                for (n in Plugins.install(appContext, p).second) notes.add("$name: $n")
+                            } catch (e: Exception) {
+                                Plugins.discard(p)
+                                notes.add(name + " was not updated: " + (e.message ?: e.javaClass.simpleName))
+                            }
+                        }
+                        notes
+                    }
+                }) { Text("Update all") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    batch = null
+                    scope.launch(Dispatchers.IO) { for (p in many.ready) Plugins.discard(p) }
+                }) { Text("Cancel") }
+            },
+        )
+    }
+
     val shown = prepared
     if (shown != null) {
         val m = shown.contents.manifest
@@ -446,6 +953,19 @@ fun PluginsScreen(onBack: () -> Unit) {
                     } else {
                         Text("Version " + m.version + (if (m.author.isEmpty()) "" else " · by " + m.author))
                     }
+                    if (shown.surface.isNotEmpty()) {
+                        Text(
+                            "What this update does to the parts that can run something",
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                        Text(
+                            shown.surface.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (m.description.isNotEmpty()) {
                         Text(m.description, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                     }
@@ -456,6 +976,14 @@ fun PluginsScreen(onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 8.dp),
                     )
+                    if (shown.remarks.isNotEmpty()) {
+                        Text(
+                            shown.remarks.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
                     Text("Active once installed", fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
                     Text(
                         passiveText(shown.contents),
@@ -669,8 +1197,10 @@ private fun InputDialog(
     confirm: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
+    initial: String = "",
+    allowEmpty: Boolean = false,
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -692,7 +1222,7 @@ private fun InputDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = text.isNotBlank(), onClick = { onConfirm(text.trim()) }) { Text(confirm) }
+            TextButton(enabled = allowEmpty || text.isNotBlank(), onClick = { onConfirm(text.trim()) }) { Text(confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
@@ -719,9 +1249,13 @@ private fun sourceText(r: PluginStore.Record): String {
     val kind = when (r.sourceKind) {
         PluginSources.KIND_ZIP -> "Zip file"
         PluginSources.KIND_FOLDER -> "Sandbox folder"
+        PluginSources.KIND_NPM -> "npm"
+        PluginSources.KIND_ARCHIVE -> "Zip link"
         else -> "Link"
     }
-    return kind + ": " + r.sourceLabel + (if (r.sourceSubdir.isEmpty()) "" else "  (folder " + r.sourceSubdir + ")")
+    return PluginsScreenText.sourceText(
+        kind, r.sourceLabel, r.sourceSubdir, r.sourceWanted, r.sourceRegistry, r.sourceRevision, r.marketId, r.marketEntry,
+    )
 }
 
 private fun sizeText(bytes: Long): String = PluginsScreenText.sizeText(bytes)
@@ -762,6 +1296,94 @@ internal object PluginsScreenText {
         if (agents > 0) parts.add(if (agents == 1) "1 sub-agent" else "$agents sub-agents")
         if (hooks) parts.add("hooks")
         return "v$version · On" + (if (parts.isEmpty()) "" else " · " + parts.joinToString(", "))
+    }
+
+    // ---- [T-coding-m15-plugins]
+
+    /** How many marketplace entries one page shows; the rest is reached by searching. */
+    const val MAX_ENTRIES_SHOWN = 60
+
+    fun count(n: Int, noun: String): String = if (n == 1) "1 $noun" else "$n ${noun}s"
+
+    /** The installed-list line, with the last update check's finding when it is worth a glance. */
+    fun withUpdate(subtitle: String, state: PluginUpdates.State?): String {
+        if (state == null || state.status != PluginUpdates.AVAILABLE) return subtitle
+        return subtitle + "\n" + PluginUpdates.line(state)
+    }
+
+    fun checkSubtitle(state: PluginUpdates.State?): String {
+        val line = PluginUpdates.line(state)
+        if (state == null || line.isEmpty()) return "Asks the source whether it changed. Installs nothing"
+        return line + " · checked " + whenText(state.checkedAt)
+    }
+
+    /** What the dialog says after one plugin was checked. */
+    fun checkResult(state: PluginUpdates.State): String {
+        val line = PluginUpdates.line(state)
+        val more = if (state.status == PluginUpdates.FAILED || state.detail.isEmpty()) "" else "\n\n" + state.detail
+        val next = if (state.status == PluginUpdates.AVAILABLE) "\n\nNothing was installed. Use Update to see the change and install it." else ""
+        return line + more + next
+    }
+
+    /** The "Check all" row: what the stored results of the installed plugins add up to. */
+    fun checkedSummary(ids: List<String>, states: Map<String, PluginUpdates.State>): String {
+        val known = ids.mapNotNull { states[it] }
+        if (known.isEmpty()) return "Asks every source whether it changed. Installs nothing"
+        return PluginUpdates.summary(known) + " · checked " + whenText(known.maxOf { it.checkedAt })
+    }
+
+    /** What "Update all" found besides the plugins it is about to show. */
+    fun batchSummary(ready: Int, upToDate: Int, skipped: Int, problems: List<String>): String {
+        val parts = ArrayList<String>()
+        if (ready > 0) parts.add(count(ready, "update") + " ready")
+        if (upToDate > 0) parts.add("$upToDate up to date")
+        if (skipped > 0) parts.add("$skipped without an update source")
+        val head = parts.joinToString(" · ")
+        if (problems.isEmpty()) return head
+        return (if (head.isEmpty()) "" else head + "\n\n") + "Could not be fetched:\n" + problems.joinToString("\n") { "• $it" }
+    }
+
+    fun entrySubtitle(version: String, description: String, installed: Boolean, unavailable: Boolean): String {
+        val parts = ArrayList<String>()
+        if (version.isNotEmpty()) parts.add("v$version")
+        if (installed) parts.add("Installed")
+        if (unavailable) parts.add("Cannot be installed here")
+        val head = parts.joinToString(" · ")
+        return if (description.isEmpty()) head.ifEmpty { "No description" } else if (head.isEmpty()) description else "$head · $description"
+    }
+
+    fun entryFacts(version: String, author: String, category: String): String {
+        val parts = ArrayList<String>()
+        parts.add(if (version.isEmpty()) "No version given" else "Version $version")
+        if (author.isNotEmpty()) parts.add("by $author")
+        if (category.isNotEmpty()) parts.add(category)
+        return parts.joinToString(" · ")
+    }
+
+    fun entriesFooter(visible: Int, found: Int, dropped: Int): String? {
+        val parts = ArrayList<String>()
+        if (found > visible) parts.add("Showing the first $visible of $found. Search to narrow the list.")
+        if (dropped == 1) parts.add("1 entry in this list could not be read and is left out.")
+        if (dropped > 1) parts.add("$dropped entries in this list could not be read and are left out.")
+        return if (parts.isEmpty()) null else parts.joinToString(" ")
+    }
+
+    fun sourceText(
+        kind: String, label: String, subdir: String, wanted: String, registry: String, revision: String, marketId: String, marketEntry: String,
+    ): String {
+        val out = StringBuilder(kind).append(": ").append(label)
+        if (wanted.isNotEmpty()) out.append("@").append(wanted)
+        if (subdir.isNotEmpty()) out.append("  (folder ").append(subdir).append(")")
+        if (registry.isNotEmpty()) out.append("\nRegistry: ").append(registry)
+        if (revision.isNotEmpty()) out.append("\nRevision: ").append(if (revision.length == 40) revision.take(12) else revision)
+        if (marketId.isNotEmpty()) out.append("\nMarketplace: ").append(marketId).append(" › ").append(marketEntry)
+        return out.toString()
+    }
+
+    /** A short local date and time, or "never". */
+    fun whenText(millis: Long): String {
+        if (millis <= 0L) return "never"
+        return java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(millis))
     }
 
     fun sizeText(bytes: Long): String = when {

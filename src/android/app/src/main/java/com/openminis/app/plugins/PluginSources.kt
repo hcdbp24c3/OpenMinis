@@ -23,6 +23,12 @@ object PluginSources {
     const val KIND_FOLDER = "folder"
     const val KIND_URL = "url"
 
+    /** [T-coding-m15-plugins] An npm package: the label is the package name ([PluginNpm]). */
+    const val KIND_NPM = "npm"
+
+    /** [T-coding-m15-plugins] A zip at an https link that need not end in `.zip` (a marketplace `archive` entry). */
+    const val KIND_ARCHIVE = "archive"
+
     class Remote(
         /** What is stored and shown as the source, without any `#sub/folder`. */
         val label: String,
@@ -176,6 +182,64 @@ object PluginSources {
         if (error != null) throw PluginException("The sub-folder is not usable ($error).")
         return clean
     }
+
+    // ---------------------------------------------- [T-coding-m15-plugins]
+
+    /**
+     * Why [url] may not be fetched, or null when it may: a plain `https://`
+     * link to a named host, with no user name or token in it and no
+     * characters that do not belong in a link. Used for everything the
+     * marketplace and npm code downloads.
+     */
+    fun httpsUrlError(url: String?): String? {
+        val text = url ?: ""
+        if (text.isEmpty()) return "the link is empty"
+        if (text.length > 600) return "the link is too long"
+        for (ch in text) {
+            if (ch <= ' ' || ch == '\u007f' || ch == '\\' || ch == '"' || ch == '<' || ch == '>') return "the link contains a character that is not allowed"
+        }
+        if (!text.lowercase().startsWith("https://")) return "only https links are accepted"
+        val rest = text.substring("https://".length)
+        var end = rest.length
+        for (stop in charArrayOf('/', '?', '#')) {
+            val i = rest.indexOf(stop)
+            if (i in 0 until end) end = i
+        }
+        val authority = rest.substring(0, end)
+        if (authority.contains('@')) return "links with a user name or token in them are not accepted"
+        val colon = authority.indexOf(':')
+        val host = (if (colon < 0) authority else authority.substring(0, colon)).lowercase()
+        val port = if (colon < 0) "" else authority.substring(colon + 1)
+        if (!HOST.matches(host) || !host.contains('.')) return "the link has no usable host name"
+        if (host.endsWith(".local") || host.endsWith(".localhost") || host.endsWith(".internal")) return "the link points at a local host"
+        var numeric = true
+        for (ch in host) if (ch != '.' && ch !in '0'..'9') numeric = false
+        if (numeric) return "the link must use a host name, not a number"
+        if (port.isNotEmpty() && (port.toIntOrNull() == null || port.toInt() !in 1..65535)) return "the link has a bad port"
+        for (segment in rest.substring(end).substringBefore('?').substringBefore('#').split('/')) {
+            if (segment == "..") return "the link contains \"..\""
+        }
+        return null
+    }
+
+    /** `owner/repo` and the branch, tag or commit ("" = default branch) of a GitHub label made by [parse]; null for anything else. */
+    fun githubRepoOf(label: String?): Pair<String, String>? {
+        val text = label ?: return null
+        val prefix = "https://github.com/"
+        if (!text.startsWith(prefix)) return null
+        val rest = text.substring(prefix.length)
+        val at = rest.indexOf('@')
+        val repo = if (at < 0) rest else rest.substring(0, at)
+        val ref = if (at < 0) "" else rest.substring(at + 1)
+        val parts = repo.split('/')
+        if (parts.size != 2 || !GITHUB_NAME.matches(parts[0]) || !GITHUB_NAME.matches(parts[1])) return null
+        if (ref.isNotEmpty() && (!REF.matches(ref) || ref.contains("..") || ref.contains("//"))) return null
+        return Pair(repo, ref)
+    }
+
+    /** Where GitHub tells which commit a branch or tag is at right now (answers with the 40-character id as plain text). */
+    fun githubCommitUrl(repo: String, ref: String): String =
+        "https://api.github.com/repos/$repo/commits/" + (if (ref.isEmpty()) "HEAD" else ref)
 
     /**
      * Split a stored label back into what [parse] takes, so an update asks

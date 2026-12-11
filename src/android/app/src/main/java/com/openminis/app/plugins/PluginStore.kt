@@ -37,9 +37,12 @@ class PluginStore(private val root: File) {
         val author: String = "",
         val homepage: String = "",
         val layout: String = "",
-        /** [PluginSources.KIND_ZIP], [PluginSources.KIND_FOLDER] or [PluginSources.KIND_URL]. */
+        /**
+         * [PluginSources.KIND_ZIP], [PluginSources.KIND_FOLDER], [PluginSources.KIND_URL],
+         * [PluginSources.KIND_NPM] or [PluginSources.KIND_ARCHIVE].
+         */
         val sourceKind: String = "",
-        /** File name, sandbox path or repository / zip link. */
+        /** File name, sandbox path, repository / zip link or npm package name. */
         val sourceLabel: String = "",
         val sourceSubdir: String = "",
         /** SHA-256 of the unpacked files. */
@@ -61,6 +64,19 @@ class PluginStore(private val root: File) {
         val hooksAllowed: String = "",
         val agentsAllowed: String = "",
         val applied: Applied = Applied(),
+        // [T-coding-m15-plugins] Where an update comes from. All empty for plugins installed before this existed.
+        /**
+         * What exactly was fetched: the npm version for [PluginSources.KIND_NPM],
+         * the commit id for a repository archive that carries one. "" when unknown.
+         */
+        val sourceRevision: String = "",
+        /** npm only: the tag or range the user asked for ("" = `latest`); an update resolves it again. */
+        val sourceWanted: String = "",
+        /** npm only: the registry it came from when that is not the default one. */
+        val sourceRegistry: String = "",
+        /** Set when the plugin was installed from a marketplace: its id and the entry's name there. */
+        val marketId: String = "",
+        val marketEntry: String = "",
     )
 
     private val lock = Any()
@@ -200,7 +216,12 @@ class PluginStore(private val root: File) {
                         .put("mcpAllowed", r.mcpAllowed)
                         .put("hooksAllowed", r.hooksAllowed)
                         .put("agentsAllowed", r.agentsAllowed)
-                        .put("applied", applied),
+                        .put("applied", applied)
+                        .put("sourceRevision", r.sourceRevision)
+                        .put("sourceWanted", r.sourceWanted)
+                        .put("sourceRegistry", r.sourceRegistry)
+                        .put("marketId", r.marketId)
+                        .put("marketEntry", r.marketEntry),
                 )
             }
             return JSONObject().put("version", 1).put("plugins", array).toString(2)
@@ -250,6 +271,11 @@ class PluginStore(private val root: File) {
                             hooks = a?.optBoolean("hooks", false) ?: false,
                             sandboxCopy = a?.optBoolean("sandboxCopy", false) ?: false,
                         ),
+                        sourceRevision = o.optString("sourceRevision", ""),
+                        sourceWanted = o.optString("sourceWanted", ""),
+                        sourceRegistry = o.optString("sourceRegistry", ""),
+                        marketId = o.optString("marketId", ""),
+                        marketEntry = o.optString("marketEntry", ""),
                     ),
                 )
             }

@@ -17,6 +17,11 @@ import java.io.File
  *  - no manifest: a single skill (`SKILL.md` at the root) or a loose
  *    collection (`skills/`, `commands/`, `agents/`, `.mcp.json`).
  *
+ * [T-coding-m15-plugins] A `package.json` next to any of these fills in what
+ * the manifest leaves out (version, description, author, homepage) and, for
+ * a plugin fetched from npm, names it. It is only read as data: its scripts
+ * are never run and its dependencies are never fetched.
+ *
  * Pure JVM (java.io + org.json): no Android types.
  */
 object PluginBundle {
@@ -160,7 +165,7 @@ object PluginBundle {
      * Read the manifest of the plugin in [root]. [fallbackName] names a
      * bundle that does not name itself (the repository or file name).
      */
-    fun readManifest(root: File, fallbackName: String): Pair<Manifest, JSONObject?> {
+    fun readManifest(root: File, fallbackName: String, npmPackage: Boolean = false): Pair<Manifest, JSONObject?> {
         val nativeFile = File(root, "plugin.json")
         val claudeFile = File(root, ".claude-plugin/plugin.json")
         var json: JSONObject? = null
@@ -206,6 +211,16 @@ object PluginBundle {
             description = fm.description
             authorName = fm.value("author")
         }
+        // [T-coding-m15-plugins] package.json fills the gaps. For an npm package without a plugin
+        // manifest the package IS the plugin, so its name wins over the single skill's own name.
+        val pkg = packageInfo(root)
+        if (pkg != null) {
+            if (npmPackage && json == null && pkg.name.isNotEmpty()) name = pkg.name
+            if (version.isEmpty()) version = pkg.version
+            if (description.isEmpty()) description = pkg.description
+            if (authorName.isEmpty()) authorName = pkg.author
+            if (homepage.isEmpty()) homepage = pkg.homepage
+        }
         if (name.isEmpty()) name = fallbackName
         // An explicit id must be valid as written; otherwise one is made from the name.
         val id: String
@@ -235,6 +250,10 @@ object PluginBundle {
             json,
         )
     }
+
+    /** [T-coding-m15-plugins] The `package.json` beside the plugin, when there is a readable one. */
+    fun packageInfo(root: File): PluginNpm.PackageInfo? =
+        PluginNpm.packageInfo(PluginArchive.readText(File(root, "package.json"), PluginRules.MAX_MANIFEST_BYTES))
 
     /** Only an https link is kept; it is shown, never fetched. */
     private fun homepageOrEmpty(raw: String): String {
@@ -276,8 +295,8 @@ object PluginBundle {
     }
 
     /** Read everything the plugin in [root] offers. Throws [PluginException] only for a broken manifest. */
-    fun read(root: File, fallbackName: String): Contents {
-        val pair = readManifest(root, fallbackName)
+    fun read(root: File, fallbackName: String, npmPackage: Boolean = false): Contents {
+        val pair = readManifest(root, fallbackName, npmPackage)
         val manifest = pair.first
         val json = pair.second
         val notes = ArrayList<String>()
@@ -295,6 +314,19 @@ object PluginBundle {
             if (json.has("lsp") || json.has("lspServers")) notes.add("Language servers are not supported and were ignored.")
             if (json.has("bin")) notes.add("Plugin bin folders are not supported and were ignored.")
             if (json.has("outputStyles")) notes.add("Output styles are not supported and were ignored.")
+        }
+        // [T-coding-m15-plugins] What a package.json promises that never happens here.
+        val pkg = packageInfo(root)
+        if (pkg != null) {
+            if (pkg.dependencies > 0) {
+                notes.add(
+                    "Its ${pkg.dependencies} npm dependenc${if (pkg.dependencies == 1) "y is" else "ies are"} not installed. " +
+                        "Anything in this plugin that needs them will not work until you install them yourself in the sandbox.",
+                )
+            }
+            if (pkg.installScripts.isNotEmpty()) {
+                notes.add("Its npm install scripts (${pkg.installScripts.joinToString(", ")}) are never run.")
+            }
         }
         return Contents(manifest, skills, commands, agents, mcp, hooks, notes)
     }
