@@ -104,6 +104,10 @@ fun ProviderListScreen(
 
     var showMenu by remember { mutableStateOf(false) }
     var graceDays by remember { mutableStateOf(ModelAbsenceGrace.days(context)) }
+    // [fork: model-refresh-m18]
+    var refreshOnOpen by remember {
+        mutableStateOf(com.openminis.app.data.repository.ModelAutoRefresh.isOnOpen(context))
+    }
     var showGraceDialog by remember { mutableStateOf(false) }
     var graceText by remember { mutableStateOf("") }
     // [T-android-swipe-row-actions] Pending swipe-delete target. Held here
@@ -362,10 +366,22 @@ fun ProviderListScreen(
         // [T-model-absence-grace-days]
         SettingsSection(
             header = "Model list",
-            footer = "Models a provider stops listing are kept as unavailable for this many " +
-                "days before they are removed. 0 removes them right away. " +
+            footer = "With refresh on, every enabled provider's model list is fetched in the " +
+                "background each time you open or return to the app (not more than once every " +
+                "5 minutes). Off, it is fetched at most every 6 hours. " +
+                "Models a provider stops listing are kept as unavailable for the number of " +
+                "days below before they are removed. 0 removes them right away. " +
                 "Models you added by hand are never removed.",
         ) {
+            // [fork: model-refresh-m18]
+            SettingsSwitchRow(
+                title = "Refresh model lists when the app opens",
+                checked = refreshOnOpen,
+                onCheckedChange = { on ->
+                    refreshOnOpen = on
+                    com.openminis.app.data.repository.ModelAutoRefresh.setOnOpen(context, on)
+                },
+            )
             SettingsValueRow(
                 title = "Keep unlisted models for",
                 value = ModelAbsenceGrace.label(graceDays),
