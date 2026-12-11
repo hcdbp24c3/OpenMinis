@@ -24,6 +24,8 @@
         <exclude domain="sharedpref" path="minis_network_secrets_plain_fallback.xml" />
         <exclude domain="sharedpref" path="git_vault_secrets.xml" />
         <exclude domain="sharedpref" path="git_vault_secrets_plain_fallback.xml" />
+        <exclude domain="sharedpref" path="ssh_hosts_secrets.xml" />
+        <exclude domain="sharedpref" path="ssh_hosts_secrets_plain_fallback.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="provider_secrets.xml" />
@@ -42,5 +44,7 @@
         <exclude domain="sharedpref" path="minis_network_secrets_plain_fallback.xml" />
         <exclude domain="sharedpref" path="git_vault_secrets.xml" />
         <exclude domain="sharedpref" path="git_vault_secrets_plain_fallback.xml" />
+        <exclude domain="sharedpref" path="ssh_hosts_secrets.xml" />
+        <exclude domain="sharedpref" path="ssh_hosts_secrets_plain_fallback.xml" />
     </device-transfer>
 </data-extraction-rules>

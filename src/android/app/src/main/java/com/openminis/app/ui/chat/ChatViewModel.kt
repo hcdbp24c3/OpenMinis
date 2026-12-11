@@ -6317,9 +6317,9 @@ class ChatViewModel(
             memoryEnabled = _memoryEnabled.value,
         )
         realSessionId = session.id
+        followStoredTitle(session.id)
         // [T-coding-m15-ssh] An environment chosen on the draft follows it onto the real id.
         com.openminis.app.agent.ssh.SshEnvironment.adopt(context, sessionId, session.id)
-        followStoredTitle(session.id)
         // [T-android-opencode-session-header] Hand the just-minted real id to
         // the provider built while this chat was still a draft. Without it the
         // FIRST turn of every new conversation would reach OpenCode Go with no
