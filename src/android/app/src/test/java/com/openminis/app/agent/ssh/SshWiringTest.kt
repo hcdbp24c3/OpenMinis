@@ -1,0 +1,81 @@
+package com.openminis.app.agent.ssh
+
+import com.openminis.app.ProductionSources
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** [T-coding-m15-ssh] The few places the SSH environment is hooked into shared files. */
+class SshWiringTest {
+
+    @Test
+    fun `shell_execute asks the ssh layer before the local project and approval`() {
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        val body = vm.substringAfter("private suspend fun executeShellCommand(")
+        val prepare = body.indexOf("com.openminis.app.agent.ssh.SshShell.prepare(")
+        val resolve = body.indexOf("SessionProject.resolveForShell(")
+        val launcher = body.indexOf("if (m15Ssh != null) command = m15Ssh.localCommand")
+        val detect = body.indexOf("BashismDetector.detect(command)")
+        val finish = body.indexOf("com.openminis.app.agent.ssh.SshShell.finish(")
+        assertTrue(prepare >= 0)
+        assertTrue(prepare < resolve)
+        assertTrue(body.indexOf("m15Ssh?.refusal?.let { return") in prepare until resolve)
+        assertTrue(launcher in resolve until detect)
+        assertTrue(finish > detect)
+        // The local approval is skipped only because the ssh layer asked with its own grant key.
+        assertTrue(body.contains("if (m15Ssh == null) com.openminis.app.agent.ShellApproval.check("))
+        val shell = ProductionSources.read("agent/ssh/SshShell.kt")
+        assertTrue(shell.contains("grantDir = SshEnvironment.grantKey(profile.id, cwd.dir)"))
+        assertTrue(shell.contains("isSubAgent = isSubAgent"))
+    }
+
+    @Test
+    fun `tools are intercepted after plan mode and hooks and before the local dispatch`() {
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        val plan = vm.indexOf("PlanMode.refusal(context, fsSessionId, name, argsJson)")
+        val hooks = vm.indexOf("HarnessM14.preTool(context, activeSessionId, fsSessionId, toolId, name, argsJson")
+        val ssh = vm.indexOf("com.openminis.app.agent.ssh.SshTools.intercept(context, activeSessionId, fsSessionId, name, argsJson, isSubAgent = helperConfig != null)")
+        val dispatch = vm.indexOf("FileReadTool.NAME -> {")
+        assertTrue(plan >= 0 && hooks >= 0 && ssh >= 0 && dispatch >= 0)
+        assertTrue(plan < ssh)
+        assertTrue(hooks < ssh)
+        assertTrue(ssh < dispatch)
+    }
+
+    @Test
+    fun `the tool list the prompt and a draft's choice go through the ssh environment`() {
+        assertTrue(ProductionSources.read("agent/PlanMode.kt").contains("SshTools.adjustTools(context, sessionId, filter(tools, isOn(context, sessionId)))"))
+        assertTrue(ProductionSources.read("agent/SessionProject.kt").contains("SshEnvironment.promptFragmentFor(context, sessionId)?.let { return it }"))
+        assertTrue(ProductionSources.read("ui/chat/ChatViewModel.kt").contains("SshEnvironment.adopt(context, sessionId, session.id)"))
+    }
+
+    @Test
+    fun `the environment chip and the settings entry are wired`() {
+        val bar = ProductionSources.read("ui/chat/CodingBarUi.kt")
+        assertTrue(bar.contains("rememberSshEnvState(id)"))
+        assertTrue(bar.contains("SshEnvChip(sessionId = id, state = sshEnv)"))
+        assertTrue(ProductionSources.read("ui/settings/AgentToolsSettingsScreen.kt").contains("SshHostsSettingsSection()"))
+    }
+
+    @Test
+    fun `host key checking is never switched off anywhere in the ssh code`() {
+        for (f in listOf("SshCommand.kt", "SshRunner.kt", "SshShell.kt", "SshTools.kt", "SshKnownHosts.kt", "SshEnvironment.kt", "SshHostStore.kt")) {
+            val src = ProductionSources.read("agent/ssh/$f")
+            assertFalse(f, src.contains("StrictHostKeyChecking=no\""))
+            assertFalse(f, src.contains("StrictHostKeyChecking=off"))
+            assertFalse(f, src.contains("sshpass"))
+        }
+        // accept-new exists once, for the probe into a throwaway file.
+        val command = ProductionSources.read("agent/ssh/SshCommand.kt")
+        assertTrue(command.split("StrictHostKeyChecking=accept-new\"").size == 2)
+    }
+
+    @Test
+    fun `remote undo relies on the journal's backup naming and states`() {
+        val journal = ProductionSources.read("tools/FileJournal.kt")
+        assertTrue(journal.contains("File(root, \"\$seq.bak\")"))
+        assertTrue(journal.contains("STATE_CREATED = \"0\""))
+        assertTrue(journal.contains("STATE_SAVED = \"1\""))
+        assertTrue(ProductionSources.read("agent/ssh/SshTools.kt").contains("File(root, entry.seq.toString() + \".bak\")"))
+    }
+}

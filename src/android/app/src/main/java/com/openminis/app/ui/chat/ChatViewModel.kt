@@ -6317,6 +6317,8 @@ class ChatViewModel(
             memoryEnabled = _memoryEnabled.value,
         )
         realSessionId = session.id
+        // [T-coding-m15-ssh] An environment chosen on the draft follows it onto the real id.
+        com.openminis.app.agent.ssh.SshEnvironment.adopt(context, sessionId, session.id)
         followStoredTitle(session.id)
         // [T-android-opencode-session-header] Hand the just-minted real id to
         // the provider built while this chat was still a draft. Without it the
@@ -14385,6 +14387,10 @@ class ChatViewModel(
         com.openminis.app.agent.ShadowGit.beforeTool(context, activeSessionId, fsSessionId, name, argsJson)
         // [T-coding-m13-learn] Counts tool calls per turn for the skill reminder.
         com.openminis.app.agent.SelfLearning.onToolCall(context, activeSessionId, name, isSubAgent = helperConfig != null)
+        // [T-coding-m15-ssh] In a conversation that runs on an SSH host, the file
+        // and search tools act on the host (paths under /var/minis stay local),
+        // and the local-only tools say so. Null = run locally, as before.
+        com.openminis.app.agent.ssh.SshTools.intercept(context, activeSessionId, fsSessionId, name, argsJson, isSubAgent = helperConfig != null)?.let { return it }
 
         return when (name) {
             // [T-coding-m14-jobs] Background commands: start, list, read, stop.
@@ -15816,7 +15822,16 @@ class ChatViewModel(
             // when there is none). Done BEFORE bashism detection so the `cd` line
             // is part of what gets bash-wrapped and of the self-heal retry. A sub
             // agent reads its parent's project (fsSessionId) but never moves it.
-            val projectDir = com.openminis.app.agent.SessionProject.resolveForShell(
+            // [T-coding-m15-ssh] Non-null when this conversation runs on an SSH
+            // host: the remote directory, the approval (asked with the host's own
+            // grants) and the host-key check are done in there, and the command
+            // that runs locally becomes the ssh launcher. Null = local, unchanged.
+            val m15Ssh = com.openminis.app.agent.ssh.SshShell.prepare(
+                context, activeSessionId, fsSessionId, args, command,
+                isSubAgent = helperConfig != null, persist = helperConfig == null,
+            )
+            m15Ssh?.refusal?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
+            val projectDir = if (m15Ssh != null) com.openminis.app.agent.SessionProject.Resolution(dir = null) else com.openminis.app.agent.SessionProject.resolveForShell(
                 context = context,
                 sessionId = fsSessionId,
                 cwdArg = if (args.has("cwd")) args.optString("cwd", "") else null,
@@ -15829,7 +15844,7 @@ class ChatViewModel(
             // `cd` line and any bash wrapping), and BEFORE anything runs. A sub
             // agent cannot ask, so it is refused and told to hand the command
             // back to its parent.
-            com.openminis.app.agent.ShellApproval.check(
+            if (m15Ssh == null) com.openminis.app.agent.ShellApproval.check(
                 context = context,
                 command = command,
                 dir = projectDir.dir ?: com.openminis.app.agent.SessionProject.DEFAULT_DIR,
@@ -15839,6 +15854,8 @@ class ChatViewModel(
             )?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
 
             projectDir.dir?.let { command = com.openminis.app.agent.SessionProject.wrapCommand(it, command) }
+            // [T-coding-m15-ssh] From here on the sandbox runs the launcher.
+            if (m15Ssh != null) command = m15Ssh.localCommand
 
             // [T-bash-on-demand] Detect busybox-ash-incompatible bash syntax and,
             // if found, transparently install + switch to bash. Install time is
@@ -15948,6 +15965,12 @@ class ChatViewModel(
                 result = ExecutionCoordinator.execute(
                     sessionId = dispatchSessionId, command = command, timeout = timeoutSec * 1000L, fsSessionId = fsSessionId,
                     stopEpoch = stopEpoch)
+            }
+            // [T-coding-m15-ssh] Remove the launcher, remember the remote
+            // directory, and put a plain explanation in place of ssh's own text
+            // when the connection (not the command) failed.
+            if (m15Ssh != null) {
+                result = result.copy(output = com.openminis.app.agent.ssh.SshShell.finish(context, m15Ssh, result.output, result.exitCode))
             }
 
             // Also scrub markers from the aggregated one-shot output and

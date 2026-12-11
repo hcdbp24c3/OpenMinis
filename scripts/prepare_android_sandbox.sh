@@ -2,7 +2,7 @@
 #
 # Prepare Android sandbox assets in src/android/app/src/main/assets/:
 #   1. Download the Alpine Linux aarch64 minirootfs and bake ROOTFS_PACKAGES
-#      (git, ripgrep) into it — see scripts/android_rootfs_add_packages.py
+#      (git, ripgrep, openssh client) into it — see scripts/android_rootfs_add_packages.py
 #   2. Check that the PRoot binary is present (built by deps/build_proot.sh)
 #   3. Stage jniLibs/arm64-v8a/libproot.so from the proot asset when missing
 #      (RootfsManager requires nativeLibraryDir/libproot.so at runtime; the
@@ -32,7 +32,11 @@ ALPINE_URL="https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION}/releases/aa
 # network. Dependencies are resolved automatically. Each package here is in
 # every fresh install, so keep the list short: git + ripgrep add ~7 MB to the
 # APK and ~16 MB on the device.
-ROOTFS_PACKAGES="git ripgrep"
+# [T-coding-m15-ssh] openssh-client-default is the `ssh` binary the SSH
+# environment runs (agent/ssh). With its dependencies (openssh-keygen,
+# openssh-client-common, libedit, ncurses) it adds roughly 2 MB to the APK and
+# 5 MB on the device (estimated from the package index, not from a build).
+ROOTFS_PACKAGES="git ripgrep openssh-client-default"
 ADD_PACKAGES="$SCRIPT_DIR/android_rootfs_add_packages.py"
 ROOTFS_CACHE_DIR="$PROJECT_ROOT/deps/.cache/android-rootfs"
 ROOTFS_BASE="$ROOTFS_CACHE_DIR/alpine-minirootfs-${ALPINE_RELEASE}-aarch64.tar.gz"

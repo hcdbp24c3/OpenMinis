@@ -257,6 +257,10 @@ object SessionProject {
 
     /** The runtime-context block for [sessionId], or null when it has no project. */
     fun promptFragmentFor(context: Context, sessionId: String): String? {
+        // [T-coding-m15-ssh] A conversation that runs on an SSH host is told
+        // about the host and its remote directory INSTEAD of the local project,
+        // so the model never holds two working directories at once.
+        com.openminis.app.agent.ssh.SshEnvironment.promptFragmentFor(context, sessionId)?.let { return it }
         val dir = get(context, sessionId) ?: return null
         val loaded = loadInstructions(context, sessionId, dir)
         return promptFragment(dir, loaded?.first, loaded?.second)

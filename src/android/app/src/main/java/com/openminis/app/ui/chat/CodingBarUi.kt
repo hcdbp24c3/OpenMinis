@@ -66,6 +66,9 @@ internal fun SessionCodingBar(
     }
     val touchedSessions by CodingPanels.touched.collectAsState()
     val touched = id.isNotEmpty() && id in touchedSessions
+    // [T-coding-m15-ssh] Where this conversation's tools run. The chip shows
+    // once an SSH host exists; before that the bar is exactly as it was.
+    val sshEnv = rememberSshEnvState(id)
 
     var showChanges by remember(id) { mutableStateOf(false) }
     var showGit by remember(id) { mutableStateOf(false) }
@@ -91,8 +94,10 @@ internal fun SessionCodingBar(
     }
 
     val showChangesChip = hasSnapshot || touched
-    val showGitChip = projectDir != null || touched
-    if (planOn || showChangesChip || showGitChip) {
+    // [T-coding-m15-ssh] The Git sheet works on the local sandbox, so a local
+    // project alone does not offer it while the conversation runs on a host.
+    val showGitChip = (projectDir != null && !sshEnv.isRemote) || touched
+    if (planOn || showChangesChip || showGitChip || sshEnv.showChip) {
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -100,6 +105,9 @@ internal fun SessionCodingBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (sshEnv.showChip) {
+                SshEnvChip(sessionId = id, state = sshEnv)
+            }
             if (planOn) {
                 CodingChip(
                     text = "Plan mode · read-only · tap to exit",

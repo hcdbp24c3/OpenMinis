@@ -99,8 +99,11 @@ object PlanMode {
 
     // ---------------------------------------------------------------- hooks
 
+    // [T-coding-m15-ssh] The per-conversation view of the tool list is built
+    // here, so the SSH environment adjusts shell_execute's parameters in the
+    // same place (a no-op returning the same list for a local conversation).
     fun filterTools(context: Context, sessionId: String, tools: List<AgentToolDefinition>): List<AgentToolDefinition> =
-        filter(tools, isOn(context, sessionId))
+        com.openminis.app.agent.ssh.SshTools.adjustTools(context, sessionId, filter(tools, isOn(context, sessionId)))
 
     fun refusal(context: Context, sessionId: String, toolName: String, argsJson: String): String? =
         if (isOn(context, sessionId)) refusalFor(toolName, argsJson) else null

@@ -1,0 +1,448 @@
+package com.openminis.app.ui.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.openminis.app.agent.ssh.SshHostProfile
+import com.openminis.app.agent.ssh.SshHostStore
+import com.openminis.app.agent.ssh.SshKnownHosts
+import com.openminis.app.agent.ssh.SshProfileRules
+import com.openminis.app.agent.ssh.SshRunner
+import com.openminis.app.ui.components.DialogTextField
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * [T-coding-m15-ssh] Settings › Agent Tools › SSH hosts. One row in the screen;
+ * everything else is a full-screen dialog in this file, so no navigation route
+ * and no string resource is added. Strings are literals, like the fork
+ * sections beside it.
+ */
+@Composable
+internal fun SshHostsSettingsSection() {
+    val context = LocalContext.current
+    val version by SshHostStore.version.collectAsState()
+    val count = remember(version) { SshHostStore.profiles(context).size }
+    var open by remember { mutableStateOf(false) }
+
+    SettingsSection(
+        header = "Remote",
+        footer = "Run a conversation's commands and file tools on your own server instead of the phone's sandbox. " +
+            "Choose the host per conversation with the environment chip above the message box.",
+    ) {
+        SettingsRow(
+            title = "SSH hosts",
+            subtitle = if (count == 0) "None" else "$count saved",
+            onClick = { open = true },
+            showDivider = false,
+        )
+    }
+    if (open) SshHostsDialog(onDismiss = { open = false })
+}
+
+/** What the Test button last said about one profile. */
+private class TestLine(val text: String, val ok: Boolean)
+
+@Composable
+internal fun SshHostsDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val version by SshHostStore.version.collectAsState()
+    val pinsVersion by SshKnownHosts.version.collectAsState()
+    val profiles = remember(version) { SshHostStore.profiles(context) }
+    var reuse by remember(version) { mutableStateOf(SshHostStore.reuseConnections(context)) }
+
+    // null = the list; otherwise the profile being added or edited.
+    var editing by remember { mutableStateOf<SshHostProfile?>(null) }
+    var testing by remember { mutableStateOf<String?>(null) }
+    var results by remember { mutableStateOf<Map<String, TestLine>>(emptyMap()) }
+    var trust by remember { mutableStateOf<Pair<SshHostProfile, SshKnownHosts.HostKey>?>(null) }
+    var confirmDelete by remember { mutableStateOf<SshHostProfile?>(null) }
+    var confirmForget by remember { mutableStateOf<SshHostProfile?>(null) }
+
+    fun runTest(profile: SshHostProfile) {
+        if (testing != null) return
+        testing = profile.id
+        results = results - profile.id
+        scope.launch {
+            val outcome = try {
+                withContext(Dispatchers.IO) { SshRunner.test(context, profile) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                SshRunner.TestOutcome.Failed("The test could not be run.")
+            }
+            testing = null
+            when (outcome) {
+                is SshRunner.TestOutcome.Ok ->
+                    results = results + (profile.id to TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true))
+                is SshRunner.TestOutcome.NeedsTrust -> trust = profile to outcome.key
+                is SshRunner.TestOutcome.Failed -> results = results + (profile.id to TestLine(outcome.message, false))
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (editing == null) "SSH hosts" else "SSH host",
+                        modifier = Modifier.weight(1f),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    if (editing == null) {
+                        TextButton(onClick = {
+                            editing = SshHostProfile(id = UUID.randomUUID().toString(), name = "", host = "", user = "")
+                        }) { Text("Add") }
+                        TextButton(onClick = onDismiss) { Text("Done") }
+                    }
+                }
+                val current = editing
+                if (current != null) {
+                    SshHostEditor(
+                        initial = current,
+                        isNew = profiles.none { it.id == current.id },
+                        onCancel = { editing = null },
+                        onSaved = { editing = null },
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                        if (profiles.isEmpty()) {
+                            SettingsSection(
+                                footer = "Add a host to run a conversation on it. The app connects with the OpenSSH client " +
+                                    "inside the sandbox. Log in with an SSH key from Settings › Git vault, or with a password.",
+                            ) {
+                                SettingsRow(title = "No hosts yet", showDivider = false)
+                            }
+                        }
+                        profiles.forEach { profile ->
+                            val pinned = remember(pinsVersion, profile.host, profile.port) {
+                                SshKnownHosts.pinned(context, profile.host, profile.port)
+                            }
+                            val line = results[profile.id]
+                            SettingsSection(
+                                header = profile.name,
+                                footer = when {
+                                    testing == profile.id -> "Testing…"
+                                    line != null -> line.text
+                                    pinned.isEmpty() -> "Host key not trusted yet. Test the connection to see and trust its fingerprint."
+                                    else -> "Host key: " + pinned.joinToString(", ") {
+                                        SshKnownHosts.typeLabel(it.type) + " " + SshKnownHosts.fingerprint(it)
+                                    }
+                                },
+                            ) {
+                                SettingsRow(
+                                    title = SshProfileRules.address(profile),
+                                    subtitle = (if (profile.auth == SshHostProfile.AUTH_KEY) "SSH key" else "Password") +
+                                        (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir),
+                                    onClick = { editing = profile },
+                                )
+                                SettingsRow(
+                                    title = "Test connection",
+                                    onClick = if (testing == null) ({ runTest(profile) }) else null,
+                                    showChevron = false,
+                                    titleColor = MaterialTheme.colorScheme.primary,
+                                )
+                                if (pinned.isNotEmpty()) {
+                                    SettingsRow(
+                                        title = "Forget host key",
+                                        onClick = { confirmForget = profile },
+                                        showChevron = false,
+                                    )
+                                }
+                                SettingsRow(
+                                    title = "Delete",
+                                    onClick = { confirmDelete = profile },
+                                    showChevron = false,
+                                    showDivider = false,
+                                    titleColor = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        SettingsSection(
+                            footer = "Keeps one connection per host open for ten minutes so each command starts faster. " +
+                                "It relies on a socket file inside the sandbox, which may not work on every device; " +
+                                "when it does not, commands connect one by one as usual.",
+                        ) {
+                            SettingsSwitchRow(
+                                title = "Reuse connections (experimental)",
+                                checked = reuse,
+                                onCheckedChange = {
+                                    reuse = it
+                                    SshHostStore.setReuseConnections(context, it)
+                                },
+                                showDivider = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    trust?.let { (profile, key) ->
+        AlertDialog(
+            onDismissRequest = { trust = null },
+            title = { Text("Trust this host key?") },
+            text = {
+                Column {
+                    Text("First connection to \"${profile.name}\" (${SshProfileRules.address(profile)}). The server presented this key:")
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        SshKnownHosts.typeLabel(key.type) + "\n" + SshKnownHosts.fingerprint(key),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Compare it with the server's own (on the server: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub). " +
+                            "Trust it only if it matches. The key is then pinned: a different key is refused until you choose Forget host key.",
+                        fontSize = 13.sp,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    SshKnownHosts.pin(context, profile.host, profile.port, key)
+                    trust = null
+                    runTest(profile)
+                }) { Text("Trust") }
+            },
+            dismissButton = { TextButton(onClick = { trust = null }) { Text("Cancel") } },
+        )
+    }
+
+    confirmForget?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { confirmForget = null },
+            title = { Text("Forget host key?") },
+            text = {
+                Text(
+                    "Do this only if you know why the key of \"${profile.name}\" changed (for example the server was reinstalled). " +
+                        "The next connection shows the new fingerprint and asks again.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    SshKnownHosts.forget(context, profile.host, profile.port)
+                    results = results - profile.id
+                    confirmForget = null
+                }) { Text("Forget") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForget = null }) { Text("Cancel") } },
+        )
+    }
+
+    confirmDelete?.let { profile ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete \"${profile.name}\"?") },
+            text = { Text("Conversations that use this host go back to the local sandbox. Its saved password is removed; the Git vault key is kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    SshHostStore.delete(context, profile.id)
+                    // The pin goes too unless another profile uses the same address.
+                    if (SshHostStore.profiles(context).none { it.host == profile.host && it.port == profile.port }) {
+                        SshKnownHosts.forget(context, profile.host, profile.port)
+                    }
+                    confirmDelete = null
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun FieldLabel(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+        fontSize = 13.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun SshHostEditor(
+    initial: SshHostProfile,
+    isNew: Boolean,
+    onCancel: () -> Unit,
+    onSaved: () -> Unit,
+) {
+    val context = LocalContext.current
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var host by remember(initial.id) { mutableStateOf(initial.host) }
+    var port by remember(initial.id) { mutableStateOf(initial.port.toString()) }
+    var user by remember(initial.id) { mutableStateOf(initial.user) }
+    var auth by remember(initial.id) { mutableStateOf(initial.auth) }
+    var keyId by remember(initial.id) { mutableStateOf(initial.vaultKeyId) }
+    var dir by remember(initial.id) { mutableStateOf(initial.defaultDir) }
+    // The saved password is never loaded into the field: empty = keep what is stored.
+    var password by remember(initial.id) { mutableStateOf("") }
+    val hadPassword = remember(initial.id) { !isNew && SshHostStore.hasPassword(context, initial.id) }
+    val keys = remember { SshHostStore.vaultKeys(context) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val field = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        FieldLabel("Name (what you and the agent see)")
+        DialogTextField(value = name, onValueChange = { name = it; error = null }, modifier = field, placeholder = "My server")
+        FieldLabel("Host")
+        DialogTextField(
+            value = host, onValueChange = { host = it; error = null }, modifier = field, placeholder = "example.com",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+        FieldLabel("Port")
+        DialogTextField(
+            value = port, onValueChange = { v -> port = v.filter { it.isDigit() }.take(5); error = null }, modifier = field,
+            placeholder = "22", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        FieldLabel("User")
+        DialogTextField(
+            value = user, onValueChange = { user = it; error = null }, modifier = field, placeholder = "user",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+        )
+        FieldLabel("Default directory on the host (optional)")
+        DialogTextField(
+            value = dir, onValueChange = { dir = it; error = null }, modifier = field, placeholder = "/home/user/project",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        )
+
+        SettingsSection(header = "Log in with") {
+            SettingsRow(
+                title = "SSH key from the Git vault",
+                onClick = { auth = SshHostProfile.AUTH_KEY; error = null },
+                showChevron = false,
+                trailing = { if (auth == SshHostProfile.AUTH_KEY) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
+            )
+            SettingsRow(
+                title = "Password",
+                onClick = { auth = SshHostProfile.AUTH_PASSWORD; error = null },
+                showChevron = false,
+                showDivider = false,
+                trailing = { if (auth == SshHostProfile.AUTH_PASSWORD) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
+            )
+        }
+        if (auth == SshHostProfile.AUTH_KEY) {
+            SettingsSection(
+                header = "Key",
+                footer = if (keys.isEmpty()) {
+                    "No SSH key in the Git vault yet. Add or generate one in Settings › Git vault, put its public key in " +
+                        "the server's ~/.ssh/authorized_keys, then come back."
+                } else {
+                    "The private key stays in the vault and is copied into the sandbox (owner-only) for connections, like the vault's git keys."
+                },
+            ) {
+                if (keys.isEmpty()) SettingsRow(title = "No keys", showDivider = false)
+                keys.forEachIndexed { index, entry ->
+                    SettingsRow(
+                        title = entry.note.ifBlank { entry.host.ifBlank { "SSH key" } },
+                        subtitle = if (entry.note.isBlank()) null else entry.host,
+                        onClick = { keyId = entry.id; error = null },
+                        showChevron = false,
+                        showDivider = index < keys.size - 1,
+                        trailing = { if (keyId == entry.id) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
+                    )
+                }
+            }
+        } else {
+            FieldLabel(if (hadPassword) "Password (leave empty to keep the saved one)" else "Password")
+            DialogTextField(
+                value = password, onValueChange = { password = it; error = null }, modifier = field,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Text(
+                "Stored encrypted on this phone. A key is safer: a password is handed to the SSH client through a " +
+                    "one-time owner-only file inside the sandbox for each connection.",
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        error?.let {
+            Text(it, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onCancel) { Text("Cancel") }
+            TextButton(onClick = {
+                val profile = SshHostProfile(
+                    id = initial.id,
+                    name = name.trim(),
+                    host = SshProfileRules.normalizeHost(host),
+                    port = if (port.isEmpty()) 22 else (port.toIntOrNull() ?: 0),
+                    user = user.trim(),
+                    auth = auth,
+                    vaultKeyId = if (auth == SshHostProfile.AUTH_KEY) keyId else "",
+                    defaultDir = SshProfileRules.normalizeDir(dir),
+                )
+                val problems = SshProfileRules.errors(profile)
+                error = when {
+                    problems.isNotEmpty() -> problems.first()
+                    auth == SshHostProfile.AUTH_PASSWORD && password.isEmpty() && !hadPassword -> "Enter the password."
+                    !SshHostStore.save(context, profile) -> "Could not save (at most ${SshProfileRules.MAX_PROFILES} hosts)."
+                    else -> null
+                }
+                if (error == null) {
+                    if (auth == SshHostProfile.AUTH_PASSWORD) {
+                        if (password.isNotEmpty()) SshHostStore.setPassword(context, profile.id, password)
+                    } else {
+                        SshHostStore.setPassword(context, profile.id, "")
+                    }
+                    onSaved()
+                }
+            }) { Text("Save") }
+        }
+    }
+}
