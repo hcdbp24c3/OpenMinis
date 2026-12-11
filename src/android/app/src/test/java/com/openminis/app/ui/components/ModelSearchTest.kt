@@ -105,7 +105,61 @@ class ModelSearchTest {
         assertEquals(7002, r.totalMatches)
         assertTrue(r.truncated)
         assertEquals("the exact hit survives truncation", "model", r.sections.first().entries.first().id)
-        assertEquals("the cap is total, not per section", listOf("agg"), r.sections.map { it.key })
+        // [fork: files-m16] The cap is total, but shared: the provider listed
+        // after the aggregator keeps its match instead of being cut off.
+        assertEquals(listOf("agg", "b"), r.sections.map { it.key })
+        assertEquals(listOf("model-x"), r.sections[1].entries.map { it.id })
+        assertEquals(ModelSearch.MAX_RESULTS - 1, r.sections[0].entries.size)
+    }
+
+    // ---- [fork: files-m16] every provider with a match is shown --------------
+
+    private fun entryOf(provider: String, id: String) =
+        ModelEntry(providerInstanceId = provider, baseModel = LLMModel(id = id, displayName = id, provider = provider), uuid = "$provider/$id")
+
+    @Test
+    fun `a big first provider does not hide the matches of the second`() {
+        // The reported setup: ~3,000 models in one provider, 64 in another.
+        val big = (1..3000).map { entryOf("big", "vendor/gpt-model-$it") }
+        val small = (1..64).map { entryOf("small", if (it <= 10) "gpt-$it" else "other-$it") }
+        val r = ModelSearch.search(listOf("big" to big, "small" to small), label = { it }, query = "gpt")
+        assertEquals(listOf("big", "small"), r.sections.map { it.key })
+        assertEquals(3010, r.totalMatches)
+        assertEquals(ModelSearch.MAX_RESULTS, r.shown)
+        assertEquals("the small provider shows all of its matches", 10, r.sections[1].entries.size)
+        assertEquals(ModelSearch.MAX_RESULTS - 10, r.sections[0].entries.size)
+        assertTrue(r.truncated)
+    }
+
+    @Test
+    fun `the same model id under two providers shows under both, suffixes kept apart`() {
+        val a = listOf(entryOf("a", "deepseek-chat"), entryOf("a", "deepseek-chat:free"), entryOf("a", "glm-5"))
+        val b = listOf(entryOf("b", "deepseek-chat"), entryOf("b", "deepseek-chat-latest"), entryOf("b", "kimi"))
+        val r = ModelSearch.search(listOf("a" to a, "b" to b), label = { it }, query = "deepseek-chat")
+        assertEquals(listOf("a", "b"), r.sections.map { it.key })
+        assertEquals(listOf("deepseek-chat", "deepseek-chat:free"), r.sections[0].entries.map { it.model.id })
+        assertEquals(listOf("deepseek-chat", "deepseek-chat-latest"), r.sections[1].entries.map { it.model.id })
+        assertFalse(r.truncated)
+        // A suffix is part of the name: asking for it finds only the model that has it.
+        val free = ModelSearch.search(listOf("a" to a, "b" to b), label = { it }, query = ":free")
+        assertEquals(listOf("a"), free.sections.map { it.key })
+        assertEquals(listOf("deepseek-chat:free"), free.sections.single().entries.map { it.model.id })
+    }
+
+    @Test
+    fun `the rows are shared out evenly and what a small section leaves goes to the others`() {
+        assertEquals(listOf(140, 10), ModelSearch.allot(listOf(3000, 10), 150))
+        assertEquals(listOf(50, 50, 50), ModelSearch.allot(listOf(500, 500, 500), 150))
+        assertEquals(listOf(3, 0, 4), ModelSearch.allot(listOf(3, 0, 4), 150))
+        assertEquals(listOf(1, 1, 0), ModelSearch.allot(listOf(5, 5, 5), 2))
+        assertEquals(150, ModelSearch.allot(listOf(1000, 7, 80, 2), 150).sum())
+    }
+
+    @Test
+    fun `while searching the chat picker shows every matching provider opened`() {
+        val src = ProductionSources.read("ui/chat/ChatModelPickerSheet.kt")
+        assertTrue(src.contains("val shownCollapsedIds = if (searchingModels) searchCollapsedIds else collapsedInstanceIds"))
+        assertTrue(src.contains("val isCollapsed = shownCollapsedIds.contains(instance.id)"))
     }
 
     @Test

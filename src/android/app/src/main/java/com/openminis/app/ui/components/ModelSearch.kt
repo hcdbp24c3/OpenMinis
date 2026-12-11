@@ -40,8 +40,37 @@ object ModelSearch {
      * Rows shown for one search, counted ACROSS provider sections: one
      * aggregator with 7,000 models is the reported case, and a per-section
      * cap would not bound it. iOS: 150.
+     *
+     * [fork: files-m16] The total is shared between the sections ([allot]),
+     * not handed out in section order: a 3,000-model provider listed first
+     * used to take all 150 rows on almost any query and every provider after
+     * it vanished from the results.
      */
     const val MAX_RESULTS = 150
+
+    /**
+     * [fork: files-m16] How many rows each section shows when [sizes] matches
+     * have to fit in [cap] rows. Every section with a match gets an equal
+     * share; what a small section does not need goes to the bigger ones. So
+     * the total stays bounded and no provider with a match is left out (as
+     * long as there are not more matching providers than rows).
+     */
+    fun allot(sizes: List<Int>, cap: Int): List<Int> {
+        val given = IntArray(sizes.size)
+        var remaining = maxOf(0, cap)
+        var open = sizes.indices.filter { sizes[it] > 0 }
+        while (remaining > 0 && open.isNotEmpty()) {
+            val share = maxOf(1, remaining / open.size)
+            for (i in open) {
+                if (remaining <= 0) break
+                val give = minOf(share, sizes[i] - given[i], remaining)
+                given[i] += give
+                remaining -= give
+            }
+            open = open.filter { given[it] < sizes[it] }
+        }
+        return given.toList()
+    }
 
     /**
      * Score [text] against [query]; 0 = no match. [query] must already be
@@ -135,9 +164,9 @@ object ModelSearch {
      * Search sections of entries: a section whose [label] matches shows ALL
      * its entries (a self-hosted provider's label is often its only memorable
      * name — iOS T-picker-search-provider-name); otherwise its matching
-     * entries, ranked. Empty sections drop out. Then the cap is applied across
-     * sections, in section order, so what survives is the most relevant part
-     * of each section rather than an arbitrary slice. An empty [query] returns
+     * entries, ranked. Empty sections drop out. Then the cap is shared between
+     * the sections ([allot]), each keeping its most relevant rows, so every
+     * provider with a match stays in the result. An empty [query] returns
      * the sections unchanged and uncapped.
      */
     fun <K> search(
@@ -155,17 +184,13 @@ object ModelSearch {
             if (hit.isEmpty()) null else Section(key, hit)
         }
         val total = matched.sumOf { it.entries.size }
-        var remaining = maxResults
+        if (total <= maxResults) return Result(matched, total)
+        val rows = allot(matched.map { it.entries.size }, maxResults)
         val capped = ArrayList<Section<K>>()
-        for (s in matched) {
-            if (remaining <= 0) break
-            if (s.entries.size <= remaining) {
-                capped += s
-                remaining -= s.entries.size
-            } else {
-                capped += Section(s.key, s.entries.take(remaining))
-                remaining = 0
-            }
+        for ((i, s) in matched.withIndex()) {
+            val n = rows[i]
+            if (n <= 0) continue
+            capped += if (n >= s.entries.size) s else Section(s.key, s.entries.take(n))
         }
         return Result(capped, total)
     }
