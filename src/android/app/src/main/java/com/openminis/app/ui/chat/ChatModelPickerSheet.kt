@@ -324,6 +324,12 @@ internal fun ModelPickerSheet(
     // keyword to the NavBackStackEntry so a model-edit-and-return keeps it.
     var searchText by rememberSaveable { mutableStateOf("") }
     var expandedGroupIds by remember { mutableStateOf(setOf<String>()) }
+    // [fork: model-refresh-m18] The whole-app model sweep: its spinner and its
+    // outcome line. The list itself needs nothing: it reads `config`, which
+    // the repository updates in place, so the search text and the scroll
+    // position stay where they are.
+    val modelSweep by providerRepository.modelSweep.collectAsState()
+    val pickerOpenedAtMs = remember { System.currentTimeMillis() }
     // Note: the non-text-output "may not work as an Agent" confirmation lives
     // in ChatScreen's callback wrappers (ee828dba), NOT here — the sheet stays
     // a dumb list and the caller owns selection policy.
@@ -472,7 +478,30 @@ internal fun ModelPickerSheet(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.weight(1f))
+                // [fork: model-refresh-m18] Refresh every enabled provider's
+                // list now. Turns into a spinner while a sweep runs, including
+                // the automatic one started by opening the app.
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    IconButton(
+                        onClick = { providerRepository.refreshAllModelsNow() },
+                        enabled = !modelSweep.running,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        if (modelSweep.running) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.provider_detail_refresh_models),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
                 Text(
                     stringResource(R.string.model_picker_title),
                     style = MaterialTheme.typography.titleMedium,
@@ -483,6 +512,28 @@ internal fun ModelPickerSheet(
                         Text(stringResource(R.string.model_picker_done))
                     }
                 }
+            }
+
+            // [fork: model-refresh-m18] What the sweep is doing or did: running,
+            // which providers could not be refreshed and why, or (after the
+            // button) that the lists are up to date.
+            val sweepLine = com.openminis.app.data.repository.ModelAutoRefresh
+                .statusLine(modelSweep, shownSinceMs = pickerOpenedAtMs)
+            if (sweepLine != null) {
+                Text(
+                    text = sweepLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (com.openminis.app.data.repository.ModelAutoRefresh.statusIsFailure(modelSweep)) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
+                )
             }
 
             // ── Search bar (iOS: capsule rounded) ──

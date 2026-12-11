@@ -50,6 +50,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1498,6 +1499,18 @@ class ProviderRepository(private val context: Context) {
                 diagSummary(finalForInstance) { it.baseModel.id },
         )
 
+        // [fork: model-refresh-m18] Nothing changed: skip the save. A refresh
+        // now runs on every app open, and saveConfig rewrites the whole
+        // provider config (thousands of rows on a large gateway) under
+        // configLock. `config` is a working copy that is simply dropped here,
+        // so the live config, its entry ids and every group reference stay as
+        // they are. Equal lists mean the same entries in the same order.
+        if (finalForInstance == existing) {
+            android.util.Log.i("ProviderRepo", "[ModelList] replaceEntries: no change for $instanceId, save skipped")
+            markInstanceFetched(instanceId)
+            return@synchronized
+        }
+
         // Prune stale group member references
         val survivingEntryIds = config.modelEntries.map { it.id }.toSet()
         val prunedEntryIds = existingEntryIds - survivingEntryIds
@@ -2640,13 +2653,18 @@ class ProviderRepository(private val context: Context) {
         instance: ProviderInstance,
         forceRefresh: Boolean = false,
         onVendorError: ((String) -> Unit)? = null,
+        // [fork: model-refresh-m18] True for a whole-app sweep (opening the app,
+        // or the Refresh button in the chat's model list): a provider whose own
+        // request failed keeps its list instead of taking a stand-in. See
+        // ModelAutoRefresh.keepExistingList.
+        sweep: Boolean = false,
     ): ModelRefreshOutcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         // [FIX-261025-18] Off the caller's thread: the Refresh row launches this
         // on the main scope, and the key-store reads and the models.dev lookup
         // below are blocking.
         val before = entriesFor(instance.id).map { it.baseModel.id }.toSet()
         var vendorError: String? = null
-        val source = refreshModelsInner(instance, forceRefresh) { message ->
+        val source = refreshModelsInner(instance, forceRefresh, sweep) { message ->
             if (vendorError == null) vendorError = message
             onVendorError?.invoke(message)
         }
@@ -2700,8 +2718,20 @@ class ProviderRepository(private val context: Context) {
     private suspend fun refreshModelsInner(
         instance: ProviderInstance,
         forceRefresh: Boolean,
-        reportVendorError: (String) -> Unit,
+        sweep: Boolean,
+        reportToCaller: (String) -> Unit,
     ): ModelRefreshSource {
+        // [fork: model-refresh-m18] Remember that the provider's own request
+        // went wrong, whatever list it handed back alongside the error (the
+        // official OpenAI fetch returns the built-in list WITH an error).
+        var vendorFailed = false
+        val reportVendorError: (String) -> Unit = { message ->
+            vendorFailed = true
+            reportToCaller(message)
+        }
+        val sweepExistingCount = if (sweep) {
+            _config.value.modelEntries.count { it.providerInstanceId == instance.id }
+        } else 0
         // [T-android-refresh-models-empty-key] usableApiKey, NOT loadApiKey.
         //
         // A self-hosted OpenAI/Anthropic-compatible endpoint (ollama, LM
@@ -2797,6 +2827,15 @@ class ProviderRepository(private val context: Context) {
             // API-KEY catalog — it would hand a Codex user gpt-4o and friends,
             // every one of which errors on this auth path. So models.dev is
             // only reached if even the built-in list is somehow empty.
+            // [fork: model-refresh-m18] A sweep does not put the built-in list
+            // over models the account's own discovery found earlier: with a
+            // 0-day grace that would delete them. Said quietly (no error), as
+            // discovery being unavailable is this path's ordinary state for
+            // some accounts; refreshModels still adds any built-in model the
+            // instance lacks.
+            if (ModelAutoRefresh.keepExistingList(sweep, vendorFailed = true, existingCount = sweepExistingCount)) {
+                return ModelRefreshSource.KEPT
+            }
             val builtIn = OpenAIModelsApi.fetchModelsOAuth()
             if (builtIn.isNotEmpty()) {
                 android.util.Log.i("ProviderRepo", "Codex discovery unavailable — using built-in list (${builtIn.size})")
@@ -2975,6 +3014,15 @@ class ProviderRepository(private val context: Context) {
                 "[Restore][DIAG] refreshModels STEP1(vendor-api) id=${instance.id} models " +
                     diagSummary(models) { it.id },
             )
+
+            // [fork: model-refresh-m18] In a sweep, a request that failed,
+            // errored or came back empty leaves the provider's list exactly as
+            // it is: no built-in list, no models.dev catalogue in its place.
+            if (ModelAutoRefresh.keepExistingList(sweep, vendorFailed || models.isEmpty(), sweepExistingCount)) {
+                if (!vendorFailed) reportVendorError("the provider returned no models")
+                android.util.Log.i("ProviderRepo", "[ModelList] sweep kept ${instance.label}: its own list was not available")
+                return ModelRefreshSource.KEPT
+            }
 
             // Step 2: If API returned results, use them
             if (models.isNotEmpty()) {
@@ -3181,11 +3229,21 @@ class ProviderRepository(private val context: Context) {
             // continuous use while cutting the worst-case staleness from ~24h
             // to ~6h.
             val elapsed = now - lastMs
-            if (lastMs > 0L && elapsed < MODELS_REFRESH_WINDOW_MS) {
+            // [fork: model-refresh-m18] "Refresh when the app opens" (on by
+            // default) replaces the six-hour window with a few minutes, so
+            // every launch and every return to the app asks again. Off, the
+            // six-hour rule below is exactly upstream's.
+            val everyOpen = ModelAutoRefresh.isOnOpen(context)
+            val skip = if (everyOpen) {
+                ModelAutoRefresh.shouldSkip(lastMs, now)
+            } else {
+                lastMs > 0L && elapsed < MODELS_REFRESH_WINDOW_MS
+            }
+            if (skip) {
                 android.util.Log.i(
                     "ProviderRepo",
                     "[ModelList] refreshAllModelsIfNeeded SKIP — refreshed ${elapsed / 60_000}m ago " +
-                        "(window ${MODELS_REFRESH_WINDOW_MS / 60_000}m)",
+                        "(everyOpen=$everyOpen, window ${MODELS_REFRESH_WINDOW_MS / 60_000}m)",
                 )
                 return@launch
             }
@@ -3212,11 +3270,113 @@ class ProviderRepository(private val context: Context) {
             )
             prefs.edit().putLong(key, now).apply()
 
+            if (everyOpen) {
+                // [fork: model-refresh-m18] One sweep: a few providers at a
+                // time, hand-added models included (replaceEntries keeps them),
+                // and a failed fetch never replaces a list. Started a moment
+                // later so it does not compete with start-up.
+                kotlinx.coroutines.delay(ModelAutoRefresh.START_DELAY_MS)
+                sweepModels(manual = false)
+                return@launch
+            }
+
             for (instance in enabled) {
                 scope.launch { autoRefreshModels(instance) }
             }
         }
     }
+
+    // ── [fork: model-refresh-m18] Whole-app model sweep ─────────────────────
+
+    private val _modelSweep = MutableStateFlow(ModelAutoRefresh.SweepState())
+
+    /** Progress and outcome of the last sweep, for the model list in chat. */
+    val modelSweep: StateFlow<ModelAutoRefresh.SweepState> = _modelSweep.asStateFlow()
+
+    private val modelSweepRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * The Refresh button in the chat's model list: fetch every enabled
+     * provider's list now, whatever the minimum interval says. Runs on the
+     * repository's own scope, so closing the sheet does not cancel it. A no-op
+     * while a sweep is already running (its progress is already showing).
+     */
+    fun refreshAllModelsNow() {
+        loadScope.launch {
+            awaitConfigLoaded()
+            sweepModels(manual = true)
+        }
+    }
+
+    private suspend fun sweepModels(manual: Boolean) {
+        if (!modelSweepRunning.compareAndSet(false, true)) return
+        try {
+            // Types this build cannot query have nothing to fetch.
+            val targets = _config.value.instances.filter {
+                it.isEnabled &&
+                    it.providerType != ProviderType.antigravity &&
+                    it.providerType != ProviderType.unsupported
+            }
+            android.util.Log.i("ProviderRepo", "[ModelList] sweep START manual=$manual instances=${targets.size}")
+            _modelSweep.value = _modelSweep.value.copy(running = true, manual = manual)
+            val gate = kotlinx.coroutines.sync.Semaphore(ModelAutoRefresh.MAX_PARALLEL)
+            val results = kotlinx.coroutines.coroutineScope {
+                targets.map { instance ->
+                    async {
+                        gate.acquire()
+                        try {
+                            sweepOne(instance, manual)
+                        } finally {
+                            gate.release()
+                        }
+                    }
+                }.map { it.await() }
+            }
+            val now = System.currentTimeMillis()
+            // The button also counts as "just refreshed" for the automatic gate.
+            if (manual) prefs.edit().putLong("lastModelsRefreshDate", now).apply()
+            _modelSweep.value = ModelAutoRefresh.summarize(results, manual, now)
+            android.util.Log.i(
+                "ProviderRepo",
+                "[ModelList] sweep DONE manual=$manual ok=${results.count { it.error == null }} " +
+                    "failed=${results.count { it.error != null }}",
+            )
+        } finally {
+            // Also reached on cancellation: never leave the spinner turning.
+            if (_modelSweep.value.running) _modelSweep.value = _modelSweep.value.copy(running = false)
+            modelSweepRunning.set(false)
+        }
+    }
+
+    private suspend fun sweepOne(instance: ProviderInstance, manual: Boolean): ModelAutoRefresh.ProviderResult {
+        val label = instance.label.ifEmpty { instance.providerType.displayName }
+        return try {
+            val outcome = refreshModels(instance, forceRefresh = manual, sweep = true)
+            ModelAutoRefresh.ProviderResult(
+                instanceId = instance.id,
+                label = label,
+                total = outcome.total,
+                added = outcome.added,
+                // A list that came from the catalogue because the provider has
+                // no request of its own to make is not a failure; one that was
+                // KEPT because the request went wrong is.
+                error = if (outcome.source == ModelRefreshSource.KEPT) outcome.vendorError else null,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: CodexDiscoveryAuthException) {
+            ModelAutoRefresh.ProviderResult(instance.id, label, countEntries(instance.id), 0, "sign-in was rejected (HTTP ${e.status})")
+        } catch (e: Exception) {
+            android.util.Log.w("ProviderRepo", "[ModelList] sweep ${instance.label} failed: ${e.message}")
+            ModelAutoRefresh.ProviderResult(
+                instance.id, label, countEntries(instance.id), 0,
+                e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
+            )
+        }
+    }
+
+    private fun countEntries(instanceId: String): Int =
+        _config.value.modelEntries.count { it.providerInstanceId == instanceId }
 
     /** Resolve the models.dev lookup base URL for an instance. */
     private fun modelsDevBaseURL(instance: ProviderInstance): String {
