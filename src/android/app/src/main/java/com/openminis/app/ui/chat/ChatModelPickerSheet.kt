@@ -409,6 +409,22 @@ internal fun ModelPickerSheet(
         else searchResult?.sections?.map { it.key to it.entries } ?: baseSections
     val truncatedSearch = searchResult?.takeIf { query.isNotEmpty() && it.truncated }
 
+    // [fork: files-m16] While searching, every provider with a match shows its
+    // matching rows: the cards start collapsed for browsing, and a collapsed
+    // card shows one model plus "Show N models", which made the matches of all
+    // but the opened provider look missing. Collapsing by hand still works
+    // during a search and is forgotten when the search ends.
+    val searchingModels = query.isNotEmpty()
+    var searchCollapsedIds by remember(searchingModels) { mutableStateOf(setOf<String>()) }
+    val shownCollapsedIds = if (searchingModels) searchCollapsedIds else collapsedInstanceIds
+    fun setInstanceCollapsed(id: String, collapsed: Boolean) {
+        if (searchingModels) {
+            searchCollapsedIds = if (collapsed) searchCollapsedIds + id else searchCollapsedIds - id
+        } else {
+            collapsedInstanceIds = if (collapsed) collapsedInstanceIds + id else collapsedInstanceIds - id
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -567,7 +583,7 @@ internal fun ModelPickerSheet(
                 }
                 if (selectedGroupId != null) return@run null
                 for ((instance, entries) in allInstancesWithEntries) {
-                    val collapsed = collapsedInstanceIds.contains(instance.id)
+                    val collapsed = shownCollapsedIds.contains(instance.id)
                     val at = entries.indexOfFirst { it.id == activeEntryId }
                     if (at >= 0) return@run (if (collapsed) index else index + 1 + at) to 0
                     index += 1 + if (collapsed) 0 else entries.size
@@ -996,7 +1012,7 @@ internal fun ModelPickerSheet(
                 // providers is unmistakable even on the dark sheet background.
                 if (allInstancesWithEntries.isNotEmpty()) {
                     allInstancesWithEntries.forEach { (instance, entries) ->
-                        val isCollapsed = collapsedInstanceIds.contains(instance.id)
+                        val isCollapsed = shownCollapsedIds.contains(instance.id)
                         // [T-picker-search-cap] An EXPANDED provider's rows are
                         // their own lazy items (below), so a 7,000-model
                         // aggregator composes only what is on screen. This
@@ -1091,11 +1107,7 @@ internal fun ModelPickerSheet(
                                             )
                                             .clip(CircleShape)
                                             .clickable {
-                                                collapsedInstanceIds = if (isCollapsed) {
-                                                    collapsedInstanceIds - instance.id
-                                                } else {
-                                                    collapsedInstanceIds + instance.id
-                                                }
+                                                setInstanceCollapsed(instance.id, !isCollapsed)
                                             },
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -1204,7 +1216,7 @@ internal fun ModelPickerSheet(
                                                 .fillMaxWidth()
                                                 .heightIn(min = 40.dp)
                                                 .clip(RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp))
-                                                .clickable { collapsedInstanceIds = collapsedInstanceIds - instance.id }
+                                                .clickable { setInstanceCollapsed(instance.id, false) }
                                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
