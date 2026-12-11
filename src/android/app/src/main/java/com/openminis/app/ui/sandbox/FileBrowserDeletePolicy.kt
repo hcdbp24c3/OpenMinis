@@ -59,6 +59,30 @@ internal object FileBrowserDeletePolicy {
         return parts.size == 4 && parts[0] == "var" && parts[1] == "minis" && parts[2] == "mounts"
     }
 
+    /**
+     * [fork: files-m16] True for a folder PRoot binds over ([isMountPoint]) and
+     * for a folder that has one somewhere inside it (`/var`, `/var/minis`,
+     * `/var/minis/mounts`, `/`). Deleting or moving such a folder as a whole
+     * would take the placeholders the binds need with it, so the file browser
+     * leaves it alone; what is inside can still be selected row by row.
+     */
+    fun holdsMountPoint(linuxPath: String): Boolean {
+        if (isMountPoint(linuxPath)) return true
+        val norm = "/" + linuxPath.split('/').filter { it.isNotEmpty() }.joinToString("/")
+        val prefix = if (norm == "/") "/" else "$norm/"
+        if (FIXED_MOUNT_POINTS.any { it.startsWith(prefix) }) return true
+        return EXTERNAL_MOUNTS_DIR == norm || EXTERNAL_MOUNTS_DIR.startsWith(prefix)
+    }
+
+    /** Where external folders are bound: /var/minis/mounts/<name>. */
+    private const val EXTERNAL_MOUNTS_DIR = "/var/minis/mounts"
+
+    /** True inside (or at) a pseudo file system bind: nothing can be put there. */
+    fun isPseudoFs(linuxPath: String): Boolean {
+        val norm = "/" + linuxPath.split('/').filter { it.isNotEmpty() }.joinToString("/")
+        return PSEUDO_FS_MOUNT_POINTS.any { norm == it || norm.startsWith("$it/") }
+    }
+
     /** The row's Linux path: [dirLinuxPath] joined with [name], or null outside the Linux view. */
     fun rowLinuxPath(dirLinuxPath: String?, name: String): String? =
         dirLinuxPath?.let { "${it.trimEnd('/')}/$name" }

@@ -57,6 +57,7 @@ internal fun FileSelectionActions(
     onDownload: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    more: @Composable () -> Unit = {},
 ) {
     IconButton(onClick = onToggleAll) {
         Icon(
@@ -79,33 +80,68 @@ internal fun FileSelectionActions(
             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
         )
     }
+    more()
 }
 
-/** A folder or several items: one zip, or the files as they are in a folder? */
+/**
+ * How to save a download. [modes] are the ways on offer, in a fixed order so
+ * a row is always in the same place; the way used last time carries a "Last
+ * used" tag ([lastMode]) instead of moving to the top.
+ *
+ * [fork: files-m16] "Save to Downloads" is the new first row: every file as
+ * its own file, no zip and no folder to pick.
+ */
 @Composable
 internal fun DownloadChoiceDialog(
-    itemCount: Int,
-    onZip: () -> Unit,
-    onFolder: () -> Unit,
+    title: String,
+    modes: List<DownloadMode>,
+    lastMode: DownloadMode?,
+    hasFolders: Boolean,
+    onPick: (DownloadMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (itemCount == 1) "Download folder" else "Download $itemCount items") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DownloadChoiceRow(
-                    icon = Icons.Filled.FolderZip,
-                    title = "Save as zip",
-                    detail = "One .zip file, wherever you choose. Fastest, and keeps the folder structure.",
-                    onClick = onZip,
-                )
-                DownloadChoiceRow(
-                    icon = Icons.Filled.Folder,
-                    title = "Save to a folder",
-                    detail = "Copies the files as they are into a folder you pick. Slower with many small files.",
-                    onClick = onFolder,
-                )
+                for (mode in modes) {
+                    when (mode) {
+                        DownloadMode.DOWNLOADS -> DownloadChoiceRow(
+                            icon = Icons.Filled.Download,
+                            title = "Save to Downloads",
+                            detail = if (hasFolders) {
+                                "Each file on its own, straight into the phone's Downloads. " +
+                                    "Files of a folder go into a folder of the same name there."
+                            } else {
+                                "Each file on its own, straight into the phone's Downloads. Nothing to pick."
+                            },
+                            lastUsed = lastMode == mode,
+                            onClick = { onPick(mode) },
+                        )
+                        DownloadMode.SAVE_AS -> DownloadChoiceRow(
+                            icon = Icons.Filled.Folder,
+                            title = "Save as\u2026",
+                            detail = "Choose where the file goes and what it is called.",
+                            lastUsed = lastMode == mode,
+                            onClick = { onPick(mode) },
+                        )
+                        DownloadMode.ZIP -> DownloadChoiceRow(
+                            icon = Icons.Filled.FolderZip,
+                            title = "Save as zip",
+                            detail = "One .zip file, wherever you choose. Fastest, and keeps the folder structure.",
+                            lastUsed = lastMode == mode,
+                            onClick = { onPick(mode) },
+                        )
+                        DownloadMode.FOLDER -> DownloadChoiceRow(
+                            icon = Icons.Filled.Folder,
+                            title = "Save to a folder",
+                            detail = "Copies the files as they are into a folder you pick. Slower with many small files.",
+                            lastUsed = lastMode == mode,
+                            onClick = { onPick(mode) },
+                        )
+                    }
+                }
             }
         },
         confirmButton = {},
@@ -116,7 +152,7 @@ internal fun DownloadChoiceDialog(
 }
 
 @Composable
-private fun DownloadChoiceRow(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
+private fun DownloadChoiceRow(icon: ImageVector, title: String, detail: String, lastUsed: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -128,7 +164,17 @@ private fun DownloadChoiceRow(icon: ImageVector, title: String, detail: String, 
         Icon(icon, contentDescription = null, modifier = Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(modifier = Modifier.width(14.dp))
         Column {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                if (lastUsed) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        "Last used",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,
@@ -136,41 +182,6 @@ private fun DownloadChoiceRow(icon: ImageVector, title: String, detail: String, 
             )
         }
     }
-}
-
-/** Confirms deleting the selected files; says so when folders will be kept. */
-@Composable
-internal fun BulkDeleteDialog(
-    fileCount: Int,
-    folderCount: Int,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Delete ${ExportText.files(fileCount)}?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.filebrowser_delete_message))
-                if (folderCount > 0) {
-                    Text(
-                        if (folderCount == 1) "The selected folder is kept: only files are deleted from here."
-                        else "The $folderCount selected folders are kept: only files are deleted from here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            MinisTextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            MinisTextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-    )
 }
 
 /**
@@ -213,6 +224,7 @@ internal fun FileExportDialog(
                         ExportKind.FILE -> "Saving the file"
                         ExportKind.ZIP, ExportKind.SHARE_ZIP -> "Creating the zip"
                         ExportKind.FOLDER -> "Copying to the folder"
+                        ExportKind.DOWNLOADS -> "Saving to Downloads"
                     },
                 )
             },

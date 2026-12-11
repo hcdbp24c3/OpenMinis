@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.nio.file.Files
@@ -200,6 +201,45 @@ internal sealed interface FileExportUiState {
     data class Finished(val result: ExportResult, val shareZip: File? = null) : FileExportUiState
 }
 
+/** [fork: files-m16] Search in the file browser. */
+internal data class FileSearchUiState(
+    val active: Boolean = false,
+    val query: String = "",
+    /** Also look in the subfolders of the folder shown. */
+    val subfolders: Boolean = true,
+    val results: List<FileItem> = emptyList(),
+    /** absolute path -> folder relative to the folder shown, for hits in subfolders. */
+    val relDirs: Map<String, String> = emptyMap(),
+    val searching: Boolean = false,
+    val stop: SearchStop = SearchStop.NONE,
+) {
+    /** A query is typed: the list shows results, not the folder. */
+    val filtering: Boolean get() = active && query.isNotBlank()
+}
+
+/** [fork: files-m16] A delete waiting for its confirmation. */
+internal data class DeletePreview(
+    val targets: List<FileItem>,
+    val fileCount: Int,
+    val folderCount: Int,
+    /** Rows that will not be deleted (mount points, read-only). */
+    val kept: List<String>,
+    /** What is inside the targets; null while it is being counted. */
+    val count: TreeCount?,
+)
+
+/** [fork: files-m16] Rows waiting to be pasted into another folder. */
+internal data class FileClipboard(val files: List<File>, val move: Boolean)
+
+/** [fork: files-m16] A copy, move, import or delete in progress, or its problem report. */
+internal sealed interface FileOpUiState {
+    data class Running(val title: String, val detail: String, val cancelling: Boolean = false) : FileOpUiState
+    data class Finished(val title: String, val message: String) : FileOpUiState
+}
+
+/** [fork: files-m16] The details dialog; [details] is null while they are read. */
+internal data class FileDetailsUi(val name: String, val path: String, val details: FileDetails?)
+
 data class FileBrowserUiState(
     val items: List<FileItem> = emptyList(),
     val pathComponents: List<String> = emptyList(),
@@ -274,6 +314,36 @@ class FileBrowserViewModel(
     private val _exportState = MutableStateFlow<FileExportUiState?>(null)
     internal val exportState: StateFlow<FileExportUiState?> = _exportState.asStateFlow()
 
+    // [fork: files-m16] Declared up here: the init block and the first listing read them.
+    private val _search = MutableStateFlow(FileSearchUiState())
+    internal val search: StateFlow<FileSearchUiState> = _search.asStateFlow()
+
+    private val searchGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile
+    private var searchJob: Job? = null
+
+    private val _opState = MutableStateFlow<FileOpUiState?>(null)
+    internal val opState: StateFlow<FileOpUiState?> = _opState.asStateFlow()
+
+    private val _deletePreview = MutableStateFlow<DeletePreview?>(null)
+    internal val deletePreview: StateFlow<DeletePreview?> = _deletePreview.asStateFlow()
+
+    private val _clipboard = MutableStateFlow<FileClipboard?>(null)
+    internal val clipboard: StateFlow<FileClipboard?> = _clipboard.asStateFlow()
+
+    private val _details = MutableStateFlow<FileDetailsUi?>(null)
+    internal val details: StateFlow<FileDetailsUi?> = _details.asStateFlow()
+
+    private var opJob: Job? = null
+    private var previewJob: Job? = null
+
+    @Volatile
+    private var opCancelled = false
+
+    @Volatile
+    private var lastOpProgressNanos = 0L
+
     private var pendingExport: PendingExport? = null
     private var exportJob: Job? = null
 
@@ -340,6 +410,16 @@ class FileBrowserViewModel(
         if (persisted) {
             _uiState.value = _uiState.value.copy(showHidden = true)
         }
+        // [fork: files-m16] The sort order and the search scope are remembered too.
+        prefs()?.let { p ->
+            val key = FileSortKey.entries.firstOrNull { it.name == p.getString(PREF_KEY_SORT_KEY, null) }
+            _uiState.value = _uiState.value.copy(
+                sortKey = key ?: _uiState.value.sortKey,
+                sortAscending = p.getBoolean(PREF_KEY_SORT_ASCENDING, true),
+                foldersFirst = p.getBoolean(PREF_KEY_FOLDERS_FIRST, true),
+            )
+            _search.value = _search.value.copy(subfolders = p.getBoolean(PREF_KEY_SEARCH_SUBFOLDERS, true))
+        }
         updatePathComponents()
         loadItems()
     }
@@ -363,8 +443,11 @@ class FileBrowserViewModel(
 
     fun navigateTo(item: FileItem) {
         if (!item.isDirectory) return
+        // [fork: files-m16] A search hit may sit in a subfolder: go through it.
+        val below = relDirOf(item).let { if (it.isEmpty()) item.name else "$it/${item.name}" }
+        closeSearch()
         clearSelection()
-        relativePath = if (relativePath.isEmpty()) item.name else "$relativePath/${item.name}"
+        relativePath = if (relativePath.isEmpty()) below else "$relativePath/$below"
         updatePathComponents()
         loadItems()
     }
@@ -382,6 +465,7 @@ class FileBrowserViewModel(
      */
     fun goBack(): Boolean {
         if (relativePath == initialRelativePath) return false
+        closeSearch()
         clearSelection()
         // We're somewhere below the initial dir. Pop one segment, but
         // don't pop past the initial dir even if the user navigated
@@ -401,6 +485,7 @@ class FileBrowserViewModel(
     }
 
     fun navigateToPathComponent(index: Int) {
+        closeSearch()
         clearSelection()
         val components = _uiState.value.pathComponents
         val candidate = if (index <= 0) "" else {
@@ -426,7 +511,7 @@ class FileBrowserViewModel(
         // folder's contents. A link now loses only the link, a folder never
         // follows the links inside it, and PRoot's bind targets are refused.
         val action = FileBrowserDeletePolicy.action(
-            linuxPath = FileBrowserDeletePolicy.rowLinuxPath(_uiState.value.currentLinuxPath, item.name),
+            linuxPath = FileBrowserDeletePolicy.rowLinuxPath(displayLinuxDirOf(item), item.name),
             isSymlink = Files.isSymbolicLink(item.file.toPath()),
         )
         if (action == FileBrowserDeletePolicy.Action.REFUSE_MOUNT_POINT) {
@@ -459,6 +544,13 @@ class FileBrowserViewModel(
         )
         val sorted = applySort(rawItems, newState)
         _uiState.value = newState.copy(items = sorted, isEmpty = sorted.isEmpty())
+        // [fork: files-m16] Remembered for the next time the browser opens.
+        prefs()?.edit()
+            ?.putString(PREF_KEY_SORT_KEY, key.name)
+            ?.putBoolean(PREF_KEY_SORT_ASCENDING, ascending)
+            ?.putBoolean(PREF_KEY_FOLDERS_FIRST, foldersFirst)
+            ?.apply()
+        if (_search.value.filtering) runSearch(debounce = false)
     }
 
     private fun applySort(
@@ -525,7 +617,7 @@ class FileBrowserViewModel(
     /** Select every listed row, or none when all are selected already. */
     fun toggleSelectAll() {
         val current = _selection.value
-        val visible = _uiState.value.items.map { it.file.absolutePath }
+        val visible = shownItems().map { it.file.absolutePath }
         _selection.value = current.copy(active = true, keys = FileSelection.toggleAll(current.keys, visible))
     }
 
@@ -539,7 +631,7 @@ class FileBrowserViewModel(
     fun selectedItems(): List<FileItem> {
         val keys = _selection.value.keys
         if (keys.isEmpty()) return emptyList()
-        return _uiState.value.items.filter { it.file.absolutePath in keys }
+        return shownItems().filter { it.file.absolutePath in keys }
     }
 
     /**
@@ -612,12 +704,11 @@ class FileBrowserViewModel(
 
     /** [items] as download roots, each with its Linux path when the listing has one. */
     internal fun exportRoots(items: List<FileItem>): List<ExportRoot> {
-        val dir = listedLinuxDir()
         return items.map { item ->
             ExportRoot(
                 name = item.name,
                 file = item.file,
-                linuxPath = dir?.let { "${it.trimEnd('/')}/${item.name}" },
+                linuxPath = listedLinuxDirOf(item)?.let { "${it.trimEnd('/')}/${item.name}" },
             )
         }
     }
@@ -767,6 +858,400 @@ class FileBrowserViewModel(
         if (exportJob?.isActive == true) return
         _exportState.value = null
     }
+    // ── [fork: files-m16] Search ─────────────────────────────────────────
+
+    /** The rows on screen: the search results while a query is typed, else the folder. */
+    private fun shownItems(): List<FileItem> {
+        val s = _search.value
+        return if (s.filtering) s.results else _uiState.value.items
+    }
+
+    /** A search hit's folder relative to the folder shown; "" for a normal row. */
+    private fun relDirOf(item: FileItem): String {
+        val s = _search.value
+        return if (s.filtering) s.relDirs[item.file.absolutePath].orEmpty() else ""
+    }
+
+    private fun joinLinux(dir: String?, relDir: String): String? {
+        if (dir == null) return null
+        return if (relDir.isEmpty()) dir else "${dir.trimEnd('/')}/$relDir"
+    }
+
+    /** The folder of [item] as the path bar would show it (search hits live in subfolders). */
+    internal fun displayLinuxDirOf(item: FileItem): String? = joinLinux(_uiState.value.currentLinuxPath, relDirOf(item))
+
+    /** The folder of [item] as PRoot sees it, for bind lookups. */
+    private fun listedLinuxDirOf(item: FileItem): String? = joinLinux(listedLinuxDir(), relDirOf(item))
+
+    fun openSearch() {
+        clearSelection()
+        _search.update { it.copy(active = true) }
+    }
+
+    fun closeSearch() {
+        if (!_search.value.active) return
+        searchGeneration.incrementAndGet()
+        searchJob?.cancel()
+        clearSelection()
+        _search.update { FileSearchUiState(subfolders = it.subfolders) }
+    }
+
+    fun setSearchQuery(query: String) {
+        if (_search.value.query == query) return
+        clearSelection()
+        _search.update { it.copy(active = true, query = query) }
+        runSearch(debounce = true)
+    }
+
+    fun setSearchSubfolders(value: Boolean) {
+        if (_search.value.subfolders == value) return
+        _search.update { it.copy(subfolders = value) }
+        prefs()?.edit()?.putBoolean(PREF_KEY_SEARCH_SUBFOLDERS, value)?.apply()
+        runSearch(debounce = false)
+    }
+
+    /**
+     * Matches in the folder shown appear at once (that listing is in memory);
+     * the subfolders are walked on the IO dispatcher after a short pause, and
+     * a newer query or leaving search abandons the walk.
+     */
+    private fun runSearch(debounce: Boolean) {
+        val generation = searchGeneration.incrementAndGet()
+        searchJob?.cancel()
+        val current = _search.value
+        val matcher = if (current.active) FileSearchMatch.compile(current.query) else null
+        if (matcher == null) {
+            _search.update { it.copy(results = emptyList(), relDirs = emptyMap(), searching = false, stop = SearchStop.NONE) }
+            return
+        }
+        val state = _uiState.value
+        val local = applySort(rawItems.filter { matcher.matches(it.name) }, state)
+        val deep = current.subfolders
+        _search.update {
+            if (generation != searchGeneration.get()) it
+            else it.copy(results = local, relDirs = emptyMap(), searching = deep, stop = SearchStop.NONE)
+        }
+        if (!deep) return
+        val hostPath = currentHostPath
+        val rootLinux = listedLinuxDir()
+        val resolver = bindResolver()
+        val showHidden = state.showHidden
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            if (debounce) kotlinx.coroutines.delay(SEARCH_DEBOUNCE_MS)
+            val root = try {
+                hostPath.toPath().toRealPath().toFile()
+            } catch (_: Exception) {
+                hostPath
+            }
+            val seen = HashSet<String>()
+            local.forEach { seen.add(it.file.absolutePath) }
+            val found = ArrayList<FileItem>()
+            val relDirs = HashMap<String, String>()
+            var lastPublish = System.nanoTime()
+            fun publish(searching: Boolean, stop: SearchStop) {
+                val results = local + found
+                val dirs = HashMap(relDirs)
+                _search.update {
+                    if (generation != searchGeneration.get()) it
+                    else it.copy(results = results, relDirs = dirs, searching = searching, stop = stop)
+                }
+            }
+            val outcome = try {
+                FileSearchWalker.walk(
+                    root = root,
+                    rootLinuxPath = rootLinux,
+                    matcher = matcher,
+                    showHidden = showHidden,
+                    includeRoot = false,
+                    resolveDir = resolver,
+                    isCancelled = { generation != searchGeneration.get() },
+                ) { hit ->
+                    val item = FileItem.from(hit.file)
+                    if (item != null && seen.add(item.file.absolutePath)) {
+                        found.add(item)
+                        relDirs[item.file.absolutePath] = hit.relDir
+                        val now = System.nanoTime()
+                        if (now - lastPublish >= SEARCH_PUBLISH_NANOS) {
+                            lastPublish = now
+                            publish(searching = true, stop = SearchStop.NONE)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                com.openminis.app.logging.AppLogger.warning("FileSearch", "search stopped: ${e.message}")
+                null
+            }
+            if (outcome?.stop != SearchStop.CANCELLED) {
+                publish(searching = false, stop = outcome?.stop ?: SearchStop.NONE)
+            }
+        }
+    }
+
+    /** Opens the folder a search hit is in. */
+    fun showInFolder(item: FileItem) {
+        val rel = relDirOf(item)
+        closeSearch()
+        if (rel.isNotEmpty()) {
+            relativePath = if (relativePath.isEmpty()) rel else "$relativePath/$rel"
+            updatePathComponents()
+        }
+        loadItems()
+    }
+
+    fun refresh() {
+        loadItems()
+    }
+
+    // ── [fork: files-m16] Download choices ───────────────────────────────
+
+    private fun prefs(): android.content.SharedPreferences? =
+        appContext?.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+
+    /** The way the last download was saved, to mark it in the dialog. */
+    internal fun lastDownloadMode(): DownloadMode? = DownloadMode.parse(prefs()?.getString(PREF_KEY_DOWNLOAD_MODE, null))
+
+    internal fun rememberDownloadMode(mode: DownloadMode) {
+        prefs()?.edit()?.putString(PREF_KEY_DOWNLOAD_MODE, mode.name)?.apply()
+    }
+
+    /** Every file of [roots] as its own file in the phone's Downloads (Android 10+). */
+    internal fun saveToDownloads(resolver: android.content.ContentResolver, roots: List<ExportRoot>) {
+        if (exportJob?.isActive == true || roots.isEmpty()) return
+        val kind = ExportKind.DOWNLOADS
+        startExportJob(kind) {
+            val plan = try {
+                FileExportPlanner.plan(roots, bindResolver()) { exportCancelled }
+            } catch (e: ExportCancelledException) {
+                null
+            }
+            when {
+                plan == null -> ExportResult(kind, cancelled = true)
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q ->
+                    FileExporter.saveToDownloads(resolver, plan, { exportCancelled }, progressSink(kind))
+                else -> ExportResult(kind, fatal = "Saving to Downloads needs Android 10 or later")
+            }
+        }
+    }
+
+    // ── [fork: files-m16] New, rename, delete, copy, move, import ────────
+
+    private fun showError(message: String) {
+        _uiState.update { it.copy(errorMessage = message) }
+    }
+
+    /** The folder shown, as a real folder on the host. */
+    private fun currentRealDir(): File {
+        val hostPath = currentHostPath
+        return try {
+            hostPath.toPath().toRealPath().toFile()
+        } catch (_: Exception) {
+            hostPath
+        }
+    }
+
+    /** Why nothing can be written into the folder shown; null when it can. */
+    private fun destinationProblem(): String? {
+        val linux = _uiState.value.currentLinuxPath ?: return null
+        return when {
+            FileBrowserDeletePolicy.isPseudoFs(linux) -> "Nothing can be put into $linux."
+            isInReadOnlyMount(linux) -> "This folder is read-only."
+            else -> null
+        }
+    }
+
+    /**
+     * True for a row that is not deleted, moved or renamed as a whole: a
+     * folder Minis mounts, a folder that holds one, or anything read-only.
+     */
+    private fun isProtected(item: FileItem): Boolean {
+        val linux = FileBrowserDeletePolicy.rowLinuxPath(displayLinuxDirOf(item), item.name) ?: return false
+        val isLink = Files.isSymbolicLink(item.file.toPath())
+        if (FileBrowserDeletePolicy.action(linux, isLink) == FileBrowserDeletePolicy.Action.REFUSE_MOUNT_POINT) return true
+        if (!isLink && item.isDirectory && FileBrowserDeletePolicy.holdsMountPoint(linux)) return true
+        return FileBrowserDeletePolicy.isPseudoFs(linux) || isInReadOnlyMount(linux)
+    }
+
+    fun createEntry(name: String, folder: Boolean) {
+        destinationProblem()?.let { showError(it); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = currentRealDir()
+            val problem = if (folder) FileOps.createFolder(dir, name) else FileOps.createFile(dir, name)
+            if (problem != null) showError(problem)
+            loadItems()
+        }
+    }
+
+    fun renameItem(item: FileItem, newName: String) {
+        if (isProtected(item)) {
+            showError(FileOpsText.keptLine(listOf(item.name)).orEmpty())
+            return
+        }
+        clearSelection()
+        viewModelScope.launch(Dispatchers.IO) {
+            val problem = FileOps.rename(item.file, newName)
+            if (problem != null) showError(problem)
+            loadItems()
+        }
+    }
+
+    /** Raises the confirmation for deleting [items], folders included, and counts what is inside. */
+    fun requestDelete(items: List<FileItem>) {
+        if (items.isEmpty() || opJob?.isActive == true) return
+        val kept = ArrayList<String>()
+        val targets = ArrayList<FileItem>()
+        for (item in items) if (isProtected(item)) kept.add(item.name) else targets.add(item)
+        val preview = DeletePreview(
+            targets = targets,
+            fileCount = targets.count { !it.isDirectory || it.isSymlink },
+            folderCount = targets.count { it.isDirectory && !it.isSymlink },
+            kept = kept,
+            count = null,
+        )
+        _deletePreview.value = preview
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch(Dispatchers.IO) {
+            val count = FileOps.count(targets.map { it.file }) { !isActive }
+            _deletePreview.update { if (it === preview) it.copy(count = count) else it }
+        }
+    }
+
+    fun dismissDelete() {
+        previewJob?.cancel()
+        _deletePreview.value = null
+    }
+
+    fun confirmDelete() {
+        val preview = _deletePreview.value ?: return
+        dismissDelete()
+        clearSelection()
+        if (preview.targets.isEmpty()) return
+        val title = "Deleting " + FileOpsText.items(preview.targets.size)
+        startOp(title) {
+            val failed = ArrayList<String>()
+            for (item in preview.targets) {
+                opProgress(title, item.name, force = true)
+                val action = if (Files.isSymbolicLink(item.file.toPath())) {
+                    FileBrowserDeletePolicy.Action.DELETE_LINK_ONLY
+                } else {
+                    FileBrowserDeletePolicy.Action.DELETE_ITEM
+                }
+                val ok = try {
+                    FileBrowserDeletePolicy.delete(item.file, action)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!ok) failed.add(item.name)
+            }
+            ExportText.deleteProblems(emptyList(), failed)
+        }
+    }
+
+    /** Puts [items] on the browser's clipboard to be pasted into another folder. */
+    fun cutOrCopy(items: List<FileItem>, move: Boolean) {
+        if (items.isEmpty()) return
+        val kept = ArrayList<String>()
+        val files = ArrayList<File>()
+        for (item in items) {
+            val refused = if (move) {
+                isProtected(item)
+            } else {
+                val linux = FileBrowserDeletePolicy.rowLinuxPath(displayLinuxDirOf(item), item.name)
+                linux != null && FileBrowserDeletePolicy.isPseudoFs(linux)
+            }
+            if (refused) kept.add(item.name) else files.add(item.file)
+        }
+        closeSearch()
+        clearSelection()
+        _clipboard.value = if (files.isEmpty()) null else FileClipboard(files, move)
+        FileOpsText.keptLine(kept)?.let { showError(it) }
+    }
+
+    fun clearClipboard() {
+        _clipboard.value = null
+    }
+
+    fun paste() {
+        val clip = _clipboard.value ?: return
+        if (opJob?.isActive == true) return
+        destinationProblem()?.let { showError(it); return }
+        val title = FileOpsText.pasteTitle(clip.move, clip.files.size)
+        startOp(title) {
+            val report = FileOps.transfer(clip.files, currentRealDir(), clip.move, { opCancelled }) { name ->
+                opProgress(title, name, force = false)
+            }
+            if (clip.move || (report.problems.isEmpty() && !report.cancelled)) _clipboard.value = null
+            FileOpsText.transferProblems(report, clip.move)
+        }
+    }
+
+    /** Copies documents picked on the phone into the folder shown. */
+    fun importDocuments(resolver: android.content.ContentResolver, uris: List<android.net.Uri>) {
+        if (uris.isEmpty() || opJob?.isActive == true) return
+        destinationProblem()?.let { showError(it); return }
+        val title = "Importing " + ExportText.files(uris.size)
+        startOp(title) {
+            val report = FileExporter.importDocuments(resolver, uris, currentRealDir(), { opCancelled }) { _, _, name ->
+                opProgress(title, name, force = true)
+            }
+            FileOpsText.importProblems(report.done, report.problems, report.cancelled)
+        }
+    }
+
+    /** Runs [work] off the main thread behind the progress dialog; its result is the problem report, if any. */
+    private fun startOp(title: String, work: () -> String?) {
+        if (opJob?.isActive == true) return
+        opCancelled = false
+        lastOpProgressNanos = 0L
+        _opState.value = FileOpUiState.Running(title, "")
+        opJob = viewModelScope.launch(Dispatchers.IO) {
+            val message = try {
+                work()
+            } catch (e: Throwable) {
+                e.message ?: e.javaClass.simpleName
+            }
+            _opState.value = if (message == null) null else FileOpUiState.Finished(title, message)
+            loadItems()
+        }
+    }
+
+    private fun opProgress(title: String, detail: String, force: Boolean) {
+        val now = System.nanoTime()
+        if (!force && lastOpProgressNanos != 0L && now - lastOpProgressNanos < PROGRESS_INTERVAL_NANOS) return
+        lastOpProgressNanos = now
+        _opState.update { state ->
+            if (state is FileOpUiState.Running) FileOpUiState.Running(title, detail, cancelling = opCancelled) else state
+        }
+    }
+
+    fun cancelOp() {
+        opCancelled = true
+        _opState.update { state -> if (state is FileOpUiState.Running) state.copy(cancelling = true) else state }
+    }
+
+    fun dismissOp() {
+        if (opJob?.isActive == true) return
+        _opState.value = null
+    }
+
+    fun showDetails(item: FileItem) {
+        val path = FileBrowserDeletePolicy.rowLinuxPath(displayLinuxDirOf(item), item.name) ?: item.file.absolutePath
+        val shown = FileDetailsUi(item.name, path, null)
+        _details.value = shown
+        viewModelScope.launch(Dispatchers.IO) {
+            val facts = try {
+                FileOps.details(item.file)
+            } catch (_: Exception) {
+                null
+            }
+            if (facts != null) _details.update { if (it === shown) it.copy(details = facts) else it }
+        }
+    }
+
+    fun dismissDetails() {
+        _details.value = null
+    }
+
+
 
     private fun loadItems() {
         _uiState.value = _uiState.value.copy(isLoading = true)
@@ -798,8 +1283,14 @@ class FileBrowserViewModel(
                     isEmpty = sorted.isEmpty(),
                 )
                 // [fork: files-download] A row that is gone cannot stay selected.
-                val listed = sorted.map { it.file.absolutePath }
-                _selection.update { it.copy(keys = FileSelection.prune(it.keys, listed)) }
+                if (_search.value.filtering) {
+                    // [fork: files-m16] The list on screen is the search result: run it again
+                    // over the fresh listing; the selection there is not tied to this folder.
+                    runSearch(debounce = false)
+                } else {
+                    val listed = sorted.map { it.file.absolutePath }
+                    _selection.update { it.copy(keys = FileSelection.prune(it.keys, listed)) }
+                }
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     items = emptyList(),
@@ -849,6 +1340,15 @@ class FileBrowserViewModel(
 
         /** Key for the "show hidden files" toggle. Persists across app launches. */
         const val PREF_KEY_SHOW_HIDDEN = "file_browser_show_hidden"
+
+        // [fork: files-m16]
+        const val PREF_KEY_SORT_KEY = "file_browser_sort_key"
+        const val PREF_KEY_SORT_ASCENDING = "file_browser_sort_ascending"
+        const val PREF_KEY_FOLDERS_FIRST = "file_browser_folders_first"
+        const val PREF_KEY_SEARCH_SUBFOLDERS = "file_browser_search_subfolders"
+        const val PREF_KEY_DOWNLOAD_MODE = "file_browser_download_mode"
+        private const val SEARCH_DEBOUNCE_MS = 250L
+        private const val SEARCH_PUBLISH_NANOS = 150_000_000L
 
         fun formatDate(timestamp: Long): String {
             return if (timestamp > 0) dateFormatter.format(Date(timestamp)) else "—"

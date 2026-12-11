@@ -397,7 +397,38 @@ internal object FileExportIo {
     }
 }
 
-internal enum class ExportKind { FILE, ZIP, FOLDER, SHARE_ZIP }
+/** [DOWNLOADS]: every file on its own, straight into the phone's Downloads. */
+internal enum class ExportKind { FILE, ZIP, FOLDER, SHARE_ZIP, DOWNLOADS }
+
+/** [fork: files-m16] The ways a download can be saved; the dialog remembers the last one. */
+internal enum class DownloadMode {
+    DOWNLOADS, ZIP, FOLDER, SAVE_AS;
+
+    companion object {
+        /** The stored name back to a mode; null for nothing or something unknown. */
+        fun parse(stored: String?): DownloadMode? = entries.firstOrNull { it.name == stored }
+    }
+}
+
+/**
+ * [fork: files-m16] Where "Save to Downloads" puts a file. A selected file
+ * goes directly into Downloads; a file inside a selected folder keeps its
+ * place under that folder, so `src/a/b.kt` becomes `Download/src/a/b.kt`.
+ * Flattening a folder into Downloads would mix unrelated files and rename the
+ * ones that share a name.
+ */
+internal object DownloadsPaths {
+    /** `Environment.DIRECTORY_DOWNLOADS`, spelled out so this stays plain JVM. */
+    const val DOWNLOADS_DIR = "Download"
+
+    /** MediaStore RELATIVE_PATH for a plan entry [entryPath] (`/`-separated, safe). */
+    fun relativePath(entryPath: String): String {
+        val parent = entryPath.substringBeforeLast('/', "").trim('/')
+        return if (parent.isEmpty()) "$DOWNLOADS_DIR/" else "$DOWNLOADS_DIR/$parent/"
+    }
+
+    fun displayName(entryPath: String): String = entryPath.substringAfterLast('/')
+}
 
 /**
  * How a download ended. [fatal] is the reason it stopped early (destination
@@ -440,10 +471,13 @@ internal object ExportText {
 
     fun title(r: ExportResult): String = when {
         r.cancelled -> "Cancelled"
-        r.fatal != null -> if (r.kind == ExportKind.FOLDER && r.filesSaved > 0) "Stopped early" else "Not saved"
+        r.fatal != null -> if (fileByFile(r.kind) && r.filesSaved > 0) "Stopped early" else "Not saved"
         r.failures.isNotEmpty() || r.skipped.isNotEmpty() -> "Saved with exceptions"
         else -> "Saved"
     }
+
+    /** Kinds that write one document per file, so a stop leaves the finished ones in place. */
+    private fun fileByFile(kind: ExportKind): Boolean = kind == ExportKind.FOLDER || kind == ExportKind.DOWNLOADS
 
     fun summary(r: ExportResult): String {
         val lines = ArrayList<String>()
@@ -451,9 +485,11 @@ internal object ExportText {
             ExportKind.FILE -> "the file"
             ExportKind.ZIP, ExportKind.SHARE_ZIP -> "the zip"
             ExportKind.FOLDER -> "the folder"
+            ExportKind.DOWNLOADS -> "Downloads"
         }
+        val place = if (r.kind == ExportKind.DOWNLOADS) "in Downloads" else "in the folder"
         val stoppedEarly = r.cancelled || r.fatal != null
-        if (stoppedEarly && r.kind != ExportKind.FOLDER) {
+        if (stoppedEarly && !fileByFile(r.kind)) {
             lines.add(if (r.cancelled) "Nothing was saved." else "Could not write $what: ${r.fatal}")
             lines.add(
                 if (r.leftover) "An unfinished file may be left at the destination. Delete it by hand."
@@ -465,8 +501,8 @@ internal object ExportText {
                 else "Stopped after ${files(r.filesSaved)} (${bytes(r.bytesSaved)}): ${r.fatal}",
             )
             lines.add(
-                if (r.leftover) "The files already copied stay in the folder. The one in progress may be left unfinished: delete it by hand."
-                else "The files already copied stay in the folder. The one in progress was removed.",
+                if (r.leftover) "The files already copied stay $place. The one in progress may be left unfinished: delete it by hand."
+                else "The files already copied stay $place. The one in progress was removed.",
             )
         } else {
             val where = when (r.kind) {
@@ -474,6 +510,7 @@ internal object ExportText {
                 ExportKind.ZIP -> " into the zip"
                 ExportKind.SHARE_ZIP -> " into a zip to share"
                 ExportKind.FOLDER -> " to the folder"
+                ExportKind.DOWNLOADS -> " to Downloads"
             }
             lines.add("Saved ${files(r.filesSaved)} (${bytes(r.bytesSaved)})$where.")
         }
