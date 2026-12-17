@@ -4283,6 +4283,10 @@ fun ChatScreen(
                 var flatItems by remember(sessionId) {
                     mutableStateOf<List<FlatChatItem>>(emptyList())
                 }
+                // Derived from flatItems off-main in the flatten effect
+                // below and published with it (see ChatRowDerived): rows
+                // read key strings, not the whole list state.
+                val rowDerived = remember(sessionId) { ChatRowDerivedState() }
                 // [T-android-stream-grow-reveal] Spots live-reply rows that
                 // appear while following; see the flatten pass below.
                 val growRevealTracker = remember(sessionId) { StreamGrowRevealTracker() }
@@ -4494,11 +4498,19 @@ fun ChatScreen(
                             chatSearch.onRows(builtRows)
                             // [T-port-fold-tools] Fold runs of consecutive tool
                             // calls into "Ran N tools" rows. Off: the same list.
-                            flatItems = toolFold.fold(
+                            val foldedRows = toolFold.fold(
                                 builtRows,
                                 msgs,
                                 if (stream.isEmpty()) emptyList() else streamingOverlaySubset(msgs, stream),
                             )
+                            // The O(rows) derived maps/keys, off-main, then
+                            // published with the rows they describe so a row
+                            // never compares against another publish's keys.
+                            val derived = withContext(Dispatchers.Default) {
+                                chatRowDerived(foldedRows, rowDerived.current)
+                            }
+                            flatItems = foldedRows
+                            rowDerived.publish(derived)
                             // [T-user-ask-resolved-expand] A fold row the user just
                             // tapped stays where it was: its position is requested
                             // for the same remeasure that applies the new rows.
@@ -4748,30 +4760,6 @@ fun ChatScreen(
                     is FlatChatItem.AssistantUsage -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantLegacyContent -> grayedMap[originalMessageId(messageId)] == true
                 }
-                // [T-android-message-actions] messageId -> the turn's full markdown,
-                // for the copy action under a finished reply. Taken from the flat items
-                // because that is exactly what is on screen (each text item carries the
-                // message's joined markdown), and built once per list rather than per row.
-                val assistantTurnText = remember(flatItems) {
-                    flatItems.mapNotNull { flat ->
-                        when (flat) {
-                            is FlatChatItem.AssistantText ->
-                                originalMessageId(flat.messageId) to flat.messageMarkdown
-                            is FlatChatItem.AssistantMarkdownBlock ->
-                                originalMessageId(flat.messageId) to flat.messageMarkdown
-                            is FlatChatItem.AssistantLegacyContent ->
-                                originalMessageId(flat.messageId) to flat.messageMarkdown
-                            else -> null
-                        }
-                    }.toMap()
-                }
-                // [T-android-copy-scope-cheap] How many text BLOCKS each turn has — a count,
-                // cheap enough for every frame (and every streaming token, which rebuilds
-                // the row list). The answer TEXT is joined in the click handlers below,
-                // where it costs one allocation per tap instead of one per frame.
-                val textBlockCounts = remember(flatItems) {
-                    textBlockCountPerMessage(flatItems) { originalMessageId(it) }
-                }
                 val lastAssistantMessageId = remember(messages) {
                     messages.lastOrNull { it.role == "assistant" }?.id
                 }
@@ -4780,11 +4768,6 @@ fun ChatScreen(
                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("message", text))
                 }
-                // [PAR-261115-01] The last message's latest tool row: only its
-                // capsules can give way to the trailing thumbnail (iOS
-                // FIX-261115-16). A new tool row, or a reply / prompt after it,
-                // moves or clears it on the next flatten.
-                val latestToolRowKey = remember(flatItems) { PreviewTuckRule.latestToolRowKey(flatItems) }
                 // [T-android-stream-grow-reveal] The reply whose rows glide
                 // open over 0.2 s while it streams (see StreamGrowReveal.kt).
                 val growLiveMessageId = if (isStreaming) {
@@ -5122,7 +5105,7 @@ fun ChatScreen(
                         // onPlaced is the moment the user actually sees
                         // content. SideEffect fires on first composition
                         // (before measure); onPlaced fires after layout.
-                        if (item == flatItems.lastOrNull()) {
+                        if (item.key == rowDerived.newestKey) {
                             androidx.compose.runtime.SideEffect {
                                 // [T-android-jankdiag] Counted, not logged.
                                 com.openminis.app.diagnostics.JankDiag.onNewestRowRecompose()
@@ -5178,10 +5161,10 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        val isNewestItem = item == flatItems.lastOrNull()
-                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems)
+                        val isNewestItem = item.key == rowDerived.newestKey
+                        val isTuckTail = item.key == rowDerived.tuckTailKey
                         // [PAR-261115-01] Only this row's capsules can give way to the thumbnail.
-                        val isLatestToolRow = item.key == latestToolRowKey
+                        val isLatestToolRow = item.key == rowDerived.latestToolRowKey
                         val growOwner = if (growLiveMessageId == null) null else item.growOwnerMessageId()
                         // [#443] Outermost, so it sees the height the list
                         // places (including the grow glide's).
@@ -5725,7 +5708,7 @@ fun ChatScreen(
                                 // reads like it takes what is highlighted. Copying the
                                 // joined turn behind a plain "Copy" is what made a
                                 // selected paragraph come back as `a` + tool cards + `b`.
-                                val turnText = assistantTurnText[msgId].orEmpty()
+                                val turnText = rowDerived.assistantTurnText[msgId].orEmpty()
                                 // A cheap question for the label; every piece of text is
                                 // resolved in the click handlers below.
                                 val hasSelection = selectionController.hasSelectionIn(msgId)
@@ -5733,7 +5716,7 @@ fun ChatScreen(
                                 // reply): two copy buttons that take the same thing would be
                                 // noise. Several blocks is an agent turn, where "the answer"
                                 // and "the whole turn" genuinely differ.
-                                val multiBlock = (textBlockCounts[msgId] ?: 0) > 1
+                                val multiBlock = (rowDerived.textBlockCounts[msgId] ?: 0) > 1
                                 MessageActionRow(
                                     modifier = Modifier.padding(top = 2.dp),
                                     actions = buildList {
