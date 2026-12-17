@@ -471,7 +471,13 @@ class TodoListTest {
         // Prompt cache: the list reaches the model through tool results only.
         assertFalse(ProductionSources.read("agent/CodingPrompt.kt").contains("TodoStore"))
         assertFalse("the view model must not read the list back into a prompt", vm.contains("TodoStore.lists"))
-        assertFalse("the view model must not read the list back into a prompt", vm.contains("TodoStore.get("))
+        // [fork: dsh compaction] One sanctioned read: the compaction
+        // summarizer input gets the live list verbatim so State survives.
+        // It must stay out of the per-turn system prompt (cache) — exactly
+        // one TodoStore.get, inside generateCompactSummaryWithSplitting.
+        assertEquals(1, vm.split("TodoStore.get(").size - 1)
+        val compactFn = vm.indexOf("private suspend fun generateCompactSummaryWithSplitting(")
+        assertTrue(vm.indexOf("TodoStore.get(") > compactFn)
     }
 
     @Test
