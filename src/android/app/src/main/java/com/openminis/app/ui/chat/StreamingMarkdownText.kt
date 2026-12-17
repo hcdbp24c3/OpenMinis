@@ -75,6 +75,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -357,6 +358,99 @@ private fun inlineCodeBand(
     )
 }
 
+/** One character of an inline-code span, as laid out. */
+internal data class InlineCodeCharBox(
+    val chip: Int,
+    val line: Int,
+    val box: Rect,
+    val baseline: Float,
+)
+
+/**
+ * Merge per-character boxes into one chip rect per (chip, line): a wrapped
+ * chip gets one rect per line it covers, two chips on one line stay two
+ * rects, and zero-width boxes (soft line breaks) contribute no edge.
+ * Encounter order is kept.
+ */
+internal fun mergeInlineCodeChipRects(
+    chars: List<InlineCodeCharBox>,
+    aboveBaseline: Float,
+    belowBaseline: Float,
+): List<Rect> {
+    val byChipLine = LinkedHashMap<Pair<Int, Int>, MutableList<InlineCodeCharBox>>()
+    for (c in chars) byChipLine.getOrPut(c.chip to c.line) { mutableListOf() }.add(c)
+    val out = ArrayList<Rect>(byChipLine.size)
+    for (group in byChipLine.values) {
+        var left = Float.POSITIVE_INFINITY
+        var right = Float.NEGATIVE_INFINITY
+        for (c in group) {
+            if (c.box.width <= 0f) continue
+            if (c.box.left < left) left = c.box.left
+            if (c.box.right > right) right = c.box.right
+        }
+        if (!left.isFinite() || right <= left) continue
+        val baseline = group.first().baseline
+        out.add(Rect(left, baseline - aboveBaseline, right, baseline + belowBaseline))
+    }
+    return out
+}
+
+/**
+ * The inline-code chip rects of one laid-out text, computed once per layout.
+ * This used to run in drawBehind: every re-record of a row (each scroll
+ * frame its layer re-recorded) re-fetched the annotations and walked
+ * getBoundingBox per character per chip. The rects only change when the
+ * layout does, so MdText computes them in onTextLayout and draw only
+ * paints the cached list.
+ */
+private fun computeInlineCodeChipRects(
+    result: TextLayoutResult,
+    band: InlineCodeBand,
+): List<Rect> {
+    // Guard against stale layout during streaming: maxLines can clip the
+    // tail. Clamp all offsets/line indices to the layout's actual extents
+    // before calling get*Line* APIs - otherwise getLineStart(lineCount)
+    // throws IllegalArgumentException (see #StreamingMd crash on Pixel).
+    val laidOut = result.layoutInput.text
+    val maxOffset = laidOut.text.length
+    val lineCount = result.lineCount
+    if (maxOffset == 0 || lineCount == 0) return emptyList()
+    val chars = ArrayList<InlineCodeCharBox>()
+    val annotations = laidOut.getStringAnnotations("inline_code", 0, laidOut.length)
+    for ((chip, ann) in annotations.withIndex()) {
+        val startOffset = ann.start.coerceIn(0, maxOffset)
+        val endOffset = ann.end.coerceIn(0, maxOffset)
+        if (endOffset <= startOffset) continue
+        val startLine = result.getLineForOffset(startOffset).coerceIn(0, lineCount - 1)
+        val endLine = result.getLineForOffset(endOffset - 1).coerceIn(0, lineCount - 1)
+        if (endLine < startLine) {
+            android.util.Log.d(
+                "StreamingMd",
+                "skip inline_code: endLine<startLine annStart=${ann.start} annEnd=${ann.end} " +
+                    "clamped=[$startOffset,$endOffset) lineCount=$lineCount maxOffset=$maxOffset"
+            )
+            continue
+        }
+        for (line in startLine..endLine) {
+            val lineStart = if (line == startLine) startOffset else result.getLineStart(line)
+            val lineEnd = if (line == endLine) endOffset else result.getLineEnd(line)
+            if (lineEnd <= lineStart) continue
+            // T299: per-character getBoundingBox, merged by
+            // mergeInlineCodeChipRects. getPathForRange(lineStart,
+            // lineEnd).getBounds() regressed when an inline code span
+            // contains a space inside CJK prose: zero-width sub-paths at
+            // run boundaries expanded the union behind the surrounding
+            // prose. Per-character boxes are immune - each is one
+            // character's tight rectangle.
+            val baseline = result.getLineBaseline(line)
+            for (offset in lineStart until lineEnd) {
+                chars.add(InlineCodeCharBox(chip, line, result.getBoundingBox(offset), baseline))
+            }
+        }
+    }
+    return mergeInlineCodeChipRects(chars, band.aboveBaseline, band.belowBaseline)
+}
+
 /** Text composable that draws rounded-rect backgrounds for inline code spans. */
 /**
  * [FEAT-261105-14] The direction a Markdown block's own text gives it
@@ -415,6 +509,11 @@ private fun MdText(
     // frame, and a text/size change already invalidates this node's draw, so
     // the drawBehind lambdas always see the current result when they run.
     val layoutResultHolder = remember { arrayOfNulls<androidx.compose.ui.text.TextLayoutResult>(1) }
+    // Inline-code chip rects for the current layout, computed in
+    // onTextLayout (see computeInlineCodeChipRects) and only painted in
+    // draw. Plain holders, like the layout result: no snapshot state.
+    val inlineCodeRectsHolder = remember { arrayOfNulls<List<Rect>>(1) }
+    val inlineCodeBandHolder = remember { arrayOfNulls<InlineCodeBand>(1) }
     // Composition only needs to know when the layout changed in a way the
     // selection shard cares about: different text, size, or line count.
     // Identical re-layouts (same text, same geometry) do not bump it.
@@ -694,12 +793,20 @@ private fun MdText(
         onTextLayout = { result ->
             val prev = layoutResultHolder[0]
             layoutResultHolder[0] = result
-            if (prev == null ||
+            val layoutChanged = prev == null ||
                 prev.layoutInput.text !== result.layoutInput.text ||
                 prev.size != result.size ||
                 prev.lineCount != result.lineCount
-            ) {
+            if (layoutChanged) {
                 layoutGen++
+            }
+            if (layoutChanged || inlineCodeBandHolder[0] !== inlineCodeBand) {
+                inlineCodeBandHolder[0] = inlineCodeBand
+                inlineCodeRectsHolder[0] = if (hasInlineCodeAnnotation) {
+                    computeInlineCodeChipRects(result, inlineCodeBand)
+                } else {
+                    emptyList()
+                }
             }
             if (tuckNode != null) previewTuck?.textLaidOut()
         },
@@ -730,75 +837,17 @@ private fun MdText(
                 }
             }
             .drawBehind {
-            val result = layoutResultHolder[0] ?: return@drawBehind
-            // Guard against stale layout during streaming: the AnnotatedString `text`
-            // in the closure can be one recomposition ahead of the laid-out text in
-            // `result`, and maxLines can clip the tail. Clamp all offsets/line indices
-            // to the layout's actual extents before calling get*Line* APIs — otherwise
-            // getLineStart(lineCount) throws IllegalArgumentException and crashes the
-            // draw phase (see #StreamingMd crash on Pixel).
-            val laidOutText = result.layoutInput.text.text
-            val maxOffset = laidOutText.length
-            val lineCount = result.lineCount
-            if (maxOffset == 0 || lineCount == 0) return@drawBehind
-            val annotations = text.getStringAnnotations("inline_code", 0, text.length)
-            for (ann in annotations) {
-                val startOffset = ann.start.coerceIn(0, maxOffset)
-                val endOffset = ann.end.coerceIn(0, maxOffset)
-                if (endOffset <= startOffset) continue
-                val startLine = result.getLineForOffset(startOffset).coerceIn(0, lineCount - 1)
-                val endLine = result.getLineForOffset(endOffset - 1).coerceIn(0, lineCount - 1)
-                if (endLine < startLine) {
-                    android.util.Log.d(
-                        "StreamingMd",
-                        "skip inline_code: endLine<startLine annStart=${ann.start} annEnd=${ann.end} " +
-                            "clamped=[$startOffset,$endOffset) lineCount=$lineCount maxOffset=$maxOffset"
-                    )
-                    continue
-                }
-                for (line in startLine..endLine) {
-                    val lineStart = if (line == startLine) startOffset else result.getLineStart(line)
-                    val lineEnd = if (line == endLine) endOffset else result.getLineEnd(line)
-                    if (lineEnd <= lineStart) continue
-                    // T299: walk per-character via getBoundingBox and take
-                    // min(left)/max(right) directly. T265 used
-                    // getPathForRange(lineStart, lineEnd).getBounds() which
-                    // was correct for bidi-pure runs but regressed when an
-                    // inline code span itself contains an internal space and
-                    // sits inside CJK prose (e.g. prose like "put it next to
-                    // `Hermes Agent notes.md` and `Minis tutorial.md`"). The
-                    // path returned for that range can include zero-width
-                    // sub-paths at run boundaries; getBounds()'s union then
-                    // expands left to a coordinate from a sibling run, which
-                    // ends up painted behind the surrounding prose instead
-                    // of the code. Per-character boxes are immune to that
-                    // because each box is a single character's tight
-                    // rectangle. iOS uses fillBackgroundRectArray which has
-                    // the same per-glyph guarantee.
-                    var left = Float.POSITIVE_INFINITY
-                    var right = Float.NEGATIVE_INFINITY
-                    for (offset in lineStart until lineEnd) {
-                        val box = result.getBoundingBox(offset)
-                        // getBoundingBox returns a 0-width rect for offsets
-                        // that fall on a soft line break; skip those so the
-                        // accumulator doesn't pick up a stray edge.
-                        if (box.width <= 0f) continue
-                        if (box.left < left) left = box.left
-                        if (box.right > right) right = box.right
-                    }
-                    if (!left.isFinite() || right <= left) continue
-                    val baseline = result.getLineBaseline(line)
-                    val top = baseline - inlineCodeBand.aboveBaseline
-                    val bottom = baseline + inlineCodeBand.belowBaseline
+                // Cached per layout (onTextLayout): painting only.
+                val rects = inlineCodeRectsHolder[0] ?: return@drawBehind
+                for (rect in rects) {
                     drawRoundRect(
                         color = inlineCodeBg,
-                        topLeft = androidx.compose.ui.geometry.Offset(left, top),
-                        size = androidx.compose.ui.geometry.Size(right - left, bottom - top),
+                        topLeft = rect.topLeft,
+                        size = rect.size,
                         cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
                     )
                 }
-            }
-        },
+            },
     )
 }
 
@@ -1124,7 +1173,16 @@ private fun isFenceFragment(fragment: String): Boolean {
  * live streaming tail keeps fine-grained fragments so only the trailing
  * paragraph re-parses per token (Pattern A jank optimization).
  */
-fun coalesceMarkdownFragments(fragments: List<String>, maxChars: Int = 2000): List<String> {
+/**
+ * The frozen-row budget: a merged row is measured and composed whole when
+ * it enters the viewport, so its size is the scroll granularity. 900 chars
+ * is roughly a screenful of prose - small enough that one row entering
+ * cannot stall a scroll frame, large enough that a long reply is still a
+ * handful of rows, not dozens. (Was 2000: two-plus screens per row.)
+ */
+internal const val FROZEN_FRAGMENT_MAX_CHARS = 900
+
+fun coalesceMarkdownFragments(fragments: List<String>, maxChars: Int = FROZEN_FRAGMENT_MAX_CHARS): List<String> {
     if (fragments.size <= 1) return fragments
     val out = ArrayList<String>(fragments.size)
     val acc = StringBuilder()
@@ -4097,6 +4155,28 @@ internal object TableHScrollStates {
 }
 
 /**
+ * Measured widths of unbreakable table words, by word + style + density.
+ * A table re-measures every cell's longest word whenever its rows change
+ * (each streaming publish of a growing table, each re-entry); the words
+ * themselves rarely change. Bounded LRU, pure Kotlin like
+ * [TableHScrollStates] so it is unit-tested on the JVM.
+ */
+internal object TableUnbreakableWidthCache {
+    private const val MAX_ENTRIES = 512
+
+    private val widths = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>): Boolean =
+            size > MAX_ENTRIES
+    }
+
+    fun widthPx(key: String, measure: () -> Int): Int =
+        synchronized(widths) { widths.getOrPut(key, measure) }
+
+    internal fun clearForTest() = synchronized(widths) { widths.clear() }
+    internal fun sizeForTest(): Int = synchronized(widths) { widths.size }
+}
+
+/**
  * [T-multi-select-share] Receives a table's natural width in dp — every column at
  * its single-line width, the width TableColumnPlanner's NATURAL plan needs — when the
  * table measures. Provided only by the share export (adaptive table width); a probe
@@ -4147,6 +4227,12 @@ private fun RenderTable(block: MdBlock.Table) {
     val context = LocalContext.current
     val tableScope = rememberCoroutineScope()
     val tableGraphicsLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    // Copy Table Image captures on demand: the flag is read in the table's
+    // draw, so setting it re-records exactly one frame into the layer and
+    // completes the waiter. Recording every draw (the old way) re-recorded
+    // the whole table into a GraphicsLayer on every scroll frame.
+    val tableCaptureRequested = remember { mutableStateOf(false) }
+    val tableCaptureDone = remember { arrayOfNulls<kotlinx.coroutines.CompletableDeferred<Unit>>(1) }
     val tableCopiedToast = stringResource(R.string.markdown_table_copied_toast)
     val tableImageCopiedToast = stringResource(R.string.markdown_table_image_copied_toast)
     val tableImageCopyFailedToast = stringResource(R.string.markdown_table_image_copy_failed_toast)
@@ -4182,6 +4268,14 @@ private fun RenderTable(block: MdBlock.Table) {
                 copyTableImage = {
                     tableScope.launch {
                         try {
+                            val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                            tableCaptureDone[0] = done
+                            tableCaptureRequested.value = true
+                            // The next draw records the layer and completes
+                            // this; a table that is not being drawn times
+                            // out into the failure toast instead of hanging.
+                            kotlinx.coroutines.withTimeoutOrNull(2_000) { done.await() }
+                                ?: throw IllegalStateException("table capture timed out")
                             val imageBitmap = tableGraphicsLayer.toImageBitmap()
                             val androidBitmap = imageBitmap.asAndroidBitmap()
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -4236,16 +4330,23 @@ private fun RenderTable(block: MdBlock.Table) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
                 .border(1.dp, colors.tableBorder, RoundedCornerShape(6.dp))
-                // Record this draw pass into the GraphicsLayer so Copy Table
-                // Image can materialise the styled table (cells, borders, header
-                // shading, inline code) via toImageBitmap() — drawLayer also
-                // renders the recorded content as the visible output. Wraps the
-                // bordered frame so the captured bitmap includes the border. For
-                // a table wider than the viewport this captures the visible
-                // (scrolled) frame, matching what the user sees on screen.
+                // Copy Table Image materialises the styled table (cells,
+                // borders, header shading, inline code) via toImageBitmap().
+                // The layer records only on the frame after a copy request
+                // (see tableCaptureRequested), not every draw. Wraps the
+                // bordered frame so the captured bitmap includes the border.
+                // For a table wider than the viewport this captures the
+                // visible (scrolled) frame, matching what the user sees.
                 .drawWithContent {
-                    tableGraphicsLayer.record { this@drawWithContent.drawContent() }
-                    drawLayer(tableGraphicsLayer)
+                    if (tableCaptureRequested.value) {
+                        tableGraphicsLayer.record { this@drawWithContent.drawContent() }
+                        drawLayer(tableGraphicsLayer)
+                        tableCaptureRequested.value = false
+                        tableCaptureDone[0]?.complete(Unit)
+                        tableCaptureDone[0] = null
+                    } else {
+                        drawContent()
+                    }
                 }
                 .horizontalScroll(tableHScroll),
         ) {
@@ -4271,12 +4372,16 @@ private fun RenderTable(block: MdBlock.Table) {
                     val plain = MarkdownParseCaches.inline(cells.getOrElse(colIdx) { "" }, colors).text
                     val word = TableColumnPlanner.longestUnbreakableRun(plain) ?: continue
                     val bold = rowIndex == 0 && block.headers.isNotEmpty()
-                    val px = textMeasurer.measure(
-                        word,
-                        TextStyle(fontSize = cellFontSize, fontWeight = if (bold) FontWeight.SemiBold else null),
-                        softWrap = false,
-                        maxLines = 1,
-                    ).size.width
+                    val px = TableUnbreakableWidthCache.widthPx(
+                        "$bold|${cellFontSize.value}|${tableDensity.density}|${tableDensity.fontScale}|$word",
+                    ) {
+                        textMeasurer.measure(
+                            word,
+                            TextStyle(fontSize = cellFontSize, fontWeight = if (bold) FontWeight.SemiBold else null),
+                            softWrap = false,
+                            maxLines = 1,
+                        ).size.width
+                    }
                     widest = maxOf(widest, with(tableDensity) { px.toDp().value } + TABLE_CELL_PAD_H_DP * 2 + 4f)
                 }
                 widest

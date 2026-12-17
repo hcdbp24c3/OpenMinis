@@ -992,7 +992,7 @@ internal fun buildFlatChatItems(
                         //
                         // The guard (LargeContentGuard / shouldCollapse) runs
                         // per FlatChatItem, but for assistant text the items
-                        // are post-split fragments capped at 2000 chars by
+                        // are post-split fragments capped at 900 chars by
                         // coalesceMarkdownFragments — so for ordinary prose
                         // nothing reaching it was ever large enough and the
                         // protection never engaged, no matter how big the
@@ -1026,7 +1026,7 @@ internal fun buildFlatChatItems(
                         }
                         val rawFragments = splitMarkdownIntoBlockTexts(block.content)
                         // [T-android-row-keys-stable] Whether a message's text
-                        // is one row per paragraph or merged into ~2000-char
+                        // is one row per paragraph or merged into ~900-char
                         // chunks depends ONLY on the message itself, never on
                         // the messages after it.
                         //
