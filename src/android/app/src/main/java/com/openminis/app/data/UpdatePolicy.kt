@@ -6,7 +6,10 @@ package com.openminis.app.data
  * an automatic check may run, and whether a badge shows. No Android, no I/O -
  * [UpdateChecker] and [UpdateStateStore] feed it and act on the answers.
  *
- * Distribution rules (spec, final revision - one repo, OpenMinis/OpenMinis):
+ * Distribution rules (upstream spec, final revision - one repo; this fork
+ * points it at hcdbp24c3/OpenMinis and publishes every default-branch build
+ * to the rolling `android-latest` prerelease, eligible on both channels -
+ * see [eligible]):
  *  - stable: tag `X.Y` (patch `X.Y.Z`, never `X.Y.0`), not a prerelease;
  *  - beta: a prerelease tagged `0-beta-build<N>`, titled
  *    `Android 1.16-beta.3 (build 31)`. Clients 1.12-1.15 ignore the
@@ -188,15 +191,23 @@ object UpdatePolicy {
         return apks.firstOrNull { abiOf(it) == null }
     }
 
+    /** [fork-ota] The fork's rolling prerelease tag, republished every default-branch build. */
+    const val FORK_ROLLING_TAG = "android-latest"
+
     /**
      * Whether [release] may be offered to [channel] at all:
      *  - drafts and the legacy `-preview` releases never;
+     *  - [fork-ota] the fork's rolling `android-latest` prerelease on BOTH
+     *    channels - it is the only release this fork publishes, and installs
+     *    that stored the stable channel before the fork took over OTA must
+     *    still see it (the build number then decides, see [isNewer]);
      *  - stable: only a non-prerelease that is not a beta by tag;
      *  - beta: everything else (betas and stables; the build number then
      *    decides, which leaves out the pre-build history - see [isNewer]).
      */
     fun eligible(release: Release, channel: Channel): Boolean {
         if (release.draft || isLegacyPreview(release.tag)) return false
+        if (release.tag.trim().equals(FORK_ROLLING_TAG, ignoreCase = true)) return true
         return when (channel) {
             Channel.STABLE -> !release.prerelease && !isBetaTag(release.tag) && !isBetaName(release.tag)
             Channel.BETA -> true

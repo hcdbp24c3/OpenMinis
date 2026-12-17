@@ -35,6 +35,15 @@ fun statsBuildValue(name: String): String =
     ((findProperty(name) as String?) ?: System.getenv(name) ?: "")
         .trim().replace("\\", "\\\\").replace("\"", "\\\"")
 
+// [fork-ota] Upstream's build counter for the synced version. Local builds
+// keep it as-is; CI overrides versionCode via MINIS_VERSION_CODE with
+// baseVersionCode * 1000 + github.run_number (see build-apk.yml), so every
+// fork CI build is strictly newer than the previous one and the in-app
+// updater can offer it. The formula stays monotonic across upstream syncs:
+// run_number only grows, and a base bump adds another 1000.
+val baseVersionCode = 48
+val forkVersionCode = System.getenv("MINIS_VERSION_CODE")?.trim()?.toIntOrNull()
+
 android {
     namespace = "com.openminis.app"
     // [T-android-dynamic-island] Bumped 35→36 so the Android 16 (Baklava)
@@ -49,7 +58,7 @@ android {
         applicationId = "com.openminis.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 48
+        versionCode = forkVersionCode ?: baseVersionCode
         versionName = "1.16-beta.10"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -77,7 +86,13 @@ android {
         // prerelease flag and cut a tag at its first '-') see them as version
         // 0 and never offer them. UPDATE_CHANNEL is the channel a fresh
         // install starts on; the user can switch to beta in About.
-        buildConfigField("String", "RELEASE_REPO", "\"OpenMinis/OpenMinis\"")
+        // [fork-ota] This fork checks its OWN repo, not upstream: upstream
+        // stable releases are a different package (.ci suffix here) and
+        // would strip every fork feature. CI publishes each default-branch
+        // build to the rolling `android-latest` prerelease with a
+        // protocol-named asset; UpdatePolicy lets that tag through on both
+        // channels, since existing installs may have stable stored.
+        buildConfigField("String", "RELEASE_REPO", "\"hcdbp24c3/OpenMinis\"")
         buildConfigField("String", "UPDATE_CHANNEL", "\"stable\"")
 
         // [FEAT-261115-06] Usage statistics; empty unless the build injects them.
