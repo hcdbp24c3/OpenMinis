@@ -3546,6 +3546,16 @@ class ProviderRepository(private val context: Context) {
                     // [OpenMinis#438] Additive; older builds and iOS ignore it.
                     if (entry.baseModel.limitsReportedByEndpoint == true) put("limitsReportedByEndpoint", true)
                     entry.baseModel.supportsReasoning?.let { put("supportsReasoning", it) }
+                    // [T-thinking-efforts-from-api] (fork) Additive; older
+                    // builds and iOS ignore both keys. Without them a
+                    // shared/imported provider lost the endpoint-declared
+                    // tiers until the next model-list refresh.
+                    entry.baseModel.reasoningEffortValues?.takeIf { it.isNotEmpty() }?.let {
+                        put("reasoningEffortValues", JSONArray(it))
+                    }
+                    if (entry.baseModel.reasoningEffortsReportedByEndpoint == true) {
+                        put("reasoningEffortsReportedByEndpoint", true)
+                    }
                     entry.baseModel.interleavedReasoningField?.let { put("interleavedReasoningField", it) }
                     // [T-provider-export-model-overrides] Serialize the FULL
                     // ModelOverrides layer, not just displayName/maxOutputTokens.
@@ -4086,6 +4096,16 @@ class ProviderRepository(private val context: Context) {
                 val contextWindow = if (m.has("contextWindow")) m.optInt("contextWindow").takeIf { it > 0 } else null
                 val maxOutputTokens = if (m.has("maxOutputTokens")) m.optInt("maxOutputTokens").takeIf { it > 0 } else null
                 val supportsReasoning = if (m.has("supportsReasoning")) m.optBoolean("supportsReasoning") else null
+                // [T-thinking-efforts-from-api] (fork) Symmetric with the
+                // export above; absent keys stay null (old exports).
+                val reasoningEffortValues = m.optJSONArray("reasoningEffortValues")?.let { arr ->
+                    buildList {
+                        for (j in 0 until arr.length()) {
+                            arr.optString(j, "").trim().lowercase()
+                                .takeIf { it.isNotEmpty() }?.let { add(it) }
+                        }
+                    }.takeIf { it.isNotEmpty() }
+                }
                 val interleavedReasoningField = m.optString("interleavedReasoningField", "").ifEmpty { null }
                 // [T-provider-export-model-overrides] Restore baseModel
                 // modalities. Android-native list fields win when present;
@@ -4100,6 +4120,11 @@ class ProviderRepository(private val context: Context) {
                     maxOutputTokens = maxOutputTokens,
                     limitsReportedByEndpoint = if (m.optBoolean("limitsReportedByEndpoint", false)) true else null,
                     supportsReasoning = supportsReasoning,
+                    reasoningEffortValues = reasoningEffortValues,
+                    reasoningEffortsReportedByEndpoint = if (
+                        reasoningEffortValues != null &&
+                        m.optBoolean("reasoningEffortsReportedByEndpoint", false)
+                    ) true else null,
                     interleavedReasoningField = interleavedReasoningField,
                     inputModalities = baseIn,
                     outputModalities = baseOut,

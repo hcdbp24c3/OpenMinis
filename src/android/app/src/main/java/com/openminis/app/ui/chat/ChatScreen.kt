@@ -308,6 +308,7 @@ import com.openminis.app.data.model.ProviderConfig
 import com.openminis.app.data.model.ProviderType
 import com.openminis.app.data.model.RoutingStrategy
 import com.openminis.app.data.model.ThinkingLevel
+import com.openminis.app.provider.defaultThinkingLevel
 import com.openminis.app.agent.jobs.AgentJobRegistry
 import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.data.repository.MemoryRepository
@@ -6565,7 +6566,11 @@ fun ChatScreen(
                                                 }
                                             } else if (thinkingSupported) {
                                                 it.clickable {
-                                                    val newLevel = if (thinkingLevelState.isEnabled) ThinkingLevel.OFF else ThinkingLevel.MEDIUM
+                                                    // [T-thinking-efforts-from-api] (fork) Toggle on
+                                                    // lands on a declared tier, not a MEDIUM the
+                                                    // wire clamp would snap to "none".
+                                                    val newLevel = if (thinkingLevelState.isEnabled) ThinkingLevel.OFF
+                                                    else defaultThinkingLevel(viewModel.availableThinkingLevels)
                                                     viewModel.setThinkingLevel(newLevel)
                                                 }
                                             } else it

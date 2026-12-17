@@ -639,6 +639,12 @@ data class ModelEntry(
          */
         fun withCurrentEffortTiers(model: LLMModel): LLMModel {
             if (model.provider == "GitHub Copilot") return model
+            // [T-thinking-efforts-from-api] (fork) Same authority rule for a
+            // gateway that declared its own effort tiers in /v1/models: the
+            // endpoint's ladder stands, the catalog overlay must not widen
+            // or narrow it at read time. (Limits-only endpoint reports do
+            // not set this flag, so their catalog tiers still stay fresh.)
+            if (model.reasoningEffortsReportedByEndpoint == true) return model
             val current = com.openminis.app.provider.ModelsDevApi.currentEffortDeclaration(model) ?: return model
             val values = current.values ?: model.reasoningEffortValues
             val noTiers = if (current.declaresNoTiers) true else model.declaresNoEffortTiers

@@ -21,13 +21,28 @@ data class LLMModel(
     val interleavedReasoningField: String? = null,
     // [T-reasoning-effort-data-driven] Effort tiers this model accepts, from the
     // models.dev `reasoning_options` entry of type `effort` (e.g. ["high","max"]
-    // for zhipuai glm-5.2). Mirrors iOS LLMModel.reasoningEffortValues.
+    // for zhipuai glm-5.2) — or, when [reasoningEffortsReportedByEndpoint], from
+    // the provider's own /v1/models answer. Mirrors iOS
+    // LLMModel.reasoningEffortValues.
     //
     // Presence (non-null, non-empty) means "controlled by reasoning_effort" and
     // replaces the old hardcoded deepseek/glm/kimi/minimax skip list; the
     // contents are the ALLOWED tiers, which the request builder clamps onto
     // (the catalog's sets vary: ["low","medium","high"], ["high","max"], …).
     val reasoningEffortValues: List<String>? = null,
+    // [T-thinking-efforts-from-api] (fork) True when [reasoningEffortValues]
+    // was read from the provider's own /v1/models entry (`reasoning_efforts`
+    // and friends — see OpenAIModelsApi.reportedReasoningEfforts) rather than
+    // the models.dev catalog. Endpoint-reported tiers are authoritative for
+    // that endpoint: catalog enrichment (ModelsDevApi.applyDevData) and the
+    // read-time catalog overlay (ModelEntry.withCurrentEffortTiers) must not
+    // replace them, the same authority [limitsReportedByEndpoint] gives the
+    // limits — but tracked separately, because an endpoint can report limits
+    // without efforts (catalog tiers then still apply and stay fresh) or
+    // efforts without limits. Nullable so models saved before this field
+    // existed decode as null — "not endpoint-reported", the previous
+    // behaviour.
+    val reasoningEffortsReportedByEndpoint: Boolean? = null,
     // [OpenMinis#163] The catalog affirmatively declares NO effort tiers for
     // this model — it reasons, but takes no `reasoning_effort` parameter.
     // Mirrors iOS LLMModel.declaresNoEffortTiers.
