@@ -101,7 +101,10 @@ class SkillTriggersTest {
         // writeSkillMd rebuilds the frontmatter, so it must write them back.
         assertTrue(repo.contains("if (skill.triggers.isNotEmpty()) appendLine(\"triggers: \${skill.triggers.joinToString(\", \")}\")"))
         // skill-creator documents the field and both limits; the bump re-installs it.
-        assertTrue(repo.contains("val bundledVersion = \"2.1.0\""))
+        // Merge: the fork's installBundledSkill(id, version, content) helper
+        // takes the version as an argument, so 2.1.0 is pinned at the call site
+        // instead of upstream's `val bundledVersion = "2.1.0"`.
+        assertTrue(repo.contains("installBundledSkill(\"skill-creator\", \"2.1.0\", SKILL_CREATOR_CONTENT)"))
         assertTrue(repo.contains("\nversion: 2.1.0\n"))
         assertTrue(repo.contains("- `triggers` (optional)") && repo.contains("**300 characters**") && repo.contains("**50 characters**"))
     }

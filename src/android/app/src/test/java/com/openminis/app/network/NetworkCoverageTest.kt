@@ -148,6 +148,9 @@ class NetworkCoverageTest {
         assertHas("data/repository/SkillRepository.kt", "NetworkHttp.DEFAULT_TAG, baseHttpClient)")
         assertHas("offload/WeatherManager.kt", "NetworkHttp.DEFAULT_TAG, baseClient)")
         assertHas("provider/ModelsDevApi.kt", "NetworkHttp.DEFAULT_TAG, client)")
+        // (merge) Upstream v1.16's npm Codex-version check is the same kind
+        // of app-own public request, so it follows the default route too.
+        assertHas("provider/openai/CodexClientVersion.kt", "NetworkHttp.DEFAULT_TAG, client)")
         assertHas("provider/voice/VoiceProvider.kt", "NetworkHttp.DEFAULT_TAG, baseHttpClient)")
         assertHas("MinisApp.kt", "NetworkHttp.DEFAULT_TAG, base).newCall(request)", "val base = okhttp3.OkHttpClient()")
         for (f in listOf("ui/settings/MinisSkillsBrowserScreen.kt", "ui/settings/SkillsManagementScreen.kt", "ui/components/FullscreenImageViewer.kt")) {
@@ -194,6 +197,7 @@ class NetworkCoverageTest {
             "provider/ModelsDevApi.kt", "provider/anthropic/AnthropicModelsApi.kt", "provider/anthropic/AnthropicProvider.kt",
             "provider/antigravity/AntigravityModelsApi.kt", "provider/gemini/GeminiModelsApi.kt", "provider/gemini/GeminiProvider.kt",
             "provider/openai/CodexModelsApi.kt", "provider/openai/OpenAIModelsApi.kt", "provider/openai/OpenAIProvider.kt",
+            "provider/openai/CodexClientVersion.kt", // npm version check: DEFAULT_TAG, asserted above
             "provider/openrouter/OpenRouterModelsApi.kt", "provider/voice/VoiceProvider.kt", "quota/QuotaAdapters.kt",
             "mcp/oauth/MCPOAuthDiscovery.kt",
             // [T-coding-m13-vault] Token test: NetworkHttp.client(DEFAULT_TAG, baseClient).

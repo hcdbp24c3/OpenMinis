@@ -157,7 +157,11 @@ class StopLateWriteTest {
         assertTrue(check >= 0)
         // [FIX-261027-18] The line goes into the bounded preview; the block is
         // rewritten later by the coalesced publish, which checks again.
-        assertTrue("before the line is kept", check in 0 until cb.indexOf("livePreview.add(cleanedLine)"))
+        // Merge: the fork's live redactor sits between the two, so the line
+        // kept is shownLine (redacted cleanedLine), not cleanedLine itself;
+        // the token check must precede both the redaction and the keep.
+        assertTrue("before the line is redacted", check in 0 until cb.indexOf("m14LiveRedactor.line(cleanedLine)"))
+        assertTrue("before the line is kept", check in 0 until cb.indexOf("livePreview.add(shownLine)"))
         assertTrue(cb.contains("noteStopLateLine(toolId, cleanedLine, \"reader\")"))
         val publish = vm.substringAfter("fun publishPreview() {").substringBefore("var result = try { ExecutionCoordinator.execute(")
         val rewrite = publish.indexOf("toolBlocks[idx] = toolBlocks[idx].copy(content = livePreview.text())")

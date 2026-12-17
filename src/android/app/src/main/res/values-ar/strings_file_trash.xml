@@ -62,7 +62,7 @@
     <string name="file_trash_restore">استعادة</string>
     <string name="file_trash_restore_all">استعادة الكل</string>
     <string name="file_trash_restore_to_shared">استعادة إلى المجلد المشترك</string>
-    <string name="file_trash_batch_footer">تعيد الاستعادة الملفات إلى مكانها الأصلي. الملف الذي أصبح اسمه مستخدمًا تتم إعادته باسم جديد؛ ولا يُستبدل أي شيء. تضعها الاستعادة إلى المجلد المشترك في /var/minis/shared/Restored from Trash.</string>
+    <string name="file_trash_batch_footer">تعيد الاستعادة الملفات إلى مكانها الأصلي. الملف الذي أصبح اسمه مستخدمًا تتم إعادته باسم جديد؛ ولا يُستبدل أي شيء. تضعها الاستعادة إلى المجلد المشترك في \u200E/var/minis/shared/Restored from Trash.</string>
     <string name="file_trash_delete_title">حذف نهائي؟</string>
     <string name="file_trash_cannot_undo">لا يمكن التراجع عن ذلك.</string>
     <plurals name="file_trash_restored">

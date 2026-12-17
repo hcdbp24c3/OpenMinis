@@ -259,11 +259,20 @@ class ImageReproGateTest {
         assertTrue(tool.contains("codec.decodeFile(file.absolutePath, sampleSizeFor(srcW, srcH, w, h))"))
         assertFalse(tool.contains("codec.decodeFile(file.absolutePath)\n"))
         assertTrue(tool.contains("} catch (e: Exception) {") && tool.contains("} catch (e: OutOfMemoryError) {"))
-        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
-        val resize = vm.substringAfter("private fun resizeJpegToMaxEdge(").substringBefore("\n    }\n")
-        assertTrue(resize.contains("BitmapFactory.decodeByteArray(data, 0, data.size)"))
-        assertFalse(resize.contains("inSampleSize"))
-        assertTrue(ProductionSources.read("provider/ImageBudget.kt").contains("inSampleSize = sample"))
+        // Merged behaviour: resizeJpegToMaxEdge now lives in ImageBudget behind
+        // the codec seam (ChatViewModel only delegates); it still decodes the
+        // full image — codec.decode(data) with no sample — while
+        // downscaleForModel decodes sampled.
+        val budget = ProductionSources.read("provider/ImageBudget.kt")
+        val resize = budget.substringAfter("fun resizeJpegToMaxEdge(").substringBefore("\n    }\n")
+        assertTrue(resize.contains("codec.decode(data)"))
+        assertFalse(resize.contains("inSampleSize") || resize.contains("sample"))
+        assertTrue(
+            "the codec's unsampled decode is the plain full decode",
+            budget.contains("override fun decode(input: ByteArray): Any? = BitmapFactory.decodeByteArray(input, 0, input.size)"),
+        )
+        val downscale = budget.substringAfter("fun downscaleForModel(input: ByteArray").substringBefore("\n    }\n")
+        assertTrue(downscale.contains("codec.decode(input, sample)"))
     }
 
     /** (B) P-a6: the gate applies EXIF orientation before scaling. */
@@ -276,8 +285,8 @@ class ImageReproGateTest {
     /** (B) P-a7: tool-side decodes are sampled to the target size. */
     @Ignore("known gap P-a7: resizeJpegToMaxEdge decodes at full size (read_image is sampled since FIX-261121-02)")
     @Test fun `desired - browser resize decodes sampled`() {
-        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
-        assertTrue(vm.substringAfter("private fun resizeJpegToMaxEdge(").substringBefore("\n    }\n").contains("inSampleSize"))
+        val budget = ProductionSources.read("provider/ImageBudget.kt")
+        assertTrue(budget.substringAfter("fun resizeJpegToMaxEdge(").substringBefore("\n    }\n").contains("sample"))
     }
 
     @Test fun `fixture sanity - generated images parse as what they claim`() {

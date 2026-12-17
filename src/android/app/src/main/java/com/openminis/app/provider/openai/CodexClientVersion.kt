@@ -98,7 +98,12 @@ object CodexClientVersion {
         p.edit().putLong(KEY_CHECKED_AT, now).apply()
         val request = Request.Builder().url(REGISTRY_URL).header("Accept", "application/json").get().build()
         try {
-            val v = client.newCall(request).execute().use { resp ->
+            // (fork) An app-own public version check, like the update and
+            // models.dev requests: it follows the Settings > Network default
+            // route. Unconfigured, NetworkHttp returns the base client itself.
+            val v = com.openminis.app.network.NetworkHttp
+                .client(com.openminis.app.network.NetworkHttp.DEFAULT_TAG, client)
+                .newCall(request).execute().use { resp ->
                 if (resp.code != 200) null else parseNpmLatest(resp.body?.string() ?: "")
             }
             if (v == null) {

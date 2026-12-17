@@ -106,7 +106,9 @@ class ToolArgMarkupHintTest {
         assertTrue(preflight > 0)
         val refusal = vm.indexOf("ToolArgMarkupHint.appending(", preflight)
         assertTrue("preflight refusal", refusal in preflight..vm.indexOf("return@withPermit", preflight))
-        val run = vm.indexOf("executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText) }")
+        // Merge: the fork wraps the call in HarnessM14.afterTool(...), so the
+        // executeTool(...) argument ends with "),", not upstream's ") }".
+        val run = vm.indexOf("executeTool(name, argsStr, id, allToolBlocks, assistantId, accumulatedText),")
         val failed = vm.indexOf("ToolArgMarkupHint.appending(", run)
         assertTrue("failed result", run > 0 && failed in run..vm.indexOf("toolLoopDetector.record(", run))
     }

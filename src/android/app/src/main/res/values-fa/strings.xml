@@ -2585,7 +2585,7 @@
     <string name="perm_background_keepalive">تنظیمات زنده نگه داشتن در پس‌زمینه</string>
     <string name="storage_overview_shell_temp">فایل‌های موقت شل</string>
     <string name="storage_clear_temp_button">پاک کردن فایل‌های موقت</string>
-    <string name="storage_clear_temp_footer">فایل‌های /tmp محفظهٔ شل را حذف می‌کند. سوکت‌های برنامه‌های در حال اجرا و فایل‌هایی که در ۱۰ دقیقهٔ گذشته تغییر کرده‌اند نگه داشته می‌شوند. گفتگوها، فایل‌ها و تنظیمات تأثیری نمی‌پذیرند.</string>
+    <string name="storage_clear_temp_footer">فایل‌های \u200E/tmp محفظهٔ شل را حذف می‌کند. سوکت‌های برنامه‌های در حال اجرا و فایل‌هایی که در ۱۰ دقیقهٔ گذشته تغییر کرده‌اند نگه داشته می‌شوند. گفتگوها، فایل‌ها و تنظیمات تأثیری نمی‌پذیرند.</string>
     <string name="storage_clear_temp_confirm_title">فایل‌های موقت پاک شوند؟</string>
     <string name="storage_clear_temp_confirm_message">ممکن است برخی فایل‌های موقت هنوز در حال استفاده باشند. پاک کردن آن‌ها می‌تواند کارهای در حال اجرا را مختل کند، مثل سرویس‌های پس‌زمینه، پروکسی‌ها، گزارش‌هایی که در حال نوشتن‌اند و پشتیبان‌گیری، خروجی گرفتن یا اشتراک‌گذاری‌های در جریان. در صورت امکان ابتدا آن کارها را متوقف کنید.</string>
     <string name="storage_clear_temp_done">فایل‌های موقت پاک شدند.</string>

@@ -394,6 +394,19 @@ object ModelsDevApi {
                 return it
             }
         }
+        // [PAR-261112-01] Last stage, same gate: a known id INSIDE the relay's
+        // id (iOS 3d1095b95). Every stage above anchors on the START of the
+        // id, so a relay that puts its own name in front - a CLIProxyAPI
+        // plugin publishing Kimi K3.1 as `<plugin>-kimi-k3.1` - matched
+        // nothing: no effort tiers, so the picker offered the generic ladder
+        // (XHigh, no Max) and the XHigh it sent was refused by Kimi. Last on
+        // purpose: only reached when nothing resolves today, so no id changes
+        // meaning. (Merge: upstream added this to its resolver; the fork's
+        // indexed body must carry it too, not only the reference copy.)
+        embeddedMatch(modelId, index)?.let {
+            Log.i(TAG, "embedded id fallback: $modelId -> ${it.id}")
+            return it
+        }
         return null
     }
 

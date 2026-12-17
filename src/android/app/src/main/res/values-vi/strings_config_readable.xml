@@ -257,4 +257,18 @@
     <string name="cfgr_trash_keep_days">Thùng rác: giữ trong (ngày)</string>
     <string name="cfgr_trash_size_limit_mb">Thùng rác: giới hạn dung lượng (MB)</string>
     <string name="cfgr_trash_max_item_mb">Thùng rác: tệp sao chép lớn nhất (MB)</string>
+    <!-- Fork MCP/model-refresh strings translated for values-vi parity. -->
+    <string name="cfgr_refresh_model_list">Làm mới danh sách mô hình</string>
+    <string name="cfgr_refresh_the_model_list_of_provider_x">Làm mới danh sách mô hình của nhà cung cấp “%1$s”</string>
+    <string name="cfgr_mcp_servers">Máy chủ MCP</string>
+    <string name="cfgr_mcp_server_x_x">Máy chủ MCP “%1$s” – %2$s</string>
+    <string name="cfgr_url">URL</string>
+    <string name="cfgr_command">Lệnh</string>
+    <string name="cfgr_arguments">Đối số</string>
+    <string name="cfgr_headers">Tiêu đề</string>
+    <string name="cfgr_environment">Môi trường</string>
+    <string name="cfgr_startup_timeout">Thời gian chờ khởi động</string>
+    <string name="cfgr_add_mcp_server_x_x">Thêm máy chủ MCP “%1$s” (%2$s)</string>
+    <string name="cfgr_delete_mcp_server_x">Xóa máy chủ MCP “%1$s”</string>
+    <string name="cfgr_restore_a_removed_mcp_server">Khôi phục máy chủ MCP đã xóa</string>
 </resources>

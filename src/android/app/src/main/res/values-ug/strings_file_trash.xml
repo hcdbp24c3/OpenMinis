@@ -50,7 +50,7 @@
     <string name="file_trash_restore">ئەسلىگە كەلتۈر</string>
     <string name="file_trash_restore_all">ھەممىنى ئەسلىگە كەلتۈر</string>
     <string name="file_trash_restore_to_shared">ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈر</string>
-    <string name="file_trash_batch_footer">ئەسلىگە كەلتۈرۈش ھۆججەتلەرنى ئەسلىدىكى ئورنىغا قايتۇرىدۇ. ئىسمى قايتا ئىگىلىۋېلىنغان ھۆججەت يېڭى ئىسىم بىلەن قايتىدۇ؛ ھېچنېمە ئالماشتۇرۇلمايدۇ. ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈرۈش ئۇلارنى /var/minis/shared/Restored from Trash غا قويىدۇ.</string>
+    <string name="file_trash_batch_footer">ئەسلىگە كەلتۈرۈش ھۆججەتلەرنى ئەسلىدىكى ئورنىغا قايتۇرىدۇ. ئىسمى قايتا ئىگىلىۋېلىنغان ھۆججەت يېڭى ئىسىم بىلەن قايتىدۇ؛ ھېچنېمە ئالماشتۇرۇلمايدۇ. ھەمبەھىرلەنگەن قىسقۇچقا ئەسلىگە كەلتۈرۈش ئۇلارنى \u200E/var/minis/shared/Restored from Trash غا قويىدۇ.</string>
     <string name="file_trash_delete_title">مەڭگۈلۈك ئۆچۈرەمسىز؟</string>
     <string name="file_trash_cannot_undo">بۇنى ئەسلىگە كەلتۈرگىلى بولمايدۇ.</string>
     <plurals name="file_trash_restored">

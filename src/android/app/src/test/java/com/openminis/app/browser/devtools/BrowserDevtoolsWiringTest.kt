@@ -101,9 +101,24 @@ class BrowserDevtoolsWiringTest {
         // onConsoleMessage must keep WebView's own logcat output.
         val console = src.substringAfter("override fun onConsoleMessage(").substringBefore("override fun ")
         assertTrue(console.contains("return false"))
-        // Recording a request must not change how it is served.
-        val intercept = src.substringAfter("devtools.onRequest(request)").substringBefore("override fun ")
-        assertTrue(intercept.contains("if (url.scheme != \"minis\") return null"))
+        // Recording a request must not change how it is served. Merge:
+        // upstream replaced the fork-era `if (url.scheme != "minis") return
+        // null` with the synthetic-origin routing (FIX-261122-ANDROID-FETCH):
+        // minis:// and its https stand-in are intercepted, everything else
+        // still falls through to WebView's own serving (return null, last).
+        val intercept = src.substringAfter("devtools.onRequest(request)")
+            .substringBefore("\n        }\n    }\n")
+        val minis = intercept.indexOf("if (scheme == \"minis\") return interceptMinisURL(url)")
+        val synthetic = intercept.indexOf("return interceptMinisWebRequest(request, url)")
+        assertTrue("minis:// requests are intercepted", minis >= 0)
+        assertTrue("synthetic-origin requests are intercepted", synthetic > minis)
+        assertTrue(
+            "ordinary requests are served by WebView unchanged",
+            intercept.lastIndexOf("return null") > synthetic,
+        )
+        // The slice really ends at shouldInterceptRequest's fallthrough, so
+        // the pins above cannot be satisfied by code further down the file.
+        assertTrue(intercept.trimEnd().endsWith("return null\n            }"))
     }
 
     @Test

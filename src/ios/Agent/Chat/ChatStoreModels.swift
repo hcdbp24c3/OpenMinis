@@ -78,6 +78,14 @@ struct ChatSession: Identifiable, Codable, Hashable {
     /// the key "lineage" (see the Codable extension below), in SessionV2 as
     /// this text.
     var lineage: String?
+    /// [FEAT-261113-06] Who chose the session's icon (`category`):
+    /// "manual" (the user), "auto" (the title model) or "rule" (a sub
+    /// agent's own session). nil = unknown (chosen before this was
+    /// recorded, or by a peer that did not say). See `CategorySource`.
+    /// Declared here so the backup wire name `categorySource` — which
+    /// Android writes inside the session object — round-trips through
+    /// this Codable instead of being dropped on decode.
+    var categorySource: String? = nil
 
     /// Whether this session is a hidden child of another session.
     var isChild: Bool { parentSessionId != nil }
@@ -129,6 +137,7 @@ struct ChatSession: Identifiable, Codable, Hashable {
             && lhs.parentSessionId == rhs.parentSessionId
             && lhs.title == rhs.title
             && lhs.category == rhs.category
+            && lhs.categorySource == rhs.categorySource
             && lhs.source == rhs.source
             && lhs.lastSyncedAt == rhs.lastSyncedAt
             && lhs.remoteDeviceId == rhs.remoteDeviceId
@@ -153,7 +162,7 @@ extension ChatSession {
     private enum CodingKeys: String, CodingKey {
         case id, title, category, modelId, createdAt, updatedAt, lastMessage, source
         case lastSyncedAt, remoteDeviceId, remoteDeviceName, pinnedAt, folderId, folderSource
-        case parentSessionId, parentToolUseId, lineage
+        case parentSessionId, parentToolUseId, lineage, categorySource
     }
 
     init(from decoder: Decoder) throws {
@@ -174,7 +183,8 @@ extension ChatSession {
             folderId: try c.decodeIfPresent(String.self, forKey: .folderId),
             folderSource: try c.decodeIfPresent(String.self, forKey: .folderSource),
             parentSessionId: try c.decodeIfPresent(String.self, forKey: .parentSessionId),
-            parentToolUseId: try c.decodeIfPresent(String.self, forKey: .parentToolUseId))
+            parentToolUseId: try c.decodeIfPresent(String.self, forKey: .parentToolUseId),
+            categorySource: try c.decodeIfPresent(String.self, forKey: .categorySource))
         if let value = try? c.decodeIfPresent(SessionLineage.JSONValue.self, forKey: .lineage) {
             lineage = SessionLineage.text(of: value)
         }
@@ -199,6 +209,7 @@ extension ChatSession {
         try c.encodeIfPresent(parentSessionId, forKey: .parentSessionId)
         try c.encodeIfPresent(parentToolUseId, forKey: .parentToolUseId)
         try c.encodeIfPresent(SessionLineage.object(of: lineage), forKey: .lineage)
+        try c.encodeIfPresent(categorySource, forKey: .categorySource)
     }
 }
 
@@ -430,6 +441,77 @@ enum FolderSourceMerge {
     }
 }
 // END FolderSource
+
+/// [FEAT-261113-06] Who chose a session's icon: `ChatSession.categorySource`.
+/// nil = unknown (set before this was recorded, or by an older build).
+enum CategorySource {
+    /// The user picked it (edit sheet, `--icon`). Never replaced automatically.
+    static let manual = "manual"
+    /// The title model picked it.
+    static let auto = "auto"
+    /// Set by rule (a sub agent's own session is `agent`).
+    static let rule = "rule"
+
+    /// Only the three known values survive (a peer's unknown value reads as nil).
+    static func normalized(_ raw: String?) -> String? {
+        raw == manual || raw == auto || raw == rule ? raw : nil
+    }
+}
+
+/// [FEAT-261113-06] The session icons (a session's `category`), in one
+/// place: the edit sheet's tiles and the title model's prompt read this.
+/// Android's `SessionCategoryCatalog` is the port; its test compares the
+/// keys, labels, definitions and distinctions with this file word for
+/// word, so the two title prompts cannot drift apart unnoticed. Keys are
+/// only ever added: a key is a free string that travels in backups and to
+/// other platforms, and an old build draws an unknown one as the default icon.
+enum SessionCategoryCatalog {
+    struct Entry {
+        let key: String
+        /// English label, shown on the tile.
+        let label: String
+        /// One sentence for the title model.
+        let definition: String
+    }
+
+    static let entries: [Entry] = [
+        .init(key: "code", label: "Code", definition: "Writing or changing code, scripts or configs; build errors; how to implement something."),
+        .init(key: "bug", label: "Bug", definition: "Diagnosing or fixing something broken: a crash, a hang, wrong behaviour, a regression, reading logs to find a cause."),
+        .init(key: "review", label: "Review", definition: "Reviewing or triaging existing work: pull requests, issues, diffs, release checks, changelogs."),
+        .init(key: "devops", label: "DevOps", definition: "Servers, networks, proxies, routers, NAS, DNS, SSH, containers, deployment."),
+        .init(key: "device", label: "Device", definition: "Hands-on work with a phone, computer or gadget: real-device testing, ADB, flashing, firmware, hardware and its specs."),
+        .init(key: "agent", label: "Agent", definition: "Dispatching or supervising AI agents, workers or sub agents; the assistant's own skills and automation."),
+        .init(key: "writing", label: "Writing", definition: "Drafting or editing prose: articles, messages, documents, summaries."),
+        .init(key: "research", label: "Research", definition: "Looking things up and comparing sources: products, news, technologies, facts."),
+        .init(key: "analysis", label: "Analysis", definition: "Working through data or numbers: statistics, measurements, reports, charts."),
+        .init(key: "creative", label: "Creative", definition: "Stories, poems, role play, brainstorming names or ideas."),
+        .init(key: "chat", label: "Chat", definition: "Casual conversation with no task."),
+        .init(key: "math", label: "Math", definition: "Mathematics and calculation problems."),
+        .init(key: "translation", label: "Translation", definition: "Translating between languages or explaining wording."),
+        .init(key: "health", label: "Health", definition: "Health, fitness, sleep, diet, medical questions."),
+        .init(key: "finance", label: "Finance", definition: "Money: budgets, bills, taxes, investments, prices of assets."),
+        .init(key: "travel", label: "Travel", definition: "Trips, routes, tickets, places to visit."),
+        .init(key: "education", label: "Education", definition: "Learning a subject, courses, exams, explanations for study."),
+        .init(key: "design", label: "Design", definition: "Visual or product design: layouts, images, logos, UI look."),
+        .init(key: "productivity", label: "Productivity", definition: "Email, calendar, reminders, to-dos, notes, account setup and connecting everyday apps and services."),
+        .init(key: "support", label: "Support", definition: "An end user asking for help with their own device or account: sign-in, recovery, subscriptions, a setting that will not work."),
+        .init(key: "other", label: "Other", definition: "Fits none of the above."),
+    ]
+
+    static var keys: [String] { entries.map(\.key) }
+
+    /// Pairs the model mixes up, said once each.
+    static let distinctions: [String] = [
+        "Fixing a crash or a bug is bug, not code; writing new code is code.",
+        "Reviewing pull requests or issues is review, not code.",
+        "Setting up a server, network or proxy is devops, not code and not support.",
+        "Testing on a real device or using ADB is device; a user who cannot sign in or recover an account is support.",
+        "Email is productivity.",
+        "Use other only when nothing fits; support is not a catch-all.",
+        "A \"Group:\" line names the folder the conversation is filed in. Treat it as a hint about the topic; the conversation decides.",
+    ]
+}
+// END SessionCategoryCatalog
 
 /// Role for a raw message turn.
 enum MessageRole: String, Codable {

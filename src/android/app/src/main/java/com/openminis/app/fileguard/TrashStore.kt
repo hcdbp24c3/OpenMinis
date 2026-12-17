@@ -593,8 +593,16 @@ class TrashStore(val root: File) {
             throw TrashError.Io(e)
         }
         // It must have arrived, and be the file that was asked about.
+        // Device+inode alone is not identity: a file swapped in between
+        // the check and the move (delete + recreate) routinely reuses the
+        // freed inode, and an in-place rewrite keeps it — so size and
+        // mtime must also be unchanged (a rename changes neither). The
+        // entry above records before.size/mtime, so anything else is not
+        // the file that was asked about.
         val after = TrashFs.lstat(dest)
-        if (after == null || !after.sameFile(before)) {
+        if (after == null || !after.sameFile(before) ||
+            after.size != before.size || after.mtimeNanos != before.mtimeNanos
+        ) {
             // Not what was expected: put back whatever arrived, keep nothing.
             if (after != null) renameCall(dest, request.hostPath)
             throw TrashError.Changed

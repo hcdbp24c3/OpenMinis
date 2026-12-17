@@ -50,7 +50,10 @@ class ProviderDetailHiddenModelsTest {
     @Test
     fun `unhiding writes straight through and the absence grace is unchanged`() {
         assertTrue(sheet.contains("providerRepository.updateEntryAsync(target.copy(isHidden = newHidden))"))
-        assertTrue(src.contains("providerRepository.updateEntry(entry.copy(isHidden = !entry.isHidden))"))
+        // (merge) Upstream's inline row flipped isHidden in the detail screen
+        // (updateEntry(entry.copy(isHidden = !entry.isHidden))); the fork's
+        // sheet is where the toggle lives, so pin the same flip there.
+        assertTrue(sheet.contains("val newHidden = !target.isHidden"))
         assertEquals(7L * 24 * 60 * 60 * 1000, ProviderRepository.MODEL_ABSENCE_GRACE_MS)
         val repo = File("src/main/java/com/openminis/app/data/repository/ProviderRepository.kt").readText()
         val remove = repo.substringAfter("fun removeEntry(entryId: String)").substringBefore("// --- Model Group management")

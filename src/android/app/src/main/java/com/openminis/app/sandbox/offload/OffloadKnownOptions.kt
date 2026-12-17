@@ -170,13 +170,18 @@ internal object OffloadKnownOptions {
         "minis-browser-use" to Known(
             values = setOf(
                 "amount", "cookies", "cookies-file", "cookies_file", "coordinate-x",
-                "coordinate-y", "coordinate_x", "coordinate_y", "direction", "height",
-                "item-selector", "item_selector", "json", "keywords", "max-depth", "max_depth",
-                "script", "scroll-count", "scroll_count", "selector", "tab-id", "tab_id", "text",
-                "timeout", "ua", "url", "user-agent", "user_agent", "width", "x", "y",
+                "coordinate-y", "coordinate_x", "coordinate_y", "direction", "filter", "height",
+                "item-selector", "item_selector", "json", "keywords", "level", "limit",
+                "max-depth", "max_depth", "properties", "ref", "request-id", "request_id",
+                "script", "scroll-count", "scroll_count", "selector", "since", "state",
+                "tab-id", "tab_id", "text", "timeout", "ua", "url", "url-contains", "url_contains",
+                "user-agent", "user_agent", "width", "x", "y",
             ),
             flags = setOf(
-                "file", "fuzzy", "reset", "with-base64", "with_base64",
+                // [M5-browser-devtools] all/clear/failed/network-idle/urls are
+                // the handler's BOOLEAN_FLAGS; the rest predate devtools.
+                "all", "clear", "failed", "file", "fuzzy", "network-idle", "network_idle",
+                "reset", "urls", "with-base64", "with_base64",
             ),
         ),
         "minis-config" to Known(
