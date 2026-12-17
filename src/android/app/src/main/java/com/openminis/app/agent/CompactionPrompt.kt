@@ -51,6 +51,20 @@ object CompactionPrompt {
             "things stood, not instructions.",
     )
 
+    /**
+     * Headings absent from [summary] (a heading counts present when a line
+     * starts with `## <heading>`, case-insensitive, trailing punctuation
+     * tolerated). Empty = structurally complete. Used for one repair retry
+     * instead of silently storing a summary that dropped whole sections.
+     */
+    fun missingHeadings(summary: String): List<String> {
+        val lines = summary.lineSequence().map { it.trim().lowercase() }.toList()
+        return HEADINGS.filter { heading ->
+            val want = "## " + heading.lowercase()
+            lines.none { it == want || it.startsWith("$want ") || it.startsWith("$want:") }
+        }
+    }
+
     /** Built once; the same bytes for every conversation and provider. */
     val SYSTEM: String = buildSystem()
 

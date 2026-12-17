@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">Kullanılan bağlam: %1$s. Ayrıntılar için dokunun</string>
+    <string name="context_ring_unknown">Bağlam kullanımı bilinmiyor. Ayrıntılar için dokunun</string>
+</resources>

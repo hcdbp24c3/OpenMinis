@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">Контекст использован: %1$s. Нажмите для подробностей</string>
+    <string name="context_ring_unknown">Использование контекста неизвестно. Нажмите для подробностей</string>
+</resources>

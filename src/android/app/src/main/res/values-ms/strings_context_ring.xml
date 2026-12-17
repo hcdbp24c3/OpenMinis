@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">Konteks digunakan: %1$s. Ketik untuk butiran</string>
+    <string name="context_ring_unknown">Penggunaan konteks tidak diketahui. Ketik untuk butiran</string>
+</resources>

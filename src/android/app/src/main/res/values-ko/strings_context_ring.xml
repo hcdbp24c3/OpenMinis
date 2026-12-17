@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">컨텍스트 사용량: %1$s. 탭하면 세부 정보</string>
+    <string name="context_ring_unknown">컨텍스트 사용량을 알 수 없습니다. 탭하면 세부 정보</string>
+</resources>

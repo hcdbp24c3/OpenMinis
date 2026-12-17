@@ -1,5 +1,6 @@
 package com.openminis.app.ui.chat
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -135,6 +137,41 @@ fun TokenUsageSheet(
                         (if (speed != null) String.format(java.util.Locale.US, "%.1f tok/s", speed) else "—"),
                 ),
             )
+
+            // [fork: context ring] Compaction action from the ring's sheet,
+            // through the same guards as /compact (refuses while streaming
+            // or already compacting inside compactAll).
+            val compacting by viewModel.isCompacting.collectAsState()
+            com.openminis.app.ui.settings.SettingsSection(
+                header = stringResource(R.string.chat_menu_auto_compact),
+                topGap = 16.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !compacting) {
+                            viewModel.runCompactNow()
+                            onDismiss()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.chat_compact_above_confirm),
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(
+                                alpha = if (compacting) 0.4f else 1f,
+                            ),
+                        )
+                        Text(
+                            text = stringResource(R.string.slash_compact_subtitle),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             StatSection(
                 stringResource(R.string.token_usage_section_agent_loop),

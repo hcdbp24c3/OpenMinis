@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">Felhasznált kontextus: %1$s. Koppintson a részletekért</string>
+    <string name="context_ring_unknown">A kontextus kihasználtsága ismeretlen. Koppintson a részletekért</string>
+</resources>
