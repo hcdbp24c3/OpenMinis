@@ -175,7 +175,8 @@ class PersonaReminderPlacementTest {
         assertTrue(vm.contains("private val personaReminderRearmTokens = 100_000"))
         assertTrue(vm.contains("private val personaReminderMarker = \"[Minis runtime reminder]\""))
         assertTrue(vm.contains("private val personaReminderScanTail = 40"))
-        assertTrue(vm.contains("if (contextTokens < personaReminderContextTokens) return false"))
+        assertTrue(vm.contains("minOf(personaReminderContextTokens, maxOf(32_000, windowTokens / 2))"))
+        assertTrue(vm.contains("if (contextTokens < threshold) return false"))
         assertTrue(vm.contains("if (contextTokens < last + personaReminderRearmTokens) return false"))
         assertTrue(vm.contains("return \"<system-reminder>\$personaReminderMarker This note was added by the \""))
         // Append as its own message — the old rewrite helper must stay gone.
@@ -186,7 +187,7 @@ class PersonaReminderPlacementTest {
         assertFalse(vm.contains("fun historyWithPersonaReminder("))
         // Call site: decided per request, right before the provider call, gated on the API-reported size.
         val loop = vm.substring(vm.indexOf("suspend fun runAgentLoop"))
-        val site = loop.indexOf("if (personaReminderIsDue(lastContextTokens)) {")
+        val site = loop.indexOf("if (personaReminderIsDue(lastContextTokens, effectiveContextWindowTokens())) {")
         val send = loop.indexOf("currentProvider.streamMessage(")
         assertTrue(site in 1 until send)
         assertTrue(loop.substring(site, send).contains("appendPersonaReminderToHistory(lastContextTokens)"))
