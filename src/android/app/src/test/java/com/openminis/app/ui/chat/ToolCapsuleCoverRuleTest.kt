@@ -101,7 +101,8 @@ class ToolCapsuleCoverRuleTest {
 
     @Test fun theListMarksTheLatestToolRowAndTheDrop() {
         val screen = source("ChatScreen.kt")
-        assertTrue(screen.contains("remember(flatItems) { PreviewTuckRule.latestToolRowKey(flatItems) }"))
+        assertTrue(screen.contains("item.key == rowDerived.latestToolRowKey"))
+        assertTrue(source("ChatRowDerived.kt").contains("PreviewTuckRule.latestToolRowKey(items)"))
         assertTrue(screen.contains("LocalPreviewTuckLatestTool provides isLatestToolRow"))
         // [FIX-261116-11] The drop is fed with the rest of the tuck's inputs.
         assertTrue(screen.contains("PreviewTuckDriver(previewTuck, previewTuckActive, viewModel.isStreaming)"))

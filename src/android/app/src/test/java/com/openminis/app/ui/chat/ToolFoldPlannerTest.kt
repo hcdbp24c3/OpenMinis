@@ -444,7 +444,7 @@ class ToolFoldPlannerTest {
     @Test
     fun `the chat list folds its rows, renders and toggles the group row`() {
         val screen = ProductionSources.read("ui/chat/ChatScreen.kt")
-        assertTrue(screen.contains("flatItems = toolFold.fold("))
+        assertTrue(screen.contains("val foldedRows = toolFold.fold("))
         assertTrue(screen.contains("toolFold.changes,"))
         // [T-user-ask-resolved-expand] The tap also anchors the row's top first (ToggleAnchorTest).
         val tap = screen.substringAfter("is FlatChatItem.AssistantToolGroup -> ToolGroupRow(").substringBefore("\n                            }")
