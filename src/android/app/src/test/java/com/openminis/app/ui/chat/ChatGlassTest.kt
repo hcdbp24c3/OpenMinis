@@ -86,6 +86,40 @@ class ChatGlassTest {
         assertTrue(GLASS_COMPOSER.blur > GLASS_BUTTON.blur)
     }
 
+    @Test fun `blurred layers record at half resolution, thin blurs at full`() {
+        // Every surface and band in use is at or past the threshold.
+        for (style in listOf(GLASS_BUTTON, GLASS_COMPOSER, GLASS_BAR, GLASS_FLOATING_ICON)) {
+            assertEquals(0.5f, glassBackdropScale(style.blur.value), 0f)
+        }
+        for (level in listOf(GlassLevel.SUBTLE, GlassLevel.STANDARD, GlassLevel.STRONG)) {
+            val params = glassParams(level, dark = false)
+            for (band in params.bands) assertEquals(0.5f, glassBackdropScale(band.radius.value), 0f)
+            for (style in listOf(params.control, params.composer, params.bar)) {
+                assertEquals(0.5f, glassBackdropScale(style.blur.value), 0f)
+            }
+        }
+        assertEquals(0.5f, glassBackdropScale(12f), 0f)
+        assertEquals(1f, glassBackdropScale(11.9f), 0f)
+        assertEquals(1f, glassBackdropScale(0f), 0f)
+    }
+
+    @Test fun `scrolling sheds the stacked bands and the lens, rest restores them`() {
+        assertEquals(GlassScrollPolicy(scrimBands = 3, lens = true), glassScrollPolicy(scrolling = false, bandCount = 3))
+        assertEquals(GlassScrollPolicy(scrimBands = 1, lens = false), glassScrollPolicy(scrolling = true, bandCount = 3))
+        assertEquals(GlassScrollPolicy(scrimBands = 2, lens = true), glassScrollPolicy(scrolling = false, bandCount = 2))
+        assertEquals(GlassScrollPolicy(scrimBands = 1, lens = false), glassScrollPolicy(scrolling = true, bandCount = 2))
+        assertEquals(GlassScrollPolicy(scrimBands = 0, lens = false), glassScrollPolicy(scrolling = true, bandCount = 0))
+        // Wiring: the chat feeds the scroll state, the glass reads it in draw.
+        val screen = ProductionSources.read("ui/chat/ChatScreen.kt")
+        assertTrue(screen.contains("snapshotFlow { listState.isScrollInProgress }.collect { backdrop.scrolling = it }"))
+        val glass = ProductionSources.read("ui/chat/ChatGlass.kt")
+        assertTrue(glass.contains("glassScrollPolicy(backdrop.scrolling, bandCount = 0).lens"))
+        assertTrue(glass.contains("glassBackdropScale(surface.blur.value)"))
+        val scrim = ProductionSources.read("ui/chat/ChatTopBarScrim.kt")
+        assertTrue(scrim.contains("glassScrollPolicy(backdrop.scrolling, masks.size).scrimBands"))
+        assertTrue(scrim.contains("glassBackdropScale(it.radius.value)"))
+    }
+
     @Test fun `the ported shaders keep their attribution and sample inward`() {
         val src = ProductionSources.read("ui/chat/ChatGlassShaders.kt")
         assertTrue(src.contains("Copyright 2025 Kyant"))
