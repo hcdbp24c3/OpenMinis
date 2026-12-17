@@ -42,7 +42,10 @@ internal const val TOOL_GROUP_REVEAL_LIMIT = 20
  * every failed call wherever it sits (chronological order kept), and a
  * [FlatChatItem.AssistantToolGroupMore] row after the last member reveals
  * the rest. A run in [revealedAll] shows every member. Thinking and note
- * rows show while they fall inside the first-[revealLimit] span.
+ * rows show while they fall inside the first-[revealLimit] span, and the
+ * thinking/note rows immediately before a beyond-limit failed call show
+ * with it - the failure without the reasoning that led into it is half a
+ * story.
  */
 internal fun applyToolFolds(
     rows: List<FlatChatItem>,
@@ -76,22 +79,45 @@ internal fun applyToolFolds(
     val chunkedKeys = if (expanded.isEmpty()) emptySet() else expanded - revealedAll
     val chunkRows: Iterable<IndexedValue<FlatChatItem>> =
         if (chunkedKeys.isEmpty()) emptyList() else rows.withIndex()
+    // Member rows of chunked runs, in order, so the pass below can look
+    // back from a failed call to the thinking/note rows before it.
+    val chunkMembers = ArrayList<Pair<Int, String>>()
     for ((index, row) in chunkRows) {
         val run = runOf(row) ?: continue
         if (run.key !in chunkedKeys) continue
-        val chunk = chunks.getOrPut("${row.foldMessageId()}\u0000${run.key}") { Chunk() }
+        val chunkKey = "${row.foldMessageId()}\u0000${run.key}"
+        val chunk = chunks.getOrPut(chunkKey) { Chunk() }
         chunk.lastMemberIndex = index
+        chunkMembers.add(index to chunkKey)
         val tool = row as? FlatChatItem.AssistantToolUse
         val failed = tool != null &&
             (tool.block.toolStatus == ToolBlockStatus.FAILED ||
                 tool.block.toolStatus == ToolBlockStatus.TIMEOUT)
         if (chunk.toolsSeen < revealLimit || failed) {
             chunk.visible.add(index)
-        } else {
-            chunk.hiddenRows += 1
-            if (tool != null) chunk.hiddenTools += 1
+            if (failed && chunk.toolsSeen >= revealLimit) {
+                // The thinking/note rows immediately before this failure
+                // show with it (contiguous member rows of the same run).
+                var j = chunkMembers.size - 2
+                while (j >= 0) {
+                    val (prevIndex, prevKey) = chunkMembers[j]
+                    if (prevKey != chunkKey) break
+                    if (rows[prevIndex] is FlatChatItem.AssistantToolUse) break
+                    chunk.visible.add(prevIndex)
+                    j -= 1
+                }
+            }
         }
         if (tool != null) chunk.toolsSeen += 1
+    }
+    // Hidden counts from the final visible set: the look-back above can
+    // un-hide rows the forward pass had already passed.
+    for ((index, chunkKey) in chunkMembers) {
+        val chunk = chunks.getValue(chunkKey)
+        if (index !in chunk.visible) {
+            chunk.hiddenRows += 1
+            if (rows[index] is FlatChatItem.AssistantToolUse) chunk.hiddenTools += 1
+        }
     }
     val emitted = HashSet<String>()
     val out = ArrayList<FlatChatItem>(rows.size)

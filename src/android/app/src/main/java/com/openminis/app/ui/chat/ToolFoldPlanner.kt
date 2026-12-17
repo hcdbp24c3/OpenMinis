@@ -20,8 +20,12 @@ package com.openminis.app.ui.chat
  * covers the first tool through the last tool (or note) of the run.
  *
  * Thinking right before the run's first tool (only empty text between them)
- * folds with the run too. Thinking after the last member stays outside, next
- * to the reply it leads into.
+ * folds with the run too. Thinking after the run's last tool folds with it
+ * too once the run closes for good (the turn ended, or in [planLive] a reply
+ * / barrier / cancelled call ended it): the group is the whole stretch of
+ * work, and expanding it brings the thinking back in order. While the run
+ * may still grow - the live tail, streaming thinking, a running call - the
+ * trailing thinking stays visible next to what it leads into.
  *
  * A note is also a soft end: when the run is then cut by an unfinished tool, a
  * barrier or the end of the message, the part up to its latest note still
@@ -81,6 +85,9 @@ object ToolFoldPlanner {
         var start: Int? = null
         var leadThinking: Int? = null
         var lastMember = 0
+        // Thinking after the last tool/note, absorbed when the run closes
+        // for good (turnEnded only - see the class doc).
+        var pendingThinkingEnd: Int? = null
         var tools = 0
         var failed = 0
         var cancelled = 0
@@ -90,7 +97,10 @@ object ToolFoldPlanner {
             start = null
             tools = 0; failed = 0; cancelled = 0
             softEnd = null
+            pendingThinkingEnd = null
         }
+        fun absorbedEnd(): Int =
+            if (turnEnded) maxOf(lastMember, pendingThinkingEnd ?: lastMember) else lastMember
         fun closeAtSoftEnd() {
             softEnd?.let { if (it.toolCount >= MINIMUM_TOOL_COUNT) groups.add(it) }
         }
@@ -99,7 +109,7 @@ object ToolFoldPlanner {
         fun closeCut() {
             val s = start
             if (!turnEnded || s == null || tools < MINIMUM_TOOL_COUNT) return closeAtSoftEnd()
-            groups.add(Group(s..lastMember, tools, failed, cancelled))
+            groups.add(Group(s..absorbedEnd(), tools, failed, cancelled))
         }
 
         for ((i, block) in blocks.withIndex()) {
@@ -119,6 +129,7 @@ object ToolFoldPlanner {
                     }
                     if (start == null) start = leadThinking ?: i
                     leadThinking = null
+                    pendingThinkingEnd = null
                     lastMember = i
                     tools += 1
                     if (block.outcome == ToolOutcome.FAILED) failed += 1
@@ -132,16 +143,23 @@ object ToolFoldPlanner {
                         leadThinking = null
                         continue
                     }
+                    pendingThinkingEnd = null
                     lastMember = i
                     softEnd = Group(s..i, tools, failed, cancelled)
                 }
-                is Input.Thinking -> if (start == null && leadThinking == null) leadThinking = i
+                is Input.Thinking -> {
+                    if (start == null) {
+                        if (leadThinking == null) leadThinking = i
+                    } else {
+                        pendingThinkingEnd = i
+                    }
+                }
                 // Only a live plan has remarks; here it is what it was, text.
                 is Input.Remark, is Input.Text -> {
                     if (block is Input.Text && block.isEmpty) continue
                     val s = start
                     if (s != null && tools >= MINIMUM_TOOL_COUNT) {
-                        groups.add(Group(s..lastMember, tools, failed, cancelled))
+                        groups.add(Group(s..absorbedEnd(), tools, failed, cancelled))
                     }
                     reset()
                     leadThinking = null
@@ -193,10 +211,14 @@ object ToolFoldPlanner {
         val groups = mutableListOf<Group>()
         var start: Int? = null
         var leadThinking: Int? = null
+        // Thinking after the last tool/note. Absorbed only by closeWhole()
+        // (the run is over for good); closeLive() leaves it visible, since
+        // it may be the thinking the next call is about to follow.
+        var pendingThinkingEnd: Int? = null
         // The run's tools and notes, in order: index to failed, null for a note.
         val members = ArrayList<Pair<Int, Boolean?>>()
 
-        fun group(count: Int): Group? {
+        fun group(count: Int, absorbTrailingThinking: Boolean = false): Group? {
             val s = start ?: return null
             if (count < MINIMUM_TOOL_COUNT) return null
             var seen = 0
@@ -210,12 +232,17 @@ object ToolFoldPlanner {
                 }
                 last = index
             }
-            return Group(s..last, count, failed, 0)
+            val end = if (absorbTrailingThinking) {
+                maxOf(last, pendingThinkingEnd ?: last)
+            } else {
+                last
+            }
+            return Group(s..end, count, failed, 0)
         }
         fun toolCount() = members.count { it.second != null }
-        fun closeWhole() { group(toolCount())?.let(groups::add) }
+        fun closeWhole() { group(toolCount(), absorbTrailingThinking = true)?.let(groups::add) }
         fun closeLive() { group(toolCount() - LIVE_TAIL_COUNT)?.let(groups::add) }
-        fun reset() { start = null; members.clear(); leadThinking = null }
+        fun reset() { start = null; members.clear(); leadThinking = null; pendingThinkingEnd = null }
 
         for ((i, block) in blocks.withIndex()) {
             when {
@@ -227,12 +254,24 @@ object ToolFoldPlanner {
                 block is Input.Tool -> {
                     if (start == null) start = leadThinking ?: i
                     leadThinking = null
+                    pendingThinkingEnd = null
                     members.add(i to (block.outcome == ToolOutcome.FAILED))
                 }
                 block is Input.Note -> {
-                    if (start == null) leadThinking = null else members.add(i to null)
+                    if (start == null) {
+                        leadThinking = null
+                    } else {
+                        pendingThinkingEnd = null
+                        members.add(i to null)
+                    }
                 }
-                block is Input.Thinking -> if (start == null && leadThinking == null) leadThinking = i
+                block is Input.Thinking -> {
+                    if (start == null) {
+                        if (leadThinking == null) leadThinking = i
+                    } else {
+                        pendingThinkingEnd = i
+                    }
+                }
                 // Empty text and remarks neither join nor end the run.
                 else -> Unit
             }

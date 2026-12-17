@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d cancelada(s)</string>
     <string name="tool_fold_expand_hint">Mostra cada chamada de ferramenta</string>
     <string name="tool_fold_collapse_hint">Oculta as chamadas de ferramentas</string>
+    <string name="tool_fold_show_remaining">Mostrar as %1$d ferramentas restantes</string>
+    <string name="tool_fold_failed_hint">Mostra as chamadas de ferramenta com falha</string>
 </resources>

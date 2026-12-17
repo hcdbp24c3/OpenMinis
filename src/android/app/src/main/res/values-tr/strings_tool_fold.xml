@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d iptal edildi</string>
     <string name="tool_fold_expand_hint">Her araç çağrısını gösterir</string>
     <string name="tool_fold_collapse_hint">Araç çağrılarını gizler</string>
+    <string name="tool_fold_show_remaining">Kalan %1$d aracı göster</string>
+    <string name="tool_fold_failed_hint">Başarısız araç çağrılarını gösterir</string>
 </resources>

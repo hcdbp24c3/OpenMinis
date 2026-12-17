@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">отменено: %1$d</string>
     <string name="tool_fold_expand_hint">Показывает каждый вызов инструмента</string>
     <string name="tool_fold_collapse_hint">Скрывает вызовы инструментов</string>
+    <string name="tool_fold_show_remaining">Показать остальные инструменты: %1$d</string>
+    <string name="tool_fold_failed_hint">Показывает вызовы инструментов с ошибкой</string>
 </resources>

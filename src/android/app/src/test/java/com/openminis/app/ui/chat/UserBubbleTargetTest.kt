@@ -1,5 +1,6 @@
 package com.openminis.app.ui.chat
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,6 +68,31 @@ class UserBubbleTargetTest {
     @Test
     fun `an id-less scheduled marker still renders as a bubble`() {
         assertTrue(msg("user", "<scheduled_task>bare</scheduled_task>").rendersAsUserBubble())
+    }
+
+    @Test
+    fun `an internal bridge user nudge is not a user bubble`() {
+        assertFalse(
+            msg("user", ChatMessage.SCHEDULED_RESUME_NUDGE_TEXT).rendersAsUserBubble(),
+        )
+        assertFalse(
+            msg("user", ChatMessage.SUBAGENT_RESUME_NUDGE_TEXT).rendersAsUserBubble(),
+        )
+    }
+
+    @Test
+    fun `the progress rail marks user bubbles only - thinking adds no marker`() {
+        val cache = ChatProgressMarkerCache()
+        val user = ChatMessage(id = "u1", role = "user", content = "hello")
+        val assistant = ChatMessage(
+            id = "a1", role = "assistant", content = "done",
+            toolBlocks = (0 until 10).map {
+                AssistantBlock(id = "k$it", kind = "thinking", content = "hm $it")
+            },
+        )
+        assertEquals(listOf("u1"), cache.markers(listOf(user, assistant)).map { it.messageId })
+        val bridge = ChatMessage(id = "b1", role = "user", content = ChatMessage.SCHEDULED_RESUME_NUDGE_TEXT)
+        assertEquals(emptyList<String>(), ChatProgressMarkerCache().markers(listOf(bridge)).map { it.messageId })
     }
 
     @Test

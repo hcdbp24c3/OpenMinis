@@ -108,7 +108,11 @@ class ToolFoldPlannerTest {
         "running" to "0-2:3/0/0",
         "failCancel" to "0-1:2/1/0",
         "barrierThenOne" to "0-1:2/0/0",
-        "endTrailingThink" to "0-1:2/0/0",
+        // Round 2: trailing thinking folds with the run once it closes for
+        // good (was 0-2 / 0-1, thinking left beside the reply). Same cases,
+        // same strength - the range now covers the thinking, counts same.
+        "trailingThink" to "0-3:3/0/0",
+        "endTrailingThink" to "0-2:2/0/0",
     )
 
     @Test
@@ -127,6 +131,30 @@ class ToolFoldPlannerTest {
         val msg = ChatMessage(id = "m", role = "assistant", content = "", isStreaming = false, toolBlocks = listOf(a, b, sub, reply))
         assertEquals(listOf(listOf(a.id, b.id)), ToolFoldPlanner.foldedRuns(msg).map { it.memberIds })
         assertEquals(emptyList<Any>(), ToolFoldPlanner.foldedRuns(listOf(a, b, sub, reply), turnEnded = false))
+    }
+
+    @Test
+    fun `trailing thinking folds with the run when it closes for good, never across a separator`() {
+        // Ended: reply, end of message, barrier, cancelled all absorb it.
+        assertEquals("0-2:2/0/0", show("TTKt", ended = true))
+        assertEquals("0-2:2/0/0", show("TTK", ended = true))
+        assertEquals("0-2:2/0/0,4-5:2/0/0", show("TTKBTTt", ended = true))
+        assertEquals("0-5:3/0/0", show("KTKTTKt", ended = true))
+        assertEquals("0-3:2/0/0", show("TTKKt", ended = true))
+        assertEquals("0-4:3/0/0", show("TTKKTt", ended = true))
+        assertEquals("0-2:2/0/0", show("TTKCt", ended = true))
+        assertEquals("0-3:2/0/0", show("ToTKt", ended = true))
+        // The final thinking before the final reply folds too (TTKt above);
+        // it never crosses the separator into the next run, whose own lead
+        // thinking still folds with that run.
+        assertEquals("0-2:2/0/0,4-6:2/0/0", show("TTKtKTTt", ended = true))
+        assertEquals("0-2:2/0/0,4-6:2/0/0", show("TTKBKTTt", ended = true))
+        // One tool is still no run, thinking or not.
+        assertEquals("none", show("KTt", ended = true))
+        assertEquals("none", show("KTt"))
+        // While the turn runs the trailing thinking stays out (unchanged).
+        assertEquals("0-1:2/0/0", show("TTKt"))
+        assertEquals("none", show("TTK"))
     }
 
     @Test
@@ -286,6 +314,26 @@ class ToolFoldPlannerTest {
     }
 
     @Test
+    fun `leading and trailing thinking fold into one group row, expansion restores them in order`() {
+        val k1 = think(); val a = tool(); val b = tool(); val k2 = think()
+        val reply = text("Done.\nAll good.")
+        val m = ChatMessage(id = "m", role = "assistant", content = "", toolBlocks = listOf(k1, a, b, k2, reply))
+        val rows = rowsFor(m)
+        val runs = mapOf("m" to ToolFoldPlanner.foldedRuns(m.toolBlocks, turnEnded = true))
+        assertEquals(listOf(k1.id, a.id, b.id, k2.id), runs.getValue("m").single().memberIds)
+        val folded = applyToolFolds(rows, runs, emptySet())
+        assertEquals(1, folded.filterIsInstance<FlatChatItem.AssistantToolGroup>().size)
+        assertTrue("no thinking row survives the fold", folded.none { it is FlatChatItem.AssistantThinking })
+        assertEquals(2, folded.filterIsInstance<FlatChatItem.AssistantToolGroup>().single().toolCount)
+        val open = applyToolFolds(rows, runs, setOf(runs.getValue("m").single().key)).map { it.key }
+        val gi = open.indexOfFirst { it.startsWith("toolgroup:") }
+        assertEquals(
+            listOf("thinking:m:${k1.id}", "tool:m:${a.id}", "tool:m:${b.id}", "thinking:m:${k2.id}"),
+            open.subList(gi + 1, gi + 5),
+        )
+    }
+
+    @Test
     fun `controller - off passes through, toggles, and holds a new fold while browsing`() {
         val a = tool(); val b = tool(); val reply = text("Done.\nAll good.")
         val m = ChatMessage(id = "m", role = "assistant", content = "", toolBlocks = listOf(a, b, reply))
@@ -424,13 +472,21 @@ class ToolFoldPlannerTest {
     @Test
     fun `every locale has the fold strings`() {
         val res = File(ProductionSources.mainRoot()!!, "../../../../res")
-        val locales = listOf("values", "values-de", "values-es", "values-fil", "values-fr", "values-hr", "values-in", "values-ja",
-            "values-ko", "values-ms", "values-pl", "values-pt-rBR", "values-ro", "values-ru", "values-th", "values-tr", "values-zh", "values-zh-rTW")
+        // Every values-* that carries the file (values-night and friends do
+        // not), so a new locale cannot silently miss a key - including the
+        // chunked-expansion keys, which only en/vi had.
+        val locales = res.listFiles { f -> f.isDirectory && f.name.startsWith("values") }
+            .orEmpty()
+            .filter { File(it, "strings_tool_fold.xml").isFile }
+            .map { it.name }
+            .sorted()
+        assertTrue("locale scan found only $locales", locales.size >= 25)
+        assertTrue("values" in locales && "values-vi" in locales)
         val keys = listOf("tool_fold_setting_title", "tool_fold_section", "tool_fold_setting_footer", "tool_fold_ran_n_tools",
-            "tool_fold_n_failed", "tool_fold_n_cancelled", "tool_fold_expand_hint", "tool_fold_collapse_hint")
+            "tool_fold_n_failed", "tool_fold_n_cancelled", "tool_fold_expand_hint", "tool_fold_collapse_hint",
+            "tool_fold_show_remaining", "tool_fold_failed_hint")
         for (l in locales) {
             val f = File(res, "$l/strings_tool_fold.xml")
-            assertTrue("missing ${f.path}", f.isFile)
             val text = f.readText()
             for (k in keys) assertTrue("$l lacks $k", text.contains("name=\"$k\""))
             assertTrue("$l count placeholder", text.contains("%1\$d"))

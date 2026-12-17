@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d개 취소됨</string>
     <string name="tool_fold_expand_hint">각 도구 호출을 표시합니다</string>
     <string name="tool_fold_collapse_hint">도구 호출을 숨깁니다</string>
+    <string name="tool_fold_show_remaining">나머지 도구 %1$d개 표시</string>
+    <string name="tool_fold_failed_hint">실패한 도구 호출을 표시합니다</string>
 </resources>

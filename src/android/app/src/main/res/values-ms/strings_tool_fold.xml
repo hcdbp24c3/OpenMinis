@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d dibatalkan</string>
     <string name="tool_fold_expand_hint">Memaparkan setiap panggilan alat</string>
     <string name="tool_fold_collapse_hint">Menyembunyikan panggilan alat</string>
+    <string name="tool_fold_show_remaining">Paparkan %1$d alat yang tinggal</string>
+    <string name="tool_fold_failed_hint">Memaparkan panggilan alat yang gagal</string>
 </resources>

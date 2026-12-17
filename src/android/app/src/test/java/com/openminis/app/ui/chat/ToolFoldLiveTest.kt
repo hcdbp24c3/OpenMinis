@@ -88,6 +88,21 @@ class ToolFoldLiveTest {
         assertEquals("0-1:2/0", live("TTTeTT"))
     }
 
+    @Test fun `trailing thinking folds only when the run closes for good, never at the live tail`() {
+        // A two-line reply closes the run: the thinking before it folds in.
+        assertEquals("0-2:2/0", live("TTKt"))
+        assertEquals("0-2:2/0", live("TTKB"))
+        assertEquals("0-2:2/0", live("TTKC"))
+        // The live tail keeps it visible: it may lead the next call.
+        assertEquals("none", live("TTK"))
+        assertEquals("0-1:2/0", live("TTTTTK"))
+        // Thinking after a running call is never absorbed into the run
+        // before it, and a single tool after it is no run either.
+        assertEquals("0-1:2/0", live("TTTTTRK"))
+        assertEquals("0-1:2/0", live("TTRKt"))
+        assertEquals("none", live("KTt"))
+    }
+
     @Test fun `off means no folds`() {
         assertEquals("none", live("TTTTTTt", enabled = false))
     }

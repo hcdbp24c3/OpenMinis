@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">ยกเลิก %1$d รายการ</string>
     <string name="tool_fold_expand_hint">แสดงการเรียกใช้เครื่องมือแต่ละครั้ง</string>
     <string name="tool_fold_collapse_hint">ซ่อนการเรียกใช้เครื่องมือ</string>
+    <string name="tool_fold_show_remaining">แสดงเครื่องมือที่เหลือ %1$d รายการ</string>
+    <string name="tool_fold_failed_hint">แสดงการเรียกใช้เครื่องมือที่ล้มเหลว</string>
 </resources>
