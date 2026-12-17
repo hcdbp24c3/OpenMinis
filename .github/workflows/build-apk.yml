@@ -7,6 +7,14 @@ name: Build Signed APK
 # rclone.aar is a build artifact (deps/build_rclone_android.sh) — this workflow
 # installs Go + gomobile and builds it before Gradle runs, so no prebuilt
 # binaries are needed.
+#
+# The APK is published to ONE rolling GitHub prerelease (tag android-latest,
+# asset openminis.apk), updated in place on every default-branch build,
+# instead of a workflow artifact:
+#   push to feat/model-list-search-from-api / manual run on it
+#       -> build, test, publish the release
+#   any other branch (manual run)
+#       -> build and test only, publish nothing, APK is not retained
 
 on:
   workflow_dispatch:
@@ -15,9 +23,22 @@ on:
       - feat/model-metadata-from-api
       - feat/model-list-search-from-api
 
+# Read by default; the build job below is the one that may publish the
+# rolling release, and only from the default branch (see its publish step).
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  # A run that could be publishing the release is never cancelled midway;
+  # runs on the same ref queue instead.
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -115,9 +136,21 @@ jobs:
           path: src/android/app/build/reports/tests/testDebugUnitTest
           if-no-files-found: ignore
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: openminis-release-apk
-          path: src/android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
+      # Only a default-branch push or a manual run on the default branch
+      # publishes, and only after the unit tests above pass. The asset name
+      # is stable (openminis.apk) so the release download link never changes.
+      - name: Publish APK to the rolling android-latest prerelease
+        if: >-
+          github.ref == 'refs/heads/feat/model-list-search-from-api' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          APK="src/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          cp "$APK" "$RUNNER_TEMP/openminis.apk"
+          VERSION_NAME="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' src/android/app/build.gradle.kts | head -1)"
+          VERSION_CODE="$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' src/android/app/build.gradle.kts | head -1)"
+          export VERSION_NAME VERSION_CODE
+          bash .github/scripts/publish-android-release.sh "$RUNNER_TEMP/openminis.apk"
