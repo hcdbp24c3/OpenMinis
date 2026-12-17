@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -38,6 +40,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.openminis.app.ui.theme.ChatColors
@@ -232,6 +235,14 @@ internal val CHAT_BACKDROP_BANDS = listOf(
 internal class ChatBackdrop(val source: GraphicsLayer) {
     /** Where [source] sits in the window, for surfaces that sample part of it. */
     var origin by mutableStateOf(Offset.Zero)
+
+    /**
+     * Whether the list behind the glass is scrolling right now. Read in the
+     * draw phase only (see [glassScrollPolicy]), so flipping it invalidates
+     * the glass layers' draw, never a recomposition. Screens that do not
+     * feed it keep the at-rest look.
+     */
+    var scrolling by mutableStateOf(false)
 }
 
 @Composable
@@ -357,10 +368,16 @@ internal fun BoxScope.ChatTopBarScrim(
                 }
                 // [UI-261102-02] Saturated like the rest of the glass, on every
                 // band: each one covers the last. Never a lens, the title sits here.
+                // Each band records at half resolution (glassBackdropScale):
+                // the bands are 12dp of blur and up, so the upscale is
+                // invisible and the full-width fill drops to a quarter.
+                val bandScales = bands.map { glassBackdropScale(it.radius.value) }
                 val effects = if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     // [UI-261103-07] Washed toward the bar's colour, so what
                     // shows through is lighter, not only softer.
-                    bands.map { glassWashedBlurEffect(it.radius.toPx(), saturation, params.barBackdropKeep, color) }
+                    bands.mapIndexed { i, band ->
+                        glassWashedBlurEffect(band.radius.toPx() * bandScales[i], saturation, params.barBackdropKeep, color)
+                    }
                 } else {
                     emptyList()
                 }
@@ -368,20 +385,36 @@ internal fun BoxScope.ChatTopBarScrim(
                     val (body, edge) = chatTopBarScrimAlphas(glassy, alpha)
                     if (body <= 0f) return@onDrawBehind
                     if (backdrop != null) {
-                        masks.indices.forEach { i ->
+                        // While scrolling only the lightest band draws
+                        // (glassScrollPolicy); the tint below is unchanged.
+                        val bandsToDraw = glassScrollPolicy(backdrop.scrolling, masks.size).scrimBands
+                        for (i in 0 until bandsToDraw) {
+                            val resScale = bandScales[i]
+                            val recorded = IntSize(
+                                kotlin.math.ceil(size.width * resScale).toInt(),
+                                kotlin.math.ceil(size.height * resScale).toInt(),
+                            )
                             blurred[i].renderEffect = effects[i]
                             // Opaque: a blur over a see-through list would leave
                             // the sharp text showing underneath it.
-                            blurred[i].record {
+                            blurred[i].record(size = recorded) {
                                 drawRect(color)
-                                drawLayer(backdrop.source)
+                                scale(resScale, resScale, Offset.Zero) {
+                                    drawLayer(backdrop.source)
+                                }
                             }
                             masked[i].compositingStrategy = CompositingStrategy.Offscreen
-                            masked[i].record {
+                            masked[i].record(size = recorded) {
                                 drawLayer(blurred[i])
                                 drawRect(masks[i], blendMode = BlendMode.DstIn)
                             }
-                            drawLayer(masked[i])
+                            if (resScale == 1f) {
+                                drawLayer(masked[i])
+                            } else {
+                                withTransform({ scale(1f / resScale, 1f / resScale, Offset.Zero) }) {
+                                    drawLayer(masked[i])
+                                }
+                            }
                         }
                     }
                     drawRect(tint)

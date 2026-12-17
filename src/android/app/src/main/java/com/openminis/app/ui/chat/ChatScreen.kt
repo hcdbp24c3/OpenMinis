@@ -4015,6 +4015,13 @@ fun ChatScreen(
         // below to inset the scroll buttons to the capped content column.
         var chatPaneWidthPx by remember { mutableStateOf(0) }
         val chatBackdrop = rememberChatBackdrop()
+        // The glass sheds its stacked bands and lens while the list scrolls
+        // (glassScrollPolicy). Fed through snapshotFlow so a scroll frame
+        // never recomposes this screen; the glass reads it in draw only.
+        LaunchedEffect(listState, chatBackdrop) {
+            val backdrop = chatBackdrop ?: return@LaunchedEffect
+            snapshotFlow { listState.isScrollInProgress }.collect { backdrop.scrolling = it }
+        }
         val composerInset = remember { ChatComposerInset() }
         Box(
             modifier = Modifier

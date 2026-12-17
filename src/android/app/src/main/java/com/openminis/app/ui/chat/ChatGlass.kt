@@ -29,7 +29,9 @@ import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
@@ -189,6 +191,39 @@ internal fun glassLens(style: GlassStyle, cornerRadius: Float?, size: Size, dens
 internal fun glassPadding(blurPx: Float): Int = ceil(blurPx).toInt()
 
 /**
+ * The resolution a blurred backdrop layer is recorded at, as a scale of the
+ * surface's own size. Every glass blur here is at least 12dp - far wider
+ * than a half-resolution texel - so recording the blurred layer at half
+ * size and drawing it scaled back up is invisible, and the GPU fill (the
+ * list re-rasterised into each blurred layer, every scroll frame) drops
+ * to a quarter. A hypothetical thinner blur keeps full resolution.
+ */
+internal fun glassBackdropScale(blurDp: Float): Float =
+    if (blurDp >= 12f) 0.5f else 1f
+
+/** What the glass draws while the list scrolls, and at rest. */
+internal data class GlassScrollPolicy(
+    /** Scrim blur bands to draw, from the lightest (full-height) one up. */
+    val scrimBands: Int,
+    /** Whether control glass bends its backdrop (the lens shader). */
+    val lens: Boolean,
+)
+
+/**
+ * While scrolling, the top bar keeps only its lightest full-height band
+ * (the tint gradient above it is unchanged, so the title stays readable)
+ * and control glass drops the lens: both return the moment the list
+ * rests. The stacked bands and the refraction are the per-frame GPU tax
+ * a long chat pays on every scroll frame; at rest the look is untouched.
+ */
+internal fun glassScrollPolicy(scrolling: Boolean, bandCount: Int): GlassScrollPolicy =
+    if (scrolling) {
+        GlassScrollPolicy(scrimBands = minOf(1, bandCount), lens = false)
+    } else {
+        GlassScrollPolicy(scrimBands = bandCount, lens = true)
+    }
+
+/**
  * [UI-261101-09] The surface of the controls floating over the messages, like
  * iOS 26 Liquid Glass. [UI-261106-01] A soft drop shadow lifts it, as in
  * AndroidLiquidGlass; the rim alone did not show on a white page.
@@ -251,26 +286,57 @@ internal fun Modifier.chatGlass(
                 val blurPx = surface.blur.toPx()
                 val padding = glassPadding(blurPx)
                 val radius = glassCornerRadius(shape, size, this)
+                // The blurred layer records at half resolution (see
+                // glassBackdropScale): every length the effect and the
+                // recording see scales with it, and the layer is drawn
+                // scaled back up inside the clip.
+                val resScale = glassBackdropScale(surface.blur.value)
+                val scaledPadding = ceil(padding * resScale).toInt()
+                val lens = glassLens(surface, radius, size, this)?.let {
+                    GlassLens(it.cornerRadius * resScale, it.height * resScale, it.amount * resScale)
+                }
+                val scaledSize = Size(size.width * resScale, size.height * resScale)
                 val effect = glassRenderEffect(
-                    blurPx,
+                    blurPx * resScale,
                     look.saturation,
-                    glassLens(surface, radius, size, this),
-                    size,
-                    padding.toFloat(),
+                    lens,
+                    scaledSize,
+                    scaledPadding.toFloat(),
                 )
-                blurred.topLeft = IntOffset(-padding, -padding)
-                val recorded = IntSize(size.width.toInt() + padding * 2, size.height.toInt() + padding * 2)
+                // No lens while scrolling (glassScrollPolicy): built once
+                // here, chosen per draw from the backdrop's scroll state.
+                val effectNoLens = glassRenderEffect(
+                    blurPx * resScale,
+                    look.saturation,
+                    null,
+                    scaledSize,
+                    scaledPadding.toFloat(),
+                )
+                blurred.topLeft = IntOffset(-scaledPadding, -scaledPadding)
+                val recorded = IntSize(
+                    ceil((size.width + padding * 2) * resScale).toInt(),
+                    ceil((size.height + padding * 2) * resScale).toInt(),
+                )
                 val rimStroke = glassRimStroke(look, size)
                 val rim = glassRimShader(look, radius, size, this)
                 onDrawBehind {
                     val shift = backdrop.origin - origin.value + Offset(padding.toFloat(), padding.toFloat())
-                    blurred.renderEffect = effect
+                    blurred.renderEffect =
+                        if (glassScrollPolicy(backdrop.scrolling, bandCount = 0).lens) effect else effectNoLens
                     blurred.record(size = recorded) {
                         drawRect(floor)
-                        translate(shift.x, shift.y) { drawLayer(backdrop.source) }
+                        scale(resScale, resScale, Offset.Zero) {
+                            translate(shift.x, shift.y) { drawLayer(backdrop.source) }
+                        }
                     }
                     clipPath(clip) {
-                        drawLayer(blurred)
+                        if (resScale == 1f) {
+                            drawLayer(blurred)
+                        } else {
+                            withTransform({ scale(1f / resScale, 1f / resScale, Offset.Zero) }) {
+                                drawLayer(blurred)
+                            }
+                        }
                         if (surface.hueTint) drawRect(tintColor, blendMode = BlendMode.Hue)
                         drawRect(tint)
                         rim?.draw(this)
