@@ -412,6 +412,23 @@ struct SubAgentDefinition: Identifiable, Codable, Hashable {
     /// (not resolved per read) because the name is a user-editable field and the
     /// description is what the model sees — a value that changed under the user
     /// when they switched language would be worse than a stale one.
+    /// [FIX-261107-14] The timestamp of a built-in nobody has changed. The
+    /// default used to be stamped `Date()` when it was made - at every launch
+    /// on a device that never saved its roster - so a device whose "general"
+    /// was still blank outranked, by last-writer-wins, the instructions the
+    /// user had written for it on another device, as soon as it pushed the
+    /// record (a reorder there, the providers' Force Sync, a backup import),
+    /// and the instructions were cleared everywhere. A pristine built-in now
+    /// dates from 1970, so any real edit wins.
+    static let pristineBuiltInDate = Date(timeIntervalSince1970: 0)
+
+    /// True for a built-in carrying nothing the user set: no instructions, no
+    /// model group, no thinking override (name and description are canonical).
+    var isPristineBuiltIn: Bool {
+        isBuiltIn && instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && modelGroupId == nil && thinkingLevelOverride == nil
+    }
+
     static func makeBuiltIn(sortOrder: Int = 0) -> SubAgentDefinition {
         SubAgentDefinition(
             id: builtInId,
@@ -425,7 +442,8 @@ struct SubAgentDefinition: Identifiable, Codable, Hashable {
             instructions: generalInstructions,
             modelGroupId: nil,
             isBuiltIn: true,
-            sortOrder: sortOrder
+            sortOrder: sortOrder,
+            updatedAt: pristineBuiltInDate
         )
     }
 
@@ -515,6 +533,10 @@ enum SubAgentRoster {
             log?("[SubAgents] one or more definitions exceeded field limits — truncating")
         }
 
+        // [FIX-261107-14] A built-in still at its defaults carries the 1970
+        // timestamp, also when it was saved (or synced) with a launch-time
+        // stamp before this fix, so it cannot outrank a customized one.
+        // Applied to every built-in in the fork's roster, not just `general`.
         // A custom definition must not claim a built-in identity: `isBuiltIn` drives
         // "cannot delete" in the UI and the ids are filtered above, so anything left
         // asserting the flag is an impostor. A nameless row cannot be addressed (the
@@ -522,6 +544,9 @@ enum SubAgentRoster {
         // in the roster is unreachable because resolution is first-match.
         var out: [SubAgentDefinition] = builtIns.enumerated().map { index, def in
             var d = def.clamped()
+            if d.isPristineBuiltIn, d.updatedAt != SubAgentDefinition.pristineBuiltInDate {
+                d.updatedAt = SubAgentDefinition.pristineBuiltInDate
+            }
             d.sortOrder = index
             return d
         }
@@ -605,6 +630,14 @@ enum SubAgentRoster {
                 return
             }
             if held.id == def.id {
+                // [FIX-261107-14] A built-in still at its defaults never
+                // replaces one the user changed, whatever its timestamp: a
+                // peer on an older build stamps its blank "general" with the
+                // launch time, which is newer than most real edits.
+                if held.isPristineBuiltIn != def.isPristineBuiltIn {
+                    if held.isPristineBuiltIn { winners[key] = def }
+                    return
+                }
                 // Same record on both sides — ordinary last-writer-wins.
                 if def.updatedAt > held.updatedAt { winners[key] = def }
                 return
