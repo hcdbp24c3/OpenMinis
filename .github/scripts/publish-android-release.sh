@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes the Android APK to ONE rolling prerelease (default tag
+# Publishes the Android APK to ONE rolling stable release (default tag
 # android-latest): creates it the first time, then replaces its assets, notes
 # and tag target on every later build of the default branch. Never creates a
 # new release per commit. Two assets of the same APK: openminis.apk (stable
@@ -31,7 +31,7 @@ if [ -z "$NOTES_FILE" ]; then
   NOTES_FILE="$(mktemp)"
   trap 'rm -f "$NOTES_FILE"' EXIT
   {
-    echo "Rolling prerelease of the OpenMinis Android app, rebuilt from \`feat/model-list-search-from-api\`."
+    echo "Rolling stable release of the OpenMinis Android app, rebuilt from \`feat/model-list-search-from-api\`."
     echo
     if [ -n "${VERSION_NAME:-}" ]; then
       echo "- Version: \`$VERSION_NAME\` (versionCode ${VERSION_CODE:-?})"
@@ -53,7 +53,7 @@ if [ -z "$NOTES_FILE" ]; then
 fi
 
 if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-  echo "Updating rolling prerelease $TAG to $GITHUB_SHA"
+  echo "Updating rolling stable release $TAG to $GITHUB_SHA"
   # Assets first, then stale protocol assets, then notes, then move the
   # tag: a failure midway leaves the tag pointing at the previous build
   # rather than at a half-updated one.
@@ -80,18 +80,17 @@ if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
   gh release edit "$TAG" \
     --title "$TITLE" \
     --notes-file "$NOTES_FILE" \
-    --prerelease \
+    --prerelease=false \
     --latest=false \
     --target "$GITHUB_SHA" \
     --repo "$GH_REPO"
   gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" \
     -f "sha=$GITHUB_SHA" -F "force=true" >/dev/null
 else
-  echo "Creating rolling prerelease $TAG at $GITHUB_SHA"
+  echo "Creating rolling stable release $TAG at $GITHUB_SHA"
   gh release create "$TAG" "$@" \
     --title "$TITLE" \
     --notes-file "$NOTES_FILE" \
-    --prerelease \
     --latest=false \
     --target "$GITHUB_SHA" \
     --repo "$GH_REPO"

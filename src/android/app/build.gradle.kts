@@ -41,7 +41,7 @@ fun statsBuildValue(name: String): String =
 // fork CI build is strictly newer than the previous one and the in-app
 // updater can offer it. The formula stays monotonic across upstream syncs:
 // run_number only grows, and a base bump adds another 1000.
-val baseVersionCode = 48
+val baseVersionCode = 49
 val forkVersionCode = System.getenv("MINIS_VERSION_CODE")?.trim()?.toIntOrNull()
 
 android {
@@ -59,7 +59,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = forkVersionCode ?: baseVersionCode
-        versionName = "1.16-beta.10"
+        versionName = "1.16"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -89,7 +89,7 @@ android {
         // [fork-ota] This fork checks its OWN repo, not upstream: upstream
         // stable releases are a different package (.ci suffix here) and
         // would strip every fork feature. CI publishes each default-branch
-        // build to the rolling `android-latest` prerelease with a
+        // build to the rolling `android-latest` stable release with a
         // protocol-named asset; UpdatePolicy lets that tag through on both
         // channels, since existing installs may have stable stored.
         buildConfigField("String", "RELEASE_REPO", "\"hcdbp24c3/OpenMinis\"")

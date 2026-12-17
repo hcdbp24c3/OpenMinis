@@ -79,7 +79,7 @@ class UpdatePolicyTest {
     @Test
     fun `fork rolling android-latest is eligible on both channels, drafts still never`() {
         val e = UpdatePolicy::eligible
-        val rolling = r("android-latest", pre = true, apk = "MinisApp-1.16-beta.10-build48086-arm64-v8a.apk")
+        val rolling = r("android-latest", pre = false, apk = "MinisApp-1.16-build49089-arm64-v8a.apk")
         assertTrue("stable installs from before fork OTA", e(rolling, Channel.STABLE))
         assertTrue(e(rolling, Channel.BETA))
         for (ch in Channel.entries) {
@@ -96,24 +96,24 @@ class UpdatePolicyTest {
         val rolling = UpdatePolicy.Release(
             tag = "android-latest",
             name = "OpenMinis Android (latest)",
-            prerelease = true,
+            prerelease = false,
             draft = false,
             body = "notes",
             assets = listOf(
                 a("openminis.apk"),
-                a("MinisApp-1.16-beta.10-build48086-arm64-v8a.apk"),
+                a("MinisApp-1.16-build49089-arm64-v8a.apk"),
             ),
         )
         val candidate = UpdatePolicy.toCandidate(rolling, listOf("arm64-v8a"))!!
-        assertEquals("MinisApp-1.16-beta.10-build48086-arm64-v8a.apk", candidate.apk.name)
-        assertEquals(48086, candidate.versionCode)
-        assertEquals("1.16-beta.10", candidate.versionName)
+        assertEquals("MinisApp-1.16-build49089-arm64-v8a.apk", candidate.apk.name)
+        assertEquals(49089, candidate.versionCode)
+        assertEquals("1.16", candidate.versionName)
         for (ch in Channel.entries) {
             // Pre-fork-OTA installs (upstream build counter) and the
             // previous fork build both get offered it; itself does not.
             assertEquals(candidate, UpdatePolicy.pickUpdate(listOf(candidate), ch, "1.16-beta.10", 48))
-            assertEquals(candidate, UpdatePolicy.pickUpdate(listOf(candidate), ch, "1.16-beta.10", 48085))
-            assertNull(UpdatePolicy.pickUpdate(listOf(candidate), ch, "1.16-beta.10", 48086))
+            assertEquals(candidate, UpdatePolicy.pickUpdate(listOf(candidate), ch, "1.16", 49088))
+            assertNull(UpdatePolicy.pickUpdate(listOf(candidate), ch, "1.16", 49089))
         }
     }
 
