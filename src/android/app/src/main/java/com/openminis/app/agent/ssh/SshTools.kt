@@ -474,7 +474,7 @@ object SshTools {
         val content = args.optString("content", "")
         val append = args.optBoolean("append", false)
         if (ContextOffload.isOffloadPlaceholder(content)) {
-            return ToolExecutionResult(ContextOffload.placeholderWriteRefusal("content", path), false, toolTitle = title)
+            return ToolExecutionResult(ContextOffload.placeholderArgumentError("file_write", "content", "the file at $path"), false, toolTitle = title)
         }
         val (expr, pathErr) = pathExpr(path, dir)
         if (expr == null) return ToolExecutionResult(pathErr.orEmpty(), false, toolTitle = title)
@@ -517,7 +517,7 @@ object SshTools {
         val replaceAll = args.optBoolean("replace_all", false)
         if (oldString.isEmpty()) return ToolExecutionResult("Error: 'old_string' is required and cannot be empty", false, toolTitle = title)
         if (ContextOffload.isOffloadPlaceholder(newString)) {
-            return ToolExecutionResult(ContextOffload.placeholderWriteRefusal("new_string", path), false, toolTitle = title)
+            return ToolExecutionResult(ContextOffload.placeholderArgumentError("file_edit", "new_string", "the file at $path"), false, toolTitle = title)
         }
         val (expr, pathErr) = pathExpr(path, dir)
         if (expr == null) return ToolExecutionResult(pathErr.orEmpty(), false, toolTitle = title)

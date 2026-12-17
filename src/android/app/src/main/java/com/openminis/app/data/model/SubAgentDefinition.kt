@@ -719,7 +719,7 @@ object SubAgentRoster {
             val kept = roster.map { it.id }.toSet()
             for ((id, entry) in applied) {
                 outcomes += if (id in kept) BackupOutcome(entry.first, entry.second, id = id)
-                else BackupOutcome(entry.first, "skipped", "dropped by the roster rules (name or the ${SubAgentLimits.MAX_COUNT} agent limit)", id)
+                else BackupOutcome(entry.first, "skipped", "dropped by the roster rules (name or the ${SubAgentLimits.MAX_TOTAL} agent limit)", id)
             }
         }
         return BackupMerge(roster, written, skipped)

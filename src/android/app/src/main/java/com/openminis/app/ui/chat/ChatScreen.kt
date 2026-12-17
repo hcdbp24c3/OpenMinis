@@ -5182,7 +5182,7 @@ fun ChatScreen(
                             }
                         }
                         val isNewestItem = item == flatItems.lastOrNull()
-                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems) { originalMessageId(it) in revealedUsageIds }
+                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems) { originalMessageId(it) !in hiddenUsageIds }
                         // [PAR-261115-01] Only this row's capsules can give way to the thumbnail.
                         val isLatestToolRow = item.key == latestToolRowKey
                         val growOwner = if (growLiveMessageId == null) null else item.growOwnerMessageId()
