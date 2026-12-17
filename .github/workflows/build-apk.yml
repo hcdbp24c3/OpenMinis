@@ -8,14 +8,14 @@ name: Build Signed APK
 # installs Go + gomobile and builds it before Gradle runs, so no prebuilt
 # binaries are needed.
 #
-# The APK is published to ONE rolling GitHub prerelease (tag android-latest,
+# The APK is published to ONE rolling GitHub stable release (tag android-latest,
 # asset openminis.apk plus the in-app updater's protocol asset
 # MinisApp-<version>-build<N>-arm64-v8a.apk), updated in place on every
 # default-branch build, instead of a workflow artifact. The app checks this
 # fork's releases for OTA updates (RELEASE_REPO in build.gradle.kts), so
 # every CI build gets a strictly increasing versionCode:
 #   VERSION_CODE = baseVersionCode * 1000 + github.run_number
-# (base 48, run ~86 -> build 48086). run_number only grows and a base bump
+# (base 49, run ~89 -> build 49089). run_number only grows and a base bump
 # on the next upstream sync adds another 1000, so the counter is monotonic:
 #   push to feat/model-list-search-from-api / manual run on it
 #       -> build, test, publish the release
@@ -164,7 +164,7 @@ jobs:
       # link never changes) and the in-app updater's protocol name
       # MinisApp-<version>-build<VERSION_CODE>-arm64-v8a.apk, which is how
       # the app reads the offered version/build (UpdatePolicy).
-      - name: Publish APK to the rolling android-latest prerelease
+      - name: Publish APK to the rolling android-latest stable release
         if: >-
           github.ref == 'refs/heads/feat/model-list-search-from-api' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

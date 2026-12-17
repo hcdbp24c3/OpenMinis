@@ -8,7 +8,7 @@ package com.openminis.app.data
  *
  * Distribution rules (upstream spec, final revision - one repo; this fork
  * points it at hcdbp24c3/OpenMinis and publishes every default-branch build
- * to the rolling `android-latest` prerelease, eligible on both channels -
+ * to the rolling `android-latest` stable release, eligible on both channels -
  * see [eligible]):
  *  - stable: tag `X.Y` (patch `X.Y.Z`, never `X.Y.0`), not a prerelease;
  *  - beta: a prerelease tagged `0-beta-build<N>`, titled
@@ -191,13 +191,13 @@ object UpdatePolicy {
         return apks.firstOrNull { abiOf(it) == null }
     }
 
-    /** [fork-ota] The fork's rolling prerelease tag, republished every default-branch build. */
+    /** [fork-ota] The fork's rolling stable-release tag, republished every default-branch build. */
     const val FORK_ROLLING_TAG = "android-latest"
 
     /**
      * Whether [release] may be offered to [channel] at all:
      *  - drafts and the legacy `-preview` releases never;
-     *  - [fork-ota] the fork's rolling `android-latest` prerelease on BOTH
+     *  - [fork-ota] the fork's rolling `android-latest` stable release on BOTH
      *    channels - it is the only release this fork publishes, and installs
      *    that stored the stable channel before the fork took over OTA must
      *    still see it (the build number then decides, see [isNewer]);
