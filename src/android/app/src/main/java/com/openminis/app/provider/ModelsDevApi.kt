@@ -1011,7 +1011,8 @@ object ModelsDevApi {
             if (family.contains("embedding") || family.contains("moderation")) return@mapNotNull null
             LLMModel(
                 id = model.id,
-                displayName = model.name ?: model.id,
+                // Exact-name law: catalog `name` is not a display name.
+                displayName = model.id,
                 provider = provider.name ?: provider.id,
                 contextWindow = model.contextWindow,
                 maxOutputTokens = model.maxOutputTokens,

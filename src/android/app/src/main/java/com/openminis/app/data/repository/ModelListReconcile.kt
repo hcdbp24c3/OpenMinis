@@ -140,13 +140,54 @@ object ModelListReconcile {
     )
 
     /**
+     * Exact-name law (fork): an entry's base display name is its exact model
+     * id, prefix and suffix included; a name the user typed lives only in
+     * `overrides.displayName`. This brings a stored entry onto that rule
+     * without losing a user name: an existing override stands, and a custom
+     * entry whose typed name still sits in the base (added before the rule)
+     * has it promoted into the override. A non-custom entry's old pretty
+     * base name is simply replaced by the id. Voice-template seeds are
+     * exempt — their ids are opaque voice handles and the human name is the
+     * only handle — so they pass through untouched.
+     *
+     * Returns [entry] itself when it already obeys the rule, so an unchanged
+     * refresh reuses the stored instances.
+     */
+    fun normalizeEntry(entry: ModelEntry, isVoiceSeed: Boolean = false): ModelEntry {
+        if (isVoiceSeed) return entry
+        val id = entry.baseModel.id
+        val promoted = if (entry.isCustom && entry.overrides.displayName == null) {
+            entry.baseModel.displayName.takeIf { it.isNotBlank() && it != id }
+        } else {
+            null
+        }
+        if (entry.baseModel.displayName == id && promoted == null) return entry
+        return entry.copy(
+            baseModel = entry.baseModel.copy(displayName = id),
+            overrides = if (promoted != null) {
+                entry.overrides.copy(displayName = promoted)
+            } else {
+                entry.overrides
+            },
+        )
+    }
+
+    /**
      * Apply a fetched list to an instance's entries. A listed model is added or
      * has its `baseModel` replaced, keeping `uuid`, `overrides`, `isHidden`,
      * `userModifiedAt` and `isCustom`; an unnamed one is dropped or kept by
-     * [modelIdsToDelete].
+     * [modelIdsToDelete]. Names follow the exact-name law (see
+     * [normalizeEntry]): the base name is forced to the exact id whatever the
+     * list called it, a user's override stands, and a custom entry's typed
+     * base name is promoted into the override. Kept unnamed entries are
+     * normalized the same way. A listed entry that resolves to exactly the
+     * stored one reuses that instance (its `absentSince` is already null, as
+     * a listed model is present again), so a no-change refresh allocates no
+     * replacement entries.
      *
      * @param voiceSeeds this instance's voice-template models by id: never
-     *   deleted, and their modality beats whatever the list implied.
+     *   deleted, their modality beats whatever the list implied, and their
+     *   human name is exempt from the exact-name law.
      */
     fun merge(
         instanceId: String,
@@ -165,32 +206,57 @@ object ModelListReconcile {
         }
         val listed = listedModels.map { model ->
             val prior = priorByModelId[model.id]
+            val seed = voiceSeeds[model.id]
             // Dedicated ASR/TTS id/name patterns fill the exact voice shape when
             // the API returned no modality info; the template's shape wins last.
             var resolved = model.withInferredVoiceModality()
-            voiceSeeds[model.id]?.let { seed ->
+            seed?.let {
                 resolved = resolved.copy(
-                    inputModalities = seed.inputModalities,
-                    outputModalities = seed.outputModalities,
+                    inputModalities = it.inputModalities,
+                    outputModalities = it.outputModalities,
                 )
             }
-            // A bare id as the name must not replace a good one the entry has:
-            // "DeepSeek V4 Pro" stays, it does not turn into "deepseek-v4-pro".
-            val name = when {
-                model.displayName.isBlank() || model.displayName == model.id ->
-                    prior?.baseModel?.displayName?.takeIf { it.isNotBlank() && it != model.id }
-                        ?: model.displayName
-                else -> model.displayName
+            // Exact-name law: the base name is the exact id, whatever pretty
+            // label the list (or the stored entry) carried. The user's name
+            // survives in the override: an existing one stands, and a custom
+            // entry's typed base name is promoted into it. A voice seed keeps
+            // its human name instead — the stored one if there is one, else
+            // the template's.
+            val priorOverrides = prior?.overrides ?: ModelOverrides()
+            val promoted = if (seed == null && prior?.isCustom == true &&
+                priorOverrides.displayName == null
+            ) {
+                prior.baseModel.displayName.takeIf { it.isNotBlank() && it != model.id }
+            } else {
+                null
             }
-            ModelEntry(
+            val name = if (seed != null) {
+                // A stored bare id is not a human name: the template's wins.
+                prior?.baseModel?.displayName?.takeIf { it.isNotBlank() && it != model.id }
+                    ?: seed.displayName.takeIf { it.isNotBlank() }
+                    ?: model.id
+            } else {
+                model.id
+            }
+            val candidate = ModelEntry(
                 providerInstanceId = instanceId,
                 baseModel = resolved.copy(displayName = name),
-                overrides = prior?.overrides ?: ModelOverrides(),
+                overrides = if (promoted != null) {
+                    priorOverrides.copy(displayName = promoted)
+                } else {
+                    priorOverrides
+                },
                 isCustom = prior?.isCustom ?: false,
                 isHidden = prior?.isHidden ?: false,
                 uuid = prior?.id ?: java.util.UUID.randomUUID().toString(),
                 userModifiedAt = prior?.userModifiedAt,
+                // Listed again: present, so any absence stamp clears. That is
+                // also what keeps the identity reuse below honest — a prior
+                // with absentSince set never equals the candidate.
+                absentSince = null,
             )
+            // No change: hand back the stored instance itself.
+            if (prior != null && candidate == prior) prior else candidate
         }
         val listedIds = listedModels.map { it.id }.toSet()
         val deleted = modelIdsToDelete(
@@ -199,7 +265,22 @@ object ModelListReconcile {
             seeds = voiceSeeds.keys,
             authority = authority,
         )
-        val kept = existing.filter { it.baseModel.id !in listedIds && it.baseModel.id !in deleted }
+        val kept = existing
+            .filter { it.baseModel.id !in listedIds && it.baseModel.id !in deleted }
+            .map { entry ->
+                val seed = voiceSeeds[entry.baseModel.id]
+                when {
+                    seed == null -> normalizeEntry(entry)
+                    // A seed stored under its bare id regains the template's
+                    // human name; one already carrying it is untouched.
+                    (entry.baseModel.displayName.isBlank() ||
+                        entry.baseModel.displayName == entry.baseModel.id) &&
+                        seed.displayName.isNotBlank() &&
+                        seed.displayName != entry.baseModel.displayName ->
+                        entry.copy(baseModel = entry.baseModel.copy(displayName = seed.displayName))
+                    else -> entry
+                }
+            }
         return Merge(listed + kept, deleted, kept.map { it.baseModel.id })
     }
 

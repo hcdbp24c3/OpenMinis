@@ -43,7 +43,7 @@ class ClaudeFable52Test {
     fun `fable 5 2 is listed first with upstream's specs`() {
         assertEquals(fable52, LLMModel.allAnthropic.first())
         assertEquals("claude-fable-5-2", fable52.id)
-        assertEquals("Claude Fable 5.2", fable52.displayName)
+        assertEquals("claude-fable-5-2", fable52.displayName)
         assertEquals("Anthropic", fable52.provider)
         assertEquals(1_000_000, fable52.contextWindow)
         assertEquals(128_000, fable52.maxOutputTokens)

@@ -178,7 +178,7 @@ object AnthropicModelsApi {
             for (i in 0 until data.length()) {
                 val obj = data.getJSONObject(i)
                 val id = obj.getString("id")
-                val displayName = obj.optString("display_name", "").ifBlank { LLMModel.modelDisplayName(id) }
+                // Exact-name law: ignore `display_name`; display = exact id.
                 // [T-android-claude-opus48-thinking-toggle] (Sow Sow 38845/38850)
                 // /v1/models returns no capability metadata, so without this the
                 // model lands with supportsReasoning=null and ChatViewModel hides
@@ -201,7 +201,7 @@ object AnthropicModelsApi {
                 val (reportedContext, reportedOutput) = OpenAIModelsApi.reportedLimits(obj)
                 parsed.add(
                     LLMModel(
-                        id, displayName, "Anthropic",
+                        id, id, "Anthropic",
                         contextWindow = reportedContext,
                         maxOutputTokens = reportedOutput,
                         limitsReportedByEndpoint = if (reportedContext != null || reportedOutput != null) true else null,

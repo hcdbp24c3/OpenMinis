@@ -45,7 +45,7 @@ class ClaudeSonnet55Test {
         val i = ids.indexOf("claude-sonnet-5-5")
         assertTrue("claude-sonnet-5-5 missing from allAnthropic", i >= 0)
         assertEquals("claude-sonnet-5", ids[i + 1])
-        assertEquals("Claude Sonnet 5.5", sonnet55.displayName)
+        assertEquals("claude-sonnet-5-5", sonnet55.displayName)
         assertEquals("Anthropic", sonnet55.provider)
         assertEquals(1_000_000, sonnet55.contextWindow)
         assertEquals("128K upstream, not Sonnet 5's static 64K", 128_000, sonnet55.maxOutputTokens)

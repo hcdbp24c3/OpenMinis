@@ -1,57 +1,46 @@
 package com.openminis.app.data.model
 
+import com.openminis.app.ProductionSources
+import com.openminis.app.provider.openai.OpenAIModelsApi
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [T-android-modeldisplayname-wireup] Regression guard: LLMModel.modelDisplayName()
- * exists (mirrors iOS modelDisplayName(from:)) but was previously never called by
- * any vendor Models API. When a provider's /v1/models response omits a human
- * readable name field, the raw model id (e.g. "deepseek-v4-pro") leaked straight
- * into the UI instead of being formatted.
+ * Exact-name law (fork): a model's default display name is its exact model
+ * id, prefix and suffix included — "oc2api/hy4-flash-free" stays whole, it
+ * does not become "Hy4 Flash". A name the user typed lives in
+ * [ModelOverrides.displayName]; voice template / system voice entries are
+ * the one exemption, because their ids are opaque voice handles.
  *
- * [T-android-modeldisplayname-ios-parity] The formatter now reflows separators
- * into spaces, matching iOS `modelDisplayName(from:)` exactly. It previously
- * kept `-` inside a segment and joined `/` as " / ", so the same DeepSeek model
- * read "DeepSeek-Flash" on Android and "DeepSeek Flash" on iOS — a user-visible
- * split reported from the field. These cases pin the shared contract; any
- * divergence from iOS should fail here.
+ * This replaces the old prettifier contract (the deleted
+ * LLMModel.modelDisplayName helper): parsers ignore `name` / `display_name`
+ * labels, built-in catalogs carry the id as the name, and
+ * ModelListReconcile forces stored base names onto the id while preserving
+ * user names in the override.
  */
 class LLMModelDisplayNameTest {
 
-    /** The exact ids DeepSeek's official /v1/models returns — it sends no
-     *  `name` field, so both platforms fall back to this formatter. */
-    @Test fun `brand names are rewritten to their canonical casing`() {
-        assertEquals("DeepSeek V4 Pro", LLMModel.modelDisplayName("deepseek-v4-pro"))
-        assertEquals("DeepSeek Flash", LLMModel.modelDisplayName("deepseek-flash"))
+    @Test fun `every built-in catalog model displays its exact id`() {
+        val builtIns = LLMModel.allModels + OpenAIModelsApi.fetchModelsOAuth()
+        assertTrue("catalogues are not empty", builtIns.isNotEmpty())
+        for (model in builtIns) {
+            assertEquals(model.id, model.displayName)
+        }
     }
 
-    @Test fun `known uppercase acronyms are preserved`() {
-        assertEquals("GPT 5.6 Sol", LLMModel.modelDisplayName("gpt-5.6-sol"))
+    @Test fun `voice templates and system voices keep their human names`() {
+        // The exemption: an opaque voice id's human name is its only handle.
+        val seed = VoiceProviderTemplate.all.flatMap { it.mockModels }
+            .first { it.id == "21m00Tcm4TlvDq8ikWAM" }
+        assertEquals("Rachel (EN, F)", seed.displayName)
+        assertEquals("System Voice (Auto)", SystemVoiceEntries.tts.baseModel.displayName)
     }
 
-    @Test fun `plain hyphenated ids are title-cased`() {
-        assertEquals("Gemini 3.5 Flash Lite", LLMModel.modelDisplayName("gemini-3.5-flash-lite"))
-    }
-
-    @Test fun `slash-namespaced ids are formatted per segment`() {
-        assertEquals(
-            "Kimi Kimi K2.6",
-            LLMModel.modelDisplayName("kimi/kimi-k2.6"),
-        )
-    }
-
-    /** iOS carries "xxl" in its acronym set; Android was missing it. */
-    @Test fun `xxl is uppercased like the other acronyms`() {
-        assertEquals("Flan T5 XXL", LLMModel.modelDisplayName("flan-t5-xxl"))
-    }
-
-    /** Collapsed separators must not leave double spaces. */
-    @Test fun `repeated and mixed separators collapse cleanly`() {
-        assertEquals("Org Model V2", LLMModel.modelDisplayName("org//model--v2"))
-    }
-
-    @Test fun `blank id returns blank`() {
-        assertEquals("", LLMModel.modelDisplayName(""))
+    @Test fun `no prettifier call remains in main sources`() {
+        val offenders = ProductionSources.allKotlinFiles()
+            .filter { it.readText().contains("modelDisplayName(") }
+            .map { it.name }
+        assertTrue("prettifier still called from $offenders", offenders.isEmpty())
     }
 }

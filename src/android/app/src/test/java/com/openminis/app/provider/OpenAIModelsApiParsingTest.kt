@@ -75,6 +75,27 @@ class OpenAIModelsApiParsingTest {
     }
 
     @Test
+    fun displayNameIsTheExactIdNeverTheGatewayLabel() {
+        // Exact-name law: `name` is ignored for display (it stays only an id
+        // fallback), and no prefix/suffix is stripped — the channel prefix
+        // and the -free suffix are part of the name the user reads.
+        val models = fetch(
+            """
+            {"object":"list","data":[
+              {"id":"oc2api/hy4-flash-free","name":"Hy4 Flash"},
+              {"name":"only-a-name"}
+            ]}
+            """.trimIndent(),
+        )
+
+        assertEquals(2, models.size)
+        assertEquals("oc2api/hy4-flash-free", models[0].id)
+        assertEquals("oc2api/hy4-flash-free", models[0].displayName)
+        assertEquals("only-a-name", models[1].id)
+        assertEquals("only-a-name", models[1].displayName)
+    }
+
+    @Test
     fun knownReasoningFamilyFallsBackWhenApiIsSilent() {
         // gpt-5.5 is in the knownReasoning family but the API says nothing
         // about reasoning — the pill must still enable (knownReasoning path).

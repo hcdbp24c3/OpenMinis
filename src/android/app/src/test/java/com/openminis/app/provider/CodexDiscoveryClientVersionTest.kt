@@ -92,7 +92,7 @@ class CodexDiscoveryClientVersionTest {
         val models = CodexModelsApi.parseModels(body)
         assertEquals(listOf("gpt-6.1-sol", "gpt-6-astra"), models.map { it.id })
         val sol = models.first()
-        assertEquals("GPT-6.1 Sol", sol.displayName)
+        assertEquals("gpt-6.1-sol", sol.displayName)
         assertEquals(272_000, sol.contextWindow)
         assertEquals(true, sol.supportsReasoning)
         assertEquals(listOf("low", "medium", "high", "xhigh", "max"), sol.reasoningEffortValues)

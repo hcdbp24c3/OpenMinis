@@ -29,7 +29,7 @@ class CodexModelsApiTest {
         )
         assertEquals(1, models.size)
         assertEquals("gpt-7-nova", models[0].id)
-        assertEquals("GPT-7 Nova", models[0].displayName)
+        assertEquals("gpt-7-nova", models[0].displayName)
     }
 
     /**
@@ -263,47 +263,24 @@ class CodexModelsApiTest {
     }
 
     /**
-     * The other on-device regression: discovery renamed "GPT-6 Astra" to
-     * "GPT-6-Astra". The backend's display_name is slug-derived, so for models
-     * we already ship it is strictly worse — and renaming what the user has
-     * been reading for months buys nothing.
+     * Exact-name law (fork): the backend's `display_name` is never the
+     * display name — not a slug-derived variant of a known model, not a
+     * substantive rebrand, and not a new model's label either. The display
+     * name is the exact slug, whole.
      */
     @Test
-    fun `a slug-derived rename of a known model is suppressed`() {
-        val fresh = CodexModelsApi.parseModels(
-            """{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6-Astra"}]}"""
-        )
-        val out = CodexModelsApi.restoreAuthoritative(fresh, fresh)
-        assertEquals("GPT-6 Astra", out[0].displayName)
-    }
-
-    /**
-     * But a NEW model — the entire point of this feature, so by definition not
-     * in the built-in list — keeps whatever the backend calls it. If this ever
-     * failed, discovery would surface new models under their bare id.
-     */
-    @Test
-    fun `a new model keeps the name the backend gave it`() {
-        val fresh = CodexModelsApi.parseModels(
-            """{"models":[{"slug":"gpt-7-nova","display_name":"GPT-7 Nova"}]}"""
-        )
-        assertEquals("GPT-7 Nova", CodexModelsApi.restoreAuthoritative(fresh, fresh)[0].displayName)
-    }
-
-    /**
-     * And a genuinely different name for a known model is NOT suppressed —
-     * the guard keys on "differs only in punctuation/case", so a real rebrand
-     * still comes through.
-     */
-    @Test
-    fun `a substantive rename of a known model is respected`() {
-        val fresh = CodexModelsApi.parseModels(
-            """{"models":[{"slug":"gpt-6-astra","display_name":"GPT-6 Astra Turbo"}]}"""
-        )
-        assertEquals(
-            "GPT-6 Astra Turbo",
-            CodexModelsApi.restoreAuthoritative(fresh, fresh)[0].displayName,
-        )
+    fun `display name is the exact id whatever the backend calls it`() {
+        for ((slug, label) in listOf(
+            "gpt-6-astra" to "GPT-6-Astra",
+            "gpt-6-astra" to "GPT-6 Astra Turbo",
+            "gpt-7-nova" to "GPT-7 Nova",
+        )) {
+            val fresh = CodexModelsApi.parseModels(
+                """{"models":[{"slug":"$slug","display_name":"$label"}]}"""
+            )
+            assertEquals(slug, fresh[0].displayName)
+            assertEquals(slug, CodexModelsApi.restoreAuthoritative(fresh, fresh)[0].displayName)
+        }
     }
 
     /**

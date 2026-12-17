@@ -46,13 +46,13 @@ object OpenAIModelsApi {
         // limits for the same reasons as gpt-6.1-sol below. Ceiling MAX comes
         // from ThinkingLevelCatalog; Ultrafast is Sol only (SpeedTiers).
         LLMModel(
-            "gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI",
+            "gpt-6.2-astra", "gpt-6.2-astra", "OpenAI",
             contextWindow = 272_000,
             maxOutputTokens = 128_000,
             supportsReasoning = true,
         ),
         LLMModel(
-            "gpt-6.2-sol", "GPT-6.2 Sol", "OpenAI",
+            "gpt-6.2-sol", "gpt-6.2-sol", "OpenAI",
             contextWindow = 500_000,
             maxOutputTokens = 128_000,
             supportsReasoning = true,
@@ -66,7 +66,7 @@ object OpenAIModelsApi {
         // id should not be (iOS puts it second for the same reason; here it
         // follows the 6.2 pair, which leads this list). NOT probed live.
         LLMModel(
-            "gpt-6.3-astra", "GPT-6.3 Astra", "OpenAI",
+            "gpt-6.3-astra", "gpt-6.3-astra", "OpenAI",
             contextWindow = 272_000,
             maxOutputTokens = 128_000,
             supportsReasoning = true,
@@ -84,9 +84,9 @@ object OpenAIModelsApi {
         // enriches the flag later, and the Responses builder's "Codex OAuth
         // needs a reasoning object" fallback hard-codes effort "low" — the
         // exact data gap GPT6AstraReasoningTest exists to pin.
-        LLMModel("gpt-6-sol", "GPT-6 Sol", "OpenAI", supportsReasoning = true),
-        LLMModel("gpt-6-luna", "GPT-6 Luna", "OpenAI", supportsReasoning = true),
-        LLMModel("gpt-6-astra", "GPT-6 Astra", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-6-sol", "gpt-6-sol", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-6-luna", "gpt-6-luna", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-6-astra", "gpt-6-astra", "OpenAI", supportsReasoning = true),
         // [T-gpt61-sol] GPT-6.1 Sol (OpenAI DevDay 2026-09-29) — Codex OAuth
         // only. Listed right after Astra, the same place iOS puts it
         // (LLMModel.allOpenAICodexOAuth). Data from CLIProxyAPI
@@ -99,19 +99,19 @@ object OpenAIModelsApi {
         // is not in the bundled models.dev snapshot. The window is explicit
         // because nothing else supplies one when live discovery is unavailable.
         LLMModel(
-            "gpt-6.1-sol", "GPT-6.1 Sol", "OpenAI",
+            "gpt-6.1-sol", "gpt-6.1-sol", "OpenAI",
             contextWindow = 272_000,
             maxOutputTokens = 128_000,
             supportsReasoning = true,
         ),
-        LLMModel("gpt-5.6-sol", "GPT-5.6 Sol", "OpenAI", supportsReasoning = true),
-        LLMModel("gpt-5.6-terra", "GPT-5.6 Terra", "OpenAI", supportsReasoning = true),
-        LLMModel("gpt-5.6-luna", "GPT-5.6 Luna", "OpenAI", supportsReasoning = true),
-        LLMModel("gpt-5.5", "GPT-5.5", "OpenAI", supportsReasoning = true),
-        LLMModel("gpt-5.4", "GPT-5.4", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-5.6-sol", "gpt-5.6-sol", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-5.6-terra", "gpt-5.6-terra", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-5.6-luna", "gpt-5.6-luna", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-5.5", "gpt-5.5", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-5.4", "gpt-5.4", "OpenAI", supportsReasoning = true),
         // [T-codex-oauth-model-prune] Verified callable on a live
         // ChatGPT-account token (2026-08-01); we had never listed it.
-        LLMModel("gpt-5.4-mini", "GPT-5.4 Mini", "OpenAI", supportsReasoning = true),
+        LLMModel("gpt-5.4-mini", "gpt-5.4-mini", "OpenAI", supportsReasoning = true),
         // [T-codex-oauth-model-prune] gpt-5.3-codex, gpt-5.3-codex-spark,
         // gpt-5-codex-mini, gpt-5.3, gpt-5.2 and gpt-5 were removed here.
         // The Codex backend answers each with
@@ -149,7 +149,7 @@ object OpenAIModelsApi {
         // their existing OAuth flow are unchanged.
         LLMModel(
             id = "gpt-image-2",
-            displayName = "GPT Image 2",
+            displayName = "gpt-image-2",
             provider = "OpenAI",
             inputModalities = listOf("text", "image"),
             outputModalities = listOf("image"),
@@ -164,14 +164,14 @@ object OpenAIModelsApi {
         // OpenAIProvider.buildCodexImageBody.
         LLMModel(
             id = "gpt-image-2.5-sunburst",
-            displayName = "GPT Image 2.5 Sunburst",
+            displayName = "gpt-image-2.5-sunburst",
             provider = "OpenAI",
             inputModalities = listOf("text", "image"),
             outputModalities = listOf("image"),
         ),
         LLMModel(
             id = "gpt-image-2.5-flare",
-            displayName = "GPT Image 2.5 Flare",
+            displayName = "gpt-image-2.5-flare",
             provider = "OpenAI",
             inputModalities = listOf("text", "image"),
             outputModalities = listOf("image"),
@@ -183,14 +183,14 @@ object OpenAIModelsApi {
         // documented API ids: no bare gpt-image-2.6, no dated snapshots.
         LLMModel(
             id = "gpt-image-2.6-sunburst",
-            displayName = "GPT Image 2.6 Sunburst",
+            displayName = "gpt-image-2.6-sunburst",
             provider = "OpenAI",
             inputModalities = listOf("text", "image"),
             outputModalities = listOf("image"),
         ),
         LLMModel(
             id = "gpt-image-2.6-flare",
-            displayName = "GPT Image 2.6 Flare",
+            displayName = "gpt-image-2.6-flare",
             provider = "OpenAI",
             inputModalities = listOf("text", "image"),
             outputModalities = listOf("image"),
@@ -304,7 +304,8 @@ object OpenAIModelsApi {
                     if (id.contains(":ft-")) continue
                 }
 
-                val displayName = (if (obj.optString("name", "") == id) "" else obj.optString("name", "")).ifBlank { LLMModel.modelDisplayName(id) }
+                // Exact-name law: `name` is only an id fallback above; the
+                // display name is the exact id, never the gateway's label.
                 // Third-party gateways (vLLM, OpenRouter-compat proxies) often
                 // report per-model modalities under `architecture.{input,output}_modalities`
                 // the same way OpenRouter does — pick them up so vision/audio
@@ -358,7 +359,7 @@ object OpenAIModelsApi {
                 parsed.add(
                     LLMModel(
                         id = id,
-                        displayName = displayName,
+                        displayName = id,
                         provider = if (isCustomBase) "Custom" else "OpenAI",
                         contextWindow = reportedContext,
                         maxOutputTokens = reportedOutput,

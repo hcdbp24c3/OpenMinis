@@ -394,7 +394,7 @@ class AnthropicProviderTest {
         // disable adaptive thinking and re-enable temperature.
         val m = LLMModel.claudeFable51
         assertEquals("claude-fable-5-1", m.id)
-        assertEquals("Claude Fable 5.1", m.displayName)
+        assertEquals("claude-fable-5-1", m.displayName)
         assertEquals("Anthropic", m.provider)
         // Same spec as Fable 5 — pinned against that entry rather than
         // repeating literals, so the two cannot drift apart.

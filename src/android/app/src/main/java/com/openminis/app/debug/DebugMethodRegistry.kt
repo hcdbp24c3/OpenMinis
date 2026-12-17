@@ -910,7 +910,7 @@ object DebugMethodRegistry {
             params = listOf(
                 ParamSpec("instanceId", "string", required = true, description = "Target instance UUID."),
                 ParamSpec("modelId", "string", required = true, description = "API model id."),
-                ParamSpec("displayName", "string", required = false, description = "Defaults to a prettified modelId."),
+                ParamSpec("displayName", "string", required = false, description = "User name override; defaults to the exact modelId."),
                 ParamSpec("contextWindow", "int", required = false, description = "Tokens."),
                 ParamSpec("maxOutputTokens", "int", required = false, description = "Tokens."),
                 ParamSpec("supportsReasoning", "bool", required = false, description = "Tri-state — pass null to leave unknown."),

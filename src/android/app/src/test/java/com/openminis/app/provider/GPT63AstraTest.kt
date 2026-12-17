@@ -37,7 +37,7 @@ class GPT63AstraTest {
         assertNotEquals("a new sign-in must not start on an unprobed, plan-gated id", id, ids.first())
         assertEquals(ids.indexOf("gpt-6.2-sol") + 1, ids.indexOf(id))
         val m = list.first { it.id == id }
-        assertEquals("GPT-6.3 Astra", m.displayName)
+        assertEquals("gpt-6.3-astra", m.displayName)
         assertEquals("OpenAI", m.provider)
         assertEquals(272_000, m.contextWindow)
         assertEquals(272_000, m.contextWindowTokens)

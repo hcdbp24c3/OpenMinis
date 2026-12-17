@@ -181,8 +181,8 @@ class CodexImageModelTest {
                 assertEquals(m.id, tool.getString("model"))
             }
         }
-        assertEquals("GPT Image 2.6 Sunburst", listed.first { it.id == "gpt-image-2.6-sunburst" }.displayName)
-        assertEquals("GPT Image 2.6 Flare", listed.first { it.id == "gpt-image-2.6-flare" }.displayName)
+        assertEquals("gpt-image-2.6-sunburst", listed.first { it.id == "gpt-image-2.6-sunburst" }.displayName)
+        assertEquals("gpt-image-2.6-flare", listed.first { it.id == "gpt-image-2.6-flare" }.displayName)
         assertFalse("no bare 2.6 id", listed.any { it.id == "gpt-image-2.6" })
     }
 

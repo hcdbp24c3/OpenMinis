@@ -182,7 +182,7 @@ object OpenRouterModelsApi {
             val obj = data.getJSONObject(i)
             val id = obj.optString("id")
             if (id.isEmpty()) continue
-            val name = obj.optString("name", "").ifBlank { LLMModel.modelDisplayName(id) }
+            // Exact-name law: ignore `name`; display = exact id.
 
             // OpenRouter exposes `architecture.input_modalities` / `output_modalities`
             // as arrays of short strings (e.g. "text", "image", "audio"). Fall back
@@ -205,7 +205,7 @@ object OpenRouterModelsApi {
             models.add(
                 LLMModel(
                     id = id,
-                    displayName = name,
+                    displayName = id,
                     provider = "OpenRouter",
                     contextWindow = contextWindow,
                     maxOutputTokens = maxOutputTokens,
