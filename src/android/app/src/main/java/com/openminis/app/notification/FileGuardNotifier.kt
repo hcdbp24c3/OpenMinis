@@ -1,7 +1,5 @@
 package com.openminis.app.notification
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -16,6 +14,7 @@ import com.openminis.app.R
 import com.openminis.app.fileguard.FileGuardOperation
 import com.openminis.app.fileguard.FileGuardPrompt
 import com.openminis.app.fileguard.FileGuardWiring
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -68,17 +67,20 @@ object FileGuardNotifier {
             return
         }
         ensureChannel()
+        // Wrap the cached application context at use time: its own
+        // resources follow the device language, not the app pick.
+        val strings = LocaleWrap.forStrings(app)
         val folder = prompt.folderName ?: prompt.folderGuestPath
-        val body = app.getString(
+        val body = strings.getString(
             if (prompt.operation == FileGuardOperation.REPLACE) R.string.file_guard_notif_body_replace
             else R.string.file_guard_notif_body_delete,
             folder,
         )
         val open = app.packageManager.getLaunchIntentForPackage(app.packageName)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val builder = NotificationCompat.Builder(app, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(strings, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_question)
-            .setContentTitle(app.getString(R.string.file_guard_notif_title))
+            .setContentTitle(strings.getString(R.string.file_guard_notif_title))
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
@@ -107,13 +109,7 @@ object FileGuardNotifier {
         NotificationManagerCompat.from(app).cancel(NOTIFICATION_ID)
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        // High: the question is refused in two minutes, it should pop up.
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, app.getString(R.string.file_guard_notif_channel), NotificationManager.IMPORTANCE_HIGH),
-        )
-    }
+    // High importance (in the registry): the question is refused in
+    // two minutes, it should pop up.
+    private fun ensureChannel() = NotificationChannels.ensure(app, CHANNEL_ID)
 }

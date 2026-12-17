@@ -1,7 +1,6 @@
 package com.openminis.app.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -19,6 +18,8 @@ import com.openminis.app.MinisApp
 import com.openminis.app.agent.SoulMetadata
 import com.openminis.app.agent.SoulStore
 import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
+import com.openminis.app.notification.NotificationChannels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,7 +58,6 @@ class AgentForegroundService : Service() {
 
         private const val TAG = "AgentForegroundService"
         private const val CHANNEL_ID = "agent_status"
-        private const val CHANNEL_NAME = "Agent Status"
         private const val NOTIFICATION_ID = 9001
 
         /**
@@ -290,9 +290,16 @@ class AgentForegroundService : Service() {
         }
     }
 
+    /**
+     * Strings in the app language at build time. A Service context is
+     * unwrapped, so plain `getString` here followed the device language
+     * on API < 33. Never cache the wrapped context.
+     */
+    private fun strings(): Context = LocaleWrap.forStrings(this)
+
     /** [FIX-261114-36] A notification that needs nothing but the channel. */
     private fun minimalNotification(): Notification =
-        androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
+        androidx.core.app.NotificationCompat.Builder(strings(), CHANNEL_ID)
             .setContentTitle("Minis")
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setOngoing(false)
@@ -704,6 +711,12 @@ class AgentForegroundService : Service() {
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         overlayController?.onConfigurationChanged()
+        // A language change lands here too (system per-app locale, or a
+        // device-language flip): channel wording is frozen at creation
+        // and the ongoing notification's text was resolved when built,
+        // so both are refreshed in the new language.
+        NotificationChannels.refreshAll(this)
+        if (promoted) refreshOngoingNotification()
     }
 
     override fun onDestroy() {
@@ -1127,7 +1140,7 @@ class AgentForegroundService : Service() {
                     taskIndex = slot?.second ?: 0,
                     taskTotal = slot?.third ?: 0,
                     waiting = ToolOverlayController.Waiting(
-                        statusText = waitStatusText(getString(R.string.scheduled_detail_next_run), wait.runCounter),
+                        statusText = waitStatusText(strings().getString(R.string.scheduled_detail_next_run), wait.runCounter),
                         nextRunElapsedMs = wait.nextRunMs?.let {
                             wallClockToElapsedRealtime(it, System.currentTimeMillis(), SystemClock.elapsedRealtime())
                         },
@@ -1438,31 +1451,12 @@ class AgentForegroundService : Service() {
     }
 
     private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.bg_service_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.bg_service_channel_description)
-                setShowBadge(false)
-            }
-            // [T-bg-overlay phase 2 fix] Higher-importance channel for the
-            // SYSTEM_ALERT_WINDOW permission nudge. IMPORTANCE_DEFAULT
-            // gets a heads-up surface so the user actually sees that the
-            // overlay they enabled needs one more grant.
-            val nudgeChannel = NotificationChannel(
-                OVERLAY_NUDGE_CHANNEL_ID,
-                getString(R.string.bg_overlay_nudge_channel_name),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply {
-                description = getString(R.string.bg_overlay_nudge_channel_description)
-                setShowBadge(true)
-            }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
-            manager.createNotificationChannel(nudgeChannel)
-        }
+        // Registry specs carry the original importances: LOW for the
+        // ongoing status row (no sound on every tool), DEFAULT for the
+        // SYSTEM_ALERT_WINDOW nudge (a heads-up the user actually sees).
+        // ensure() also re-words both when the app language has moved.
+        NotificationChannels.ensure(this, CHANNEL_ID)
+        NotificationChannels.ensure(this, OVERLAY_NUDGE_CHANNEL_ID)
     }
 
     /**
@@ -1507,13 +1501,15 @@ class AgentForegroundService : Service() {
                 mgrIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val notif = NotificationCompat.Builder(this, OVERLAY_NUDGE_CHANNEL_ID)
+            NotificationChannels.ensure(this, OVERLAY_NUDGE_CHANNEL_ID)
+            val text = strings()
+            val notif = NotificationCompat.Builder(text, OVERLAY_NUDGE_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(getString(R.string.bg_overlay_nudge_title))
-                .setContentText(getString(R.string.bg_overlay_nudge_body))
+                .setContentTitle(text.getString(R.string.bg_overlay_nudge_title))
+                .setContentText(text.getString(R.string.bg_overlay_nudge_body))
                 .setStyle(
                     NotificationCompat.BigTextStyle()
-                        .bigText(getString(R.string.bg_overlay_nudge_body)),
+                        .bigText(text.getString(R.string.bg_overlay_nudge_body)),
                 )
                 .setContentIntent(pi)
                 .setAutoCancel(true)
@@ -1598,7 +1594,7 @@ class AgentForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val sessionLabel = resources.getQuantityString(
+        val sessionLabel = strings().resources.getQuantityString(
             R.plurals.bg_service_sessions, sessionCount, sessionCount,
         )
 
@@ -1644,16 +1640,16 @@ class AgentForegroundService : Service() {
         val smallIcon = notificationSmallIconFor(phase, toolName, waitHasClock = scheduledWait?.nextRunMs != null)
         val soulName = SoulStore.cachedMetadata.value.name.ifBlank { SoulMetadata.DEFAULT.name }
         val titleText = when (phase) {
-            AgentPhase.COMPLETED -> getString(R.string.bg_service_notification_title_completed)
+            AgentPhase.COMPLETED -> strings().getString(R.string.bg_service_notification_title_completed)
             AgentPhase.TOOL -> toolRowTitle(toolName!!, toolTitle)
             AgentPhase.THINKING, AgentPhase.GENERATING -> soulName
-            AgentPhase.IDLE -> getString(R.string.bg_service_notification_title)
+            AgentPhase.IDLE -> strings().getString(R.string.bg_service_notification_title)
             // iOS's waiting card is titled with the conversation.
             AgentPhase.WAITING -> scheduledWait?.chatTitle
                 ?: scheduledWait?.label?.takeIf { it.isNotBlank() }
-                ?: getString(R.string.notif_scheduled_waiting)
+                ?: strings().getString(R.string.notif_scheduled_waiting)
             // The chat that asks, like the question's own notification.
-            AgentPhase.ASKING -> asking?.sessionTitle ?: getString(R.string.user_ask_needs_answer)
+            AgentPhase.ASKING -> asking?.sessionTitle ?: strings().getString(R.string.user_ask_needs_answer)
         }
         // [T-port-sched-running-counter] While a scheduled fire runs in a chat
         // it keeps active, the running status carries the run counter.
@@ -1665,40 +1661,40 @@ class AgentForegroundService : Service() {
             // total run time has to stay in the text or it would vanish.
             // [T-port-sched-completed-copy] No "0 sessions" when nothing is left.
             AgentPhase.COMPLETED -> if (sessionCount > 0) {
-                getString(completedTextResFor(sessionCount), sessionLabel, timeString)
+                strings().getString(completedTextResFor(sessionCount), sessionLabel, timeString)
             } else {
-                getString(completedTextResFor(sessionCount), timeString)
+                strings().getString(completedTextResFor(sessionCount), timeString)
             }
             // [T-android-notification-chronometer] No baked-in time while
             // running — the system Chronometer (compat branch) or the ticked
             // shortCriticalText (promoted branch) renders the clock.
-            AgentPhase.TOOL -> getString(
+            AgentPhase.TOOL -> strings().getString(
                 R.string.bg_service_notification_text_running,
                 sessionLabel,
                 withRunCounter(humanizeToolStatus(toolStatus, toolName), firingCounter),
             )
-            AgentPhase.THINKING -> getString(
+            AgentPhase.THINKING -> strings().getString(
                 R.string.bg_service_notification_text_running,
                 sessionLabel,
-                withRunCounter(getString(R.string.overlay_thinking), firingCounter),
+                withRunCounter(strings().getString(R.string.overlay_thinking), firingCounter),
             )
-            AgentPhase.GENERATING -> getString(
+            AgentPhase.GENERATING -> strings().getString(
                 R.string.bg_service_notification_text_running,
                 sessionLabel,
-                withRunCounter(getString(R.string.overlay_streaming), firingCounter),
+                withRunCounter(strings().getString(R.string.overlay_streaming), firingCounter),
             )
-            AgentPhase.IDLE -> getString(R.string.bg_service_notification_text_running, sessionLabel, toolStatus)
+            AgentPhase.IDLE -> strings().getString(R.string.bg_service_notification_text_running, sessionLabel, toolStatus)
             // "1 session | Next run · 2/30"; the countdown is the chronometer.
-            AgentPhase.WAITING -> getString(
+            AgentPhase.WAITING -> strings().getString(
                 R.string.bg_service_notification_text_running,
                 sessionLabel,
-                waitStatusText(getString(R.string.scheduled_detail_next_run), scheduledWait?.runCounter),
+                waitStatusText(strings().getString(R.string.scheduled_detail_next_run), scheduledWait?.runCounter),
             )
             // "1 session | Waiting for your answer…"; the countdown is the chronometer.
-            AgentPhase.ASKING -> getString(
+            AgentPhase.ASKING -> strings().getString(
                 R.string.bg_service_notification_text_running,
                 sessionLabel,
-                getString(R.string.user_ask_waiting),
+                strings().getString(R.string.user_ask_waiting),
             )
         }
         val clock = notificationClockFor(
@@ -1770,7 +1766,7 @@ class AgentForegroundService : Service() {
             )
         }
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(strings(), CHANNEL_ID)
             .setSmallIcon(smallIcon)
             .setContentTitle(titleText)
             .setContentText(collapsedText)
@@ -1797,7 +1793,7 @@ class AgentForegroundService : Service() {
         if (!isCompleted) {
             builder.addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                getString(R.string.bg_service_stop_action),
+                strings().getString(R.string.bg_service_stop_action),
                 stopPendingIntent,
             )
         }
@@ -1862,7 +1858,7 @@ class AgentForegroundService : Service() {
             .setProgressIndeterminate(isToolRunning && !isCompleted)
             .setProgress(if (isCompleted) 100 else 0)
 
-        val builder = Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(strings(), CHANNEL_ID)
             .setSmallIcon(smallIcon)
             .setContentTitle(titleText)
             .setContentText(collapsedText)
@@ -1893,8 +1889,8 @@ class AgentForegroundService : Service() {
         if (!isCompleted) {
             builder.addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
-                    getString(R.string.bg_service_stop_action),
+                    Icon.createWithResource(strings(), android.R.drawable.ic_menu_close_clear_cancel),
+                    strings().getString(R.string.bg_service_stop_action),
                     stopIntent,
                 ).build(),
             )

@@ -160,6 +160,13 @@ class PrefsStringField(
      * language codes, free text… only the registration knows which.
      */
     override val readable: ConfigReadable,
+    /**
+     * Side effects a bare preference write cannot carry (e.g.
+     * appearance.language must also reach the system per-app locale,
+     * notification channels and widgets — see LanguageController).
+     * Runs after the preference is written, with the new value.
+     */
+    private val onWrite: ((String) -> Unit)? = null,
 ) : ConfigField {
     override val valueSchema: ConfigSchema
         get() = ConfigSchema.Str(maxLength = maxLength, regex = regex)
@@ -172,6 +179,7 @@ class PrefsStringField(
         valueSchema.validate(value)
         val s = (value as ConfigValue.Str).value
         prefs.edit().putString(key, s).apply()
+        onWrite?.invoke(s)
     }
 }
 

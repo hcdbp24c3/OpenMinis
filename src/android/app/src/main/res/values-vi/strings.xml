@@ -1563,6 +1563,12 @@
     <string name="notif_config_confirm_body_single">Có một thay đổi cần bạn xem xét — mở Minis để phê duyệt hoặc từ chối.</string>
     <string name="notif_config_confirm_body_multi">Có %d thay đổi cần bạn xem xét — mở Minis để phê duyệt hoặc từ chối.</string>
     <string name="notif_task_failed_body">Tác vụ kết thúc với lỗi. Nhấn để mở cuộc trò chuyện.</string>
+    <string name="notif_alarm_channel_name">Báo thức &amp; hẹn giờ Minis</string>
+    <string name="notif_alarm_channel_description">Báo thức và hẹn giờ do tác nhân Minis đặt lịch</string>
+    <string name="notif_alarm_title">Báo thức Minis</string>
+    <string name="notif_alarm_default_label">Báo thức</string>
+    <string name="notif_agent_channel_name">Thông báo của tác nhân</string>
+    <string name="notif_agent_channel_description">Thông báo do tác nhân Minis gửi.</string>
 
     <!-- T-selection-add-to-input — long-press text selection menu action -->
     <string name="selection_add_to_chat_input">Thêm vào ô nhập trò chuyện</string>

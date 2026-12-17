@@ -1,13 +1,11 @@
 package com.openminis.app.offload
 
 import android.app.AlarmManager
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.notification.NotificationChannels
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -27,34 +25,20 @@ class AlarmOffloadManager(private val context: Context) {
         private const val PREFS_NAME = "minis_alarms_prefs"
         private const val KEY_ALARMS = "alarms_json"
         const val CHANNEL_ID = "minis_alarms"
-        private const val CHANNEL_NAME = "Minis Alarms & Timers"
 
         const val EXTRA_ALARM_ID = "alarm_id"
         const val EXTRA_ALARM_LABEL = "alarm_label"
     }
 
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-    private val notificationManager =
-        context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     init {
         createNotificationChannel()
     }
 
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Alarms and timers scheduled by the Minis agent"
-                enableVibration(true)
-            }
-            notificationManager.createNotificationChannel(channel)
-        }
-    }
+    private fun createNotificationChannel() =
+        NotificationChannels.ensure(context, CHANNEL_ID)
 
     // ── Scheduling ──────────────────────────────────────────────────────
 

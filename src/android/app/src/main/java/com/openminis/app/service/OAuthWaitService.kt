@@ -1,8 +1,6 @@
 package com.openminis.app.service
 
 import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
@@ -14,7 +12,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.notification.NotificationChannels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -126,17 +126,19 @@ class OAuthWaitService : Service() {
         AppLogger.info(TAG, "[OAuthWait] service stop reason=$reason stopped=$stopped")
     }
 
-    private fun notification(): Notification =
-        NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun notification(): Notification {
+        val strings = LocaleWrap.forStrings(this)
+        return NotificationCompat.Builder(strings, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle(getString(R.string.oauth_wait_notif_title))
-            .setContentText(getString(R.string.oauth_wait_notif_text))
+            .setContentTitle(strings.getString(R.string.oauth_wait_notif_title))
+            .setContentText(strings.getString(R.string.oauth_wait_notif_text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openAppIntent())
             .build()
+    }
 
     private fun openAppIntent(): PendingIntent? {
         val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
@@ -196,18 +198,8 @@ class OAuthWaitService : Service() {
             }
         }
 
-        fun ensureChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    context.getString(R.string.oauth_wait_notif_channel),
-                    // LOW: visible, silent, no heads-up.
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
-        }
+        // LOW importance (in the registry): visible, silent, no heads-up.
+        fun ensureChannel(context: Context) =
+            NotificationChannels.ensure(context, CHANNEL_ID)
     }
 }

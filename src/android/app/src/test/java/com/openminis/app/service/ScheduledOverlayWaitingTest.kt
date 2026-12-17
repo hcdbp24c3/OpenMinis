@@ -44,7 +44,7 @@ class ScheduledOverlayWaitingTest {
         assertTrue("cancels any linger timer", branch.contains("lingerJob?.cancel()"))
         assertFalse("arms none", branch.contains("delay(COMPLETION_LINGER_TIMEOUT_MS)"))
         assertTrue(branch.contains("replyExcerpt = null,"))
-        assertTrue(branch.contains("waitStatusText(getString(R.string.scheduled_detail_next_run), wait.runCounter)"))
+        assertTrue(branch.contains("waitStatusText(strings().getString(R.string.scheduled_detail_next_run), wait.runCounter)"))
     }
 
     @Test

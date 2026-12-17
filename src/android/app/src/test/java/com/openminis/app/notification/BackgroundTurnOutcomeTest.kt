@@ -115,8 +115,8 @@ class BackgroundTurnOutcomeTest {
         assertTrue(fn.contains("canResume = _canResume.value"))
 
         val notifier = ProductionSources.read("notification/BackgroundTaskNotifier.kt")
-        assertTrue(notifier.contains("\"⏸ \$rawTitle\" to context.getString(R.string.notif_task_paused_body)"))
-        assertTrue(notifier.contains("\"❌ \$rawTitle\" to context.getString(R.string.notif_task_failed_body)"))
+        assertTrue(notifier.contains("\"⏸ \$rawTitle\" to strings.getString(R.string.notif_task_paused_body)"))
+        assertTrue(notifier.contains("\"❌ \$rawTitle\" to strings.getString(R.string.notif_task_failed_body)"))
         val app = ProductionSources.read("MinisApp.kt")
         assertTrue(app.contains("backgroundTaskNotifier.notifyTaskCompleted(sessionId, outcome)"))
 

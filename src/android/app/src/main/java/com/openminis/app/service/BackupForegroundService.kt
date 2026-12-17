@@ -1,7 +1,6 @@
 package com.openminis.app.service
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -15,7 +14,9 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.openminis.app.R
 import com.openminis.app.backup.BackupRunController
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.notification.NotificationChannels
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -153,20 +154,24 @@ class BackupForegroundService : Service() {
      * is elsewhere is exactly when they need telling where the package went.
      */
     private fun postOutcome() {
+        ensureChannel(this)
+        // A Service context is unwrapped: resolve strings in the app
+        // language at post time (see LocaleWrap.forStrings).
+        val strings = LocaleWrap.forStrings(this)
         val error = BackupRunController.errorText.value
         val (title, text) = when (outcomeOf(BackupRunController.lastResult.value, error)) {
             Outcome.LOCAL_PENDING ->
-                getString(R.string.backup_notif_done_title) to getString(R.string.backup_notif_local_pending)
+                strings.getString(R.string.backup_notif_done_title) to strings.getString(R.string.backup_notif_local_pending)
             Outcome.DELIVERED ->
-                getString(R.string.backup_notif_done_title) to getString(R.string.backup_notif_done_text)
+                strings.getString(R.string.backup_notif_done_title) to strings.getString(R.string.backup_notif_done_text)
             Outcome.ISSUES ->
-                getString(R.string.backup_notif_issues_title) to (error ?: "")
+                strings.getString(R.string.backup_notif_issues_title) to (error ?: "")
             Outcome.FAILED ->
-                getString(R.string.backup_notif_failed_title) to (error ?: "")
+                strings.getString(R.string.backup_notif_failed_title) to (error ?: "")
             Outcome.STOPPED ->
-                getString(R.string.backup_notif_stopped_title) to getString(R.string.backup_notif_stopped_text)
+                strings.getString(R.string.backup_notif_stopped_title) to strings.getString(R.string.backup_notif_stopped_text)
         }
-        val n = NotificationCompat.Builder(this, CHANNEL_ID)
+        val n = NotificationCompat.Builder(strings, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_completed)
             .setContentTitle(title)
             .setContentText(text)
@@ -183,15 +188,16 @@ class BackupForegroundService : Service() {
             Intent(this, BackupForegroundService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val strings = LocaleWrap.forStrings(this)
+        return NotificationCompat.Builder(strings, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle(getString(R.string.backup_notif_running_title))
-            .setContentText(status ?: getString(R.string.backup_notif_running_text))
+            .setContentTitle(strings.getString(R.string.backup_notif_running_title))
+            .setContentText(status ?: strings.getString(R.string.backup_notif_running_text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(0, 0, true)
             .setContentIntent(openAppIntent())
-            .addAction(0, getString(R.string.backup_stop), stop)
+            .addAction(0, strings.getString(R.string.backup_stop), stop)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
@@ -318,19 +324,9 @@ class BackupForegroundService : Service() {
             }
         }
 
-        fun ensureChannel(context: Context) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-            val nm = context.getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(CHANNEL_ID) != null) return
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    context.getString(R.string.backup_notif_channel),
-                    // LOW: visible and persistent, but no sound or heads-up
-                    // for every progress refresh.
-                    NotificationManager.IMPORTANCE_LOW,
-                ),
-            )
-        }
+        // LOW importance (in the registry): visible and persistent, but
+        // no sound or heads-up for every progress refresh.
+        fun ensureChannel(context: Context) =
+            NotificationChannels.ensure(context, CHANNEL_ID)
     }
 }

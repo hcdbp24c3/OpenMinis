@@ -84,12 +84,12 @@ internal object ConfigBuiltins {
         val app = context.applicationContext
         ConfigRefResolver.names = com.openminis.app.config.readable.ProviderRepositoryNames(providerRepo)
         ConfigReadableRenderer.localizerFactory = {
-            val ctx = com.openminis.app.i18n.LocaleWrap.wrap(app)
+            val ctx = com.openminis.app.i18n.LocaleWrap.forStrings(app)
             val lookup: (String) -> String? = { key -> ConfigReadableStrings.lookup(ctx, key) }
             lookup
         }
         ConfigReadableRenderer.currentLocale = {
-            com.openminis.app.i18n.LocaleWrap.wrap(app).resources.configuration.locales[0] ?: Locale.getDefault()
+            com.openminis.app.i18n.LocaleWrap.forStrings(app).resources.configuration.locales[0] ?: Locale.getDefault()
         }
         ConfigReadableRenderer.currentLanguage = { ConfigReadableRenderer.currentLocale().toLanguageTag() }
     }
@@ -690,6 +690,14 @@ internal object ConfigBuiltins {
                 defaultValue = "",
                 maxLength = 16,
                 readable = ConfigReadable(ConfigValueFormatter.Custom(::languagePhrase)),
+                // A preference-only write never reached the UI on
+                // API 33+ (the system per-app locale owns it there) and
+                // left channels/widgets in the old language. Route the
+                // write through the same controller the picker uses;
+                // it re-writes the preference and propagates the rest.
+                onWrite = { code ->
+                    com.openminis.app.i18n.LanguageController.set(context, code)
+                },
             )
         )
         // [T-minis-config-coverage] Settings > Appearance > app font size; the

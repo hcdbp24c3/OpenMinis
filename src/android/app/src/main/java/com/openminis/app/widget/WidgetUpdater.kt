@@ -62,8 +62,13 @@ object WidgetUpdater {
         }
     }
 
-    /** A context whose strings are in the app's language (Android 12 and older need the wrap). */
-    fun strings(context: Context): Context = LocaleWrap.wrap(context.applicationContext)
+    /**
+     * A context whose strings are in the app's language on every API
+     * level: [LocaleWrap.forStrings] also covers a preference the
+     * system per-app locale has not caught up with, which [LocaleWrap.wrap]
+     * (a no-op on API 33+) left in the device language.
+     */
+    fun strings(context: Context): Context = LocaleWrap.forStrings(context.applicationContext)
 
     fun chatsViews(context: Context, appWidgetId: Int): RemoteViews {
         val text = strings(context)

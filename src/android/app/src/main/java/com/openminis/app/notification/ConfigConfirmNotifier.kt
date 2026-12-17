@@ -1,18 +1,16 @@
 package com.openminis.app.notification
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import com.openminis.app.MainActivity
 import com.openminis.app.R
 import com.openminis.app.config.confirm.PendingConfigChange
 import com.openminis.app.data.repository.BackgroundSettingsRepository
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
 
 /**
@@ -63,12 +61,14 @@ class ConfigConfirmNotifier(
         // Show the caption (e.g. "Update multi-model writing workflow: …") so
         // the user gets the gist without opening the app; fall back to a
         // row-count summary when there's no caption. Mirrors iOS.
+        NotificationChannels.ensure(context, CHANNEL_ID)
+        val strings = LocaleWrap.forStrings(context)
         val caption = change.caption?.trim().orEmpty()
         val body = when {
             caption.isNotEmpty() -> caption
             change.items.size > 1 ->
-                context.getString(R.string.notif_config_confirm_body_multi, change.items.size)
-            else -> context.getString(R.string.notif_config_confirm_body_single)
+                strings.getString(R.string.notif_config_confirm_body_multi, change.items.size)
+            else -> strings.getString(R.string.notif_config_confirm_body_single)
         }
 
         // Tapping just needs to bring MainActivity forward; the root-mounted
@@ -84,9 +84,9 @@ class ConfigConfirmNotifier(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(strings, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(R.string.notif_config_confirm_title))
+            .setContentTitle(strings.getString(R.string.notif_config_confirm_title))
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pendingIntent)
@@ -111,21 +111,7 @@ class ConfigConfirmNotifier(
         NotificationManagerCompat.from(context).cancel(NOTIFICATION_TAG, changeId.hashCode())
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = ContextCompat.getSystemService(context, NotificationManager::class.java)
-            ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.notif_config_confirm_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = context.getString(R.string.notif_config_confirm_channel_description)
-            setShowBadge(true)
-        }
-        manager.createNotificationChannel(channel)
-    }
+    private fun ensureChannel() = NotificationChannels.ensure(context, CHANNEL_ID)
 
     companion object {
         private const val TAG = "ConfigConfirmNotifier"

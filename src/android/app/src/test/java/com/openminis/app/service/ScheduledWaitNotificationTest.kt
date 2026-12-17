@@ -210,7 +210,7 @@ class ScheduledWaitNotificationTest {
         assertEquals(2, Regex("""if \(!isCompleted\) \{\s+builder\.addAction""").findAll(svc).count())
         assertEquals(2, Regex("""\.setChronometerCountDown\(clock\.countDown\)""").findAll(svc).count())
         assertTrue(svc.contains("isScheduledWaiting = scheduledWait != null"))
-        assertTrue(svc.contains("waitStatusText(getString(R.string.scheduled_detail_next_run), scheduledWait?.runCounter)"))
+        assertTrue(svc.contains("waitStatusText(strings().getString(R.string.scheduled_detail_next_run), scheduledWait?.runCounter)"))
         assertTrue(svc.contains("waitRefreshDelayMs("))
         // The Stop action still turns the schedules off.
         assertTrue(svc.contains("SessionActivityTracker.stopAllByUser()"))

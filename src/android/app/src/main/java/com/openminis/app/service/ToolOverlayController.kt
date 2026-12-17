@@ -39,6 +39,7 @@ import com.openminis.app.ui.chat.friendlyToolTitleFor
 import com.openminis.app.ui.chat.toolAccentColorInt
 import com.openminis.app.ui.chat.toolIconResFor
 import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
 import kotlin.math.abs
 import androidx.compose.ui.graphics.toArgb
 
@@ -244,6 +245,15 @@ class ToolOverlayController(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val backgroundRepo =
         (context.applicationContext as MinisApp).backgroundSettingsRepository
+
+    /**
+     * Strings in the app language, resolved at use time. The held
+     * [context] is the unwrapped application context (right for the
+     * window and metrics), whose resources follow the device language
+     * on API < 33 — the capsule's words must not. Never cache the
+     * wrapped context: the language can change while the service lives.
+     */
+    private fun strings(): Context = LocaleWrap.forStrings(context)
 
     /** [T-overlay-orientation-position] One saved position per orientation. */
     private val positionStore = object : OverlayPosition.Store {
@@ -875,7 +885,7 @@ class ToolOverlayController(private val context: Context) {
                 gravity = Gravity.CENTER_VERTICAL
             }
             setOnClickListener { onUserDismiss() }
-            contentDescription = context.getString(R.string.overlay_dismiss)
+            contentDescription = strings().getString(R.string.overlay_dismiss)
         }
         closeView = closeBtn
         container.addView(closeBtn)
@@ -917,10 +927,10 @@ class ToolOverlayController(private val context: Context) {
             isRunning || (hasToolIdentity && !statusText.equals("Idle", ignoreCase = true))
 
         val completionWord: String? = if (!isRunning && !isWaiting) when (outcome) {
-            ToolOutcome.Success -> context.getString(R.string.overlay_completion_completed)
-            ToolOutcome.Error -> context.getString(R.string.overlay_completion_failed)
-            ToolOutcome.Timeout -> context.getString(R.string.overlay_completion_timeout)
-            ToolOutcome.Cancelled -> context.getString(R.string.overlay_completion_cancelled)
+            ToolOutcome.Success -> strings().getString(R.string.overlay_completion_completed)
+            ToolOutcome.Error -> strings().getString(R.string.overlay_completion_failed)
+            ToolOutcome.Timeout -> strings().getString(R.string.overlay_completion_timeout)
+            ToolOutcome.Cancelled -> strings().getString(R.string.overlay_completion_cancelled)
             ToolOutcome.Unknown -> null
         } else null
 
@@ -984,7 +994,7 @@ class ToolOverlayController(private val context: Context) {
         // any of this logic changing.
         taskIndexView?.let { tv ->
             if (taskTotal >= 2 && taskIndex >= 1) {
-                tv.text = context.getString(R.string.overlay_task_index, taskIndex, taskTotal)
+                tv.text = strings().getString(R.string.overlay_task_index, taskIndex, taskTotal)
                 tv.visibility = View.VISIBLE
             } else {
                 tv.text = ""
@@ -1037,7 +1047,7 @@ class ToolOverlayController(private val context: Context) {
             showReplyVariant -> replyText
             // [T-android-live-update-content] Distinguish reasoning from
             // visible output, as the iOS Dynamic Island does.
-            showStreamingVariant -> context.getString(
+            showStreamingVariant -> strings().getString(
                 if (isThinking) R.string.overlay_thinking else R.string.overlay_streaming,
             )
             !showStatusRow -> null
