@@ -2,6 +2,7 @@ package com.openminis.app.ui.settings
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +44,7 @@ import com.openminis.app.data.gitvault.GitVaultStatusStore
 import com.openminis.app.data.gitvault.GitVaultSyncResult
 import com.openminis.app.sandbox.RootfsManager
 import com.openminis.app.ui.components.DialogTextField
+import com.openminis.app.ui.components.SecretKeyboardOptions
 import com.openminis.app.ui.components.SettingsRowDivider
 import java.util.UUID
 
@@ -325,6 +327,8 @@ private fun GitVaultEditor(
                     },
                     singleLine = false,
                     maxLines = if (isSsh) 12 else 3,
+                    // [PAR-261101-12] Masked or revealed, the keyboard must not learn the secret.
+                    keyboardOptions = SecretKeyboardOptions,
                     visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { reveal = !reveal }) {
@@ -440,6 +444,8 @@ private fun LabeledField(
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
             placeholder = placeholder,
+            // [PAR-261101-12] A masked field (the key passphrase) also gets a password keyboard.
+            keyboardOptions = if (secret) SecretKeyboardOptions else KeyboardOptions.Default,
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         )
     }

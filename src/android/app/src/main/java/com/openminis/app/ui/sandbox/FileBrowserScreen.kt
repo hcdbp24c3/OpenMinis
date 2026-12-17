@@ -56,6 +56,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,6 +106,9 @@ import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
+import com.openminis.app.ui.components.MenuSymbols
+import com.openminis.app.ui.components.MenuItemIcon
+import com.openminis.app.ui.components.MenuItemIconSize
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,6 +118,10 @@ fun FileBrowserScreen(
     onPreviewFile: (FileItem) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsState()
+    // [FIX-261116-B-Android] The folder is read again when the page comes back
+    // to the front (from a preview, from the chat, from another app) and when
+    // a tool that can write files finishes - not only when it is opened.
+    com.openminis.app.sandbox.OnSandboxFilesMayHaveChanged { viewModel.refresh() }
     var deleteTarget by remember { mutableStateOf<FileItem?>(null) }
     // T-pwa-3: long-press → "Add to Home Screen" sheet, hosted at screen
     // scope so the dropdown can dismiss before the bottom-sheet appears.
@@ -338,9 +346,16 @@ fun FileBrowserScreen(
             HorizontalDivider()
 
             // Content
+            // [FIX-261116-B-Android] Pull to read the folder again. The empty
+            // and loading states scroll too, or there would be nothing to pull.
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = { viewModel.refresh(byUser = true) },
+                modifier = Modifier.fillMaxSize(),
+            ) {
             when {
                 search.filtering && shownItems.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
                         Text(
                             if (search.searching) "Searching" else "No file or folder matches",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -351,7 +366,7 @@ fun FileBrowserScreen(
 
                 state.isLoading && !search.filtering -> {
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator()
@@ -360,7 +375,7 @@ fun FileBrowserScreen(
 
                 state.isEmpty && !search.filtering -> {
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -427,6 +442,7 @@ fun FileBrowserScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -697,7 +713,7 @@ private fun CollapsedBreadcrumbCapsule(
             hidden.forEach { (index, name) ->
                 DropdownMenuItem(
                     text = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                    leadingIcon = { MenuItemIcon(MenuSymbols.Folder) },
                     onClick = {
                         expanded = false
                         onNavigate(index)
@@ -848,8 +864,9 @@ private fun FileItemRow(
             )
             val mtime = item.formattedDate
             if (!item.isDirectory || mtime.isNotEmpty()) {
+                val sizeText = if (item.isDirectory) "" else item.formattedSize(androidx.compose.ui.platform.LocalContext.current)
                 val parts = buildList {
-                    if (!item.isDirectory && item.formattedSize.isNotEmpty()) add(item.formattedSize)
+                    if (!item.isDirectory && sizeText.isNotEmpty()) add(sizeText)
                     if (mtime.isNotEmpty()) add(mtime)
                 }
                 Text(
@@ -1022,7 +1039,7 @@ private fun FileRowMenu(
         MenuActionItems(extraActions, onDismiss)
         DropdownMenuItem(
             text = { Text(stringResource(R.string.filebrowser_copy_abs_path)) },
-            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+            leadingIcon = { MenuItemIcon(MenuSymbols.ContentCopy) },
             onClick = {
                 onDismiss()
                 val clip = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
@@ -1043,7 +1060,7 @@ private fun FileRowMenu(
         if (false && isHtml) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.webapp_add_to_home)) },
-                leadingIcon = { Icon(Icons.Filled.AppShortcut, contentDescription = null) },
+                leadingIcon = { MenuItemIcon(MenuSymbols.AppShortcut) },
                 onClick = {
                     onDismiss()
                     val triple = com.openminis.app.webapp.WebAppPathResolver.inferScope(item.file)
@@ -1067,7 +1084,7 @@ private fun FileRowMenu(
             val danger = MaterialTheme.colorScheme.error
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.delete), color = danger) },
-                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = danger) },
+                leadingIcon = { MenuItemIcon(MenuSymbols.Delete, tint = danger) },
                 onClick = {
                     onDismiss()
                     onDelete()
@@ -1187,9 +1204,9 @@ private fun MoreMenu(
                     })) },
                     leadingIcon = {
                         if (key == sortKey) {
-                            Icon(Icons.Filled.Check, contentDescription = null)
+                            MenuItemIcon(MenuSymbols.Check)
                         } else {
-                            Spacer(modifier = Modifier.size(24.dp))
+                            Spacer(modifier = Modifier.size(MenuItemIconSize))
                         }
                     },
                     onClick = {
@@ -1202,10 +1219,7 @@ private fun MoreMenu(
             DropdownMenuItem(
                 text = { Text(stringResource(if (ascending) R.string.filebrowser_sort_ascending else R.string.filebrowser_sort_descending)) },
                 leadingIcon = {
-                    Icon(
-                        if (ascending) Icons.Filled.ArrowUpward else Icons.Filled.ArrowDownward,
-                        contentDescription = null,
-                    )
+                    MenuItemIcon(if (ascending) MenuSymbols.ArrowUpward else MenuSymbols.ArrowDownward)
                 },
                 onClick = {
                     onToggleDirection()
@@ -1216,9 +1230,9 @@ private fun MoreMenu(
                 text = { Text(stringResource(R.string.filebrowser_sort_folders_first)) },
                 leadingIcon = {
                     if (foldersFirst) {
-                        Icon(Icons.Filled.Check, contentDescription = null)
+                        MenuItemIcon(MenuSymbols.Check)
                     } else {
-                        Spacer(modifier = Modifier.size(24.dp))
+                        Spacer(modifier = Modifier.size(MenuItemIconSize))
                     }
                 },
                 onClick = {
@@ -1234,10 +1248,7 @@ private fun MoreMenu(
                     ))
                 },
                 leadingIcon = {
-                    Icon(
-                        if (showHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                        contentDescription = null,
-                    )
+                    MenuItemIcon(if (showHidden) MenuSymbols.VisibilityOff else MenuSymbols.Visibility)
                 },
                 onClick = {
                     onToggleShowHidden()

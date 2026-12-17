@@ -110,7 +110,10 @@ class FileJournalTest {
         val write = ProductionSources.read("tools/FileWriteTool.kt")
         assertTrue(write.indexOf("FileJournal.record(") in 1 until write.indexOf("file.appendText(content)"))
         val edit = ProductionSources.read("tools/FileEditTool.kt")
-        assertTrue(edit.indexOf("FileJournal.record(") in 1 until edit.indexOf("file.writeText(newContent)"))
+        // v1.16 upstream writes atomically via FileToolIO.replaceContents; the
+        // fork journal hook runs as beforeWrite inside that locked block.
+        assertTrue(edit.indexOf("FileJournal.record(") in 1 until edit.indexOf("FileToolIO.replaceContents(file, newContent"))
+        assertTrue(edit.indexOf("beforeWrite()") in 1 until edit.indexOf("FileToolIO.replaceContents(file, newContent"))
     }
 
     @Test

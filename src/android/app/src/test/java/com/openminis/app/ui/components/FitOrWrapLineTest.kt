@@ -52,8 +52,10 @@ class FitOrWrapLineTest {
         assertTrue("provider rows: hint + id lead, dot separator, chips as tags",
             providerText.contains("FitOrWrapLine(") && providerText.contains("ModelRowSeparatorDot()") &&
                 providerText.indexOf("ModelQuotaHintView(") < providerText.indexOf("tags = {"))
-        assertEquals("expanded rows and the collapsed representative share the row text (2 calls + definition)",
-            3, picker.split("ProviderEntryRowText(\n").size - 1)
+        // (merge) Upstream v1.16's Recent Used section is a third legitimate
+        // model row reusing the same row text, so 3 calls + the definition.
+        assertEquals("expanded rows, the collapsed representative and Recent Used share the row text (3 calls + definition)",
+            4, picker.split("ProviderEntryRowText(\n").size - 1)
         assertFalse("no FlowRow of name/id + chips is left in the chat picker", picker.contains("FlowRow("))
 
         val unified = ProductionSources.read("ui/components/UnifiedModelPickerSheet.kt")

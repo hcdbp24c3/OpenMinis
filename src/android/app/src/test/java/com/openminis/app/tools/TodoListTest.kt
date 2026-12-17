@@ -447,9 +447,16 @@ class TodoListTest {
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
         val send = vm.indexOf("    fun sendMessage(text: String) {")
         assertTrue(send > 0)
+        // Merge: upstream's stop-tap stamp + stats hook and the fork's
+        // shadow/todo/learn hooks pushed onUserTurn past the old fixed
+        // 900-char window. Pin it structurally instead: inside the public
+        // sendMessage, before it hands off to the private send funnel (so
+        // the list is aged before the prompt for this turn is built).
+        val handoff = vm.indexOf("val outcome = sendMessage(", send)
+        assertTrue(handoff > send)
         assertTrue(
             "a user turn must age or clear the list",
-            vm.substring(send, send + 900).contains("TodoStore.onUserTurn(context, activeSessionId)"),
+            vm.substring(send, handoff).contains("TodoStore.onUserTurn(context, activeSessionId)"),
         )
         val clear = vm.indexOf("fun clearChat() {")
         assertTrue(clear > 0)

@@ -13,7 +13,6 @@
 import Foundation
 import SQLite3
 import SwiftAnthropic
-import UIKit
 import os.log
 
 // MARK: - Sync Data Types
@@ -60,6 +59,11 @@ struct ChatSession: Identifiable, Codable, Hashable {
     var remoteDeviceName: String? // human-readable name of the remote device
     var pinnedAt: Date?       // non-nil if session is pinned; timestamp of when it was pinned
     var folderId: String?     // non-nil if filed into a folder; NULL = ungrouped
+    /// [FEAT-261104-01] How the session got into its folder: "manual" (the
+    /// user put it there) or "auto" (auto-grouping did). nil = ungrouped, or
+    /// filed before this was recorded / by a peer that did not say — treated
+    /// like manual (no "added by auto-grouping" hint). See `FolderSource`.
+    var folderSource: String?
     /// [T-p1-delegate-task] Non-nil ⇒ this is a hidden CHILD session (a
     /// helper run spawned by `delegate_task`, later also `minis-scheduled
     /// --target child-of-current`). Visibility is derived from this one
@@ -68,6 +72,20 @@ struct ChatSession: Identifiable, Codable, Hashable {
     /// The parent's `delegate_task` tool_use id that spawned this child, or
     /// nil for a child created without a tool block (scheduled, P2).
     var parentToolUseId: String?
+    /// [FIX-261105-10] Where this session was copied from, as JSON object
+    /// text (`SessionLineage`), e.g. {"kind":"keep_both","sourceSessionId":"S"}.
+    /// nil = no lineage. In a backup package it travels as a JSON OBJECT under
+    /// the key "lineage" (see the Codable extension below), in SessionV2 as
+    /// this text.
+    var lineage: String?
+    /// [FEAT-261113-06] Who chose the session's icon (`category`):
+    /// "manual" (the user), "auto" (the title model) or "rule" (a sub
+    /// agent's own session). nil = unknown (chosen before this was
+    /// recorded, or by a peer that did not say). See `CategorySource`.
+    /// Declared here so the backup wire name `categorySource` — which
+    /// Android writes inside the session object — round-trips through
+    /// this Codable instead of being dropped on decode.
+    var categorySource: String? = nil
 
     /// Whether this session is a hidden child of another session.
     var isChild: Bool { parentSessionId != nil }
@@ -80,6 +98,9 @@ struct ChatSession: Identifiable, Codable, Hashable {
 
     /// Whether this session belongs to a folder.
     var isFiled: Bool { folderId != nil }
+
+    /// [FEAT-261104-01] Filed by auto-grouping (and not moved by the user since).
+    var isAutoFiled: Bool { folderId != nil && folderSource == FolderSource.auto }
 
     // MARK: - Equatable / Hashable (cheap, content-via-proxy)
     //
@@ -110,10 +131,13 @@ struct ChatSession: Identifiable, Codable, Hashable {
             // without this the sidebar would keep rendering the row in its old
             // section until some unrelated mutation bumped the diff.
             && lhs.folderId == rhs.folderId
+            // [FEAT-261104-01] Drives the row's auto-grouping glyph and menu.
+            && lhs.folderSource == rhs.folderSource
             // Promotion (clearing the parent) must re-sort the list.
             && lhs.parentSessionId == rhs.parentSessionId
             && lhs.title == rhs.title
             && lhs.category == rhs.category
+            && lhs.categorySource == rhs.categorySource
             && lhs.source == rhs.source
             && lhs.lastSyncedAt == rhs.lastSyncedAt
             && lhs.remoteDeviceId == rhs.remoteDeviceId
@@ -128,6 +152,152 @@ struct ChatSession: Identifiable, Codable, Hashable {
         hasher.combine(updatedAt)
     }
 }
+
+// [FIX-261105-10] Hand-written Codable, in an extension so the memberwise
+// init stays. Same keys and optional handling as the synthesized version it
+// replaces, plus `lineage`, which the backup wire carries as a JSON object
+// (keep_both.md §3) while the model stores it as text. A lineage value that is
+// not a JSON object is dropped, never fatal for the record.
+extension ChatSession {
+    private enum CodingKeys: String, CodingKey {
+        case id, title, category, modelId, createdAt, updatedAt, lastMessage, source
+        case lastSyncedAt, remoteDeviceId, remoteDeviceName, pinnedAt, folderId, folderSource
+        case parentSessionId, parentToolUseId, lineage, categorySource
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            title: try c.decodeIfPresent(String.self, forKey: .title),
+            category: try c.decodeIfPresent(String.self, forKey: .category),
+            modelId: try c.decode(String.self, forKey: .modelId),
+            createdAt: try c.decode(Date.self, forKey: .createdAt),
+            updatedAt: try c.decode(Date.self, forKey: .updatedAt),
+            lastMessage: try c.decodeIfPresent(String.self, forKey: .lastMessage),
+            source: try c.decodeIfPresent(String.self, forKey: .source),
+            lastSyncedAt: try c.decodeIfPresent(Date.self, forKey: .lastSyncedAt),
+            remoteDeviceId: try c.decodeIfPresent(String.self, forKey: .remoteDeviceId),
+            remoteDeviceName: try c.decodeIfPresent(String.self, forKey: .remoteDeviceName),
+            pinnedAt: try c.decodeIfPresent(Date.self, forKey: .pinnedAt),
+            folderId: try c.decodeIfPresent(String.self, forKey: .folderId),
+            folderSource: try c.decodeIfPresent(String.self, forKey: .folderSource),
+            parentSessionId: try c.decodeIfPresent(String.self, forKey: .parentSessionId),
+            parentToolUseId: try c.decodeIfPresent(String.self, forKey: .parentToolUseId),
+            categorySource: try c.decodeIfPresent(String.self, forKey: .categorySource))
+        if let value = try? c.decodeIfPresent(SessionLineage.JSONValue.self, forKey: .lineage) {
+            lineage = SessionLineage.text(of: value)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encode(modelId, forKey: .modelId)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(lastMessage, forKey: .lastMessage)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(lastSyncedAt, forKey: .lastSyncedAt)
+        try c.encodeIfPresent(remoteDeviceId, forKey: .remoteDeviceId)
+        try c.encodeIfPresent(remoteDeviceName, forKey: .remoteDeviceName)
+        try c.encodeIfPresent(pinnedAt, forKey: .pinnedAt)
+        try c.encodeIfPresent(folderId, forKey: .folderId)
+        try c.encodeIfPresent(folderSource, forKey: .folderSource)
+        try c.encodeIfPresent(parentSessionId, forKey: .parentSessionId)
+        try c.encodeIfPresent(parentToolUseId, forKey: .parentToolUseId)
+        try c.encodeIfPresent(SessionLineage.object(of: lineage), forKey: .lineage)
+        try c.encodeIfPresent(categorySource, forKey: .categorySource)
+    }
+}
+
+// BEGIN SessionLineage
+/// [FIX-261105-10] A session's lineage (src/shared/backup-restore/keep_both.md
+/// §3): an optional JSON object stored as its text. Readers keep unknown keys
+/// and unknown kinds; only "not a JSON object" is rejected.
+enum SessionLineage {
+    static let kindKeepBoth = "keep_both"
+
+    /// The lineage a restore's keep-both copy carries.
+    static func keepBoth(sourceSessionId: String) -> String {
+        text(of: .object(["kind": .string(kindKeepBoth),
+                          "sourceSessionId": .string(sourceSessionId)]))!
+    }
+
+    /// [FEAT-261105-15] The lineage of a copy kept by a handoff import.
+    static func handoff(sourceSessionId: String, originDeviceFp: String?, forkPointMessageId: String?) -> String {
+        var o: [String: JSONValue] = ["kind": .string("handoff"), "sourceSessionId": .string(sourceSessionId)]
+        if let originDeviceFp { o["originDeviceFp"] = .string(originDeviceFp) }
+        if let forkPointMessageId { o["forkPointMessageId"] = .string(forkPointMessageId) }
+        return text(of: .object(o))!
+    }
+
+    /// `raw` when it is the text of a JSON object (re-serialized with sorted
+    /// keys), else nil. For text arriving from sync or the database.
+    static func normalized(_ raw: String?) -> String? {
+        guard let raw, let data = raw.data(using: .utf8),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        return text(of: value)
+    }
+
+    /// The object's JSON text; nil when `value` is not an object.
+    static func text(of value: JSONValue) -> String? {
+        if case .string(let s) = value { return normalized(s) }
+        guard case .object = value else { return nil }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? enc.encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// The stored text as a JSON value for the backup wire; nil when absent or
+    /// unparsable.
+    static func object(of text: String?) -> JSONValue? {
+        guard let text, let data = text.data(using: .utf8),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data),
+              case .object = value else { return nil }
+        return value
+    }
+
+    /// The `sourceSessionId` of a lineage text, if any.
+    static func sourceSessionId(_ text: String?) -> String? {
+        guard case .object(let o)? = object(of: text), case .string(let s)? = o["sourceSessionId"] else { return nil }
+        return s
+    }
+
+    /// Any JSON value, so unknown keys survive a decode/encode round trip.
+    indirect enum JSONValue: Codable, Equatable {
+        case null, bool(Bool), int(Int64), double(Double), string(String)
+        case array([JSONValue]), object([String: JSONValue])
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .null }
+            else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+            else if let i = try? c.decode(Int64.self) { self = .int(i) }
+            else if let d = try? c.decode(Double.self) { self = .double(d) }
+            else if let s = try? c.decode(String.self) { self = .string(s) }
+            else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+            else { self = .object(try c.decode([String: JSONValue].self)) }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.singleValueContainer()
+            switch self {
+            case .null: try c.encodeNil()
+            case .bool(let b): try c.encode(b)
+            case .int(let i): try c.encode(i)
+            case .double(let d): try c.encode(d)
+            case .string(let s): try c.encode(s)
+            case .array(let a): try c.encode(a)
+            case .object(let o): try c.encode(o)
+            }
+        }
+    }
+}
+// END SessionLineage
 
 /// A user-created folder that groups sessions on the home list.
 ///
@@ -164,6 +334,14 @@ struct ChatFolder: Identifiable, Codable, Hashable {
     /// rendered in the home list, but shown as the Move-to-Group picker row
     /// subtitle and surfaced for editing in the rename dialog.
     var desc: String?
+    /// [FEAT-261104-01] Was the per-group "Include in Auto-Grouping" switch.
+    /// [FEAT-261108-19] Deprecated - kept for compatibility only, no longer
+    /// read: auto-grouping has one global switch (AutoGroupingSetting) and,
+    /// with it on, offers every group. The column (`folders.auto_assign`),
+    /// the sync field (FolderV2 `autoAssign`) and the backup field stay, so
+    /// older builds that still filter by it keep their values; this build
+    /// carries whatever it syncs / restores and writes false for new groups.
+    var autoAssign: Bool = false
     let createdAt: Date
     var updatedAt: Date
 
@@ -178,6 +356,7 @@ struct ChatFolder: Identifiable, Codable, Hashable {
         sortIndex: Int = 0,
         pinnedAt: Date? = nil,
         desc: String? = nil,
+        autoAssign: Bool = false,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -189,10 +368,150 @@ struct ChatFolder: Identifiable, Codable, Hashable {
         self.sortIndex = sortIndex
         self.pinnedAt = pinnedAt
         self.desc = desc
+        self.autoAssign = autoAssign
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    // [FEAT-261104-01] Hand-written so a backup written before `autoAssign`
+    // existed still decodes (synthesized Decodable ignores property defaults
+    // and would throw on the missing key): absent = false.
+    private enum CodingKeys: String, CodingKey {
+        case id, name, icon, color, origin, sortIndex, pinnedAt, desc, autoAssign, createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        color = try c.decodeIfPresent(String.self, forKey: .color)
+        origin = try c.decode(String.self, forKey: .origin)
+        sortIndex = try c.decode(Int.self, forKey: .sortIndex)
+        pinnedAt = try c.decodeIfPresent(Date.self, forKey: .pinnedAt)
+        desc = try c.decodeIfPresent(String.self, forKey: .desc)
+        autoAssign = try c.decodeIfPresent(Bool.self, forKey: .autoAssign) ?? false
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+    }
 }
+
+// [FIX-261108-01] The one global auto-grouping switch. The Move-to-Group
+// sheet's first Groups row, Settings -> Appearance -> Grouping and
+// minis-config `chat.autoGrouping` all read and write this UserDefaults key
+// (through @AppStorage in the views, so a change from any one of them shows
+// in the others at once); title generation reads it before offering groups.
+// Off by default: filing moves user data, so it is opted into.
+enum AutoGroupingSetting {
+    static let key = "autoGroupingEnabled"
+    static let defaultValue = false
+
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
+// BEGIN FolderSource (AutoGroupAssignTests compiles this block)
+/// [FEAT-261104-01] Values of `sessions.folder_source` / `ChatSession.folderSource`.
+enum FolderSource {
+    static let manual = "manual"
+    static let auto = "auto"
+
+    /// Only the two known values survive (a peer's unknown value reads as nil).
+    static func normalized(_ raw: String?) -> String? {
+        raw == manual || raw == auto ? raw : nil
+    }
+}
+
+/// [FEAT-261104-01] folder_source after an inbound SessionV2 merge, given the
+/// folder_id the merge left in place.
+enum FolderSourceMerge {
+    /// - folderBefore: local folder_id before the merge (nil for a new row).
+    /// - remoteFolderId / remoteSource: the peer's values, nil when its record
+    ///   did not carry the key; `remoteHasSource` tells nil-because-absent
+    ///   from an explicit nil.
+    static func resolve(folderBefore: String?, folderNow: String?, sourceNow: String?,
+                        remoteFolderId: String?, remoteSource: String?, remoteHasSource: Bool) -> String? {
+        // Ungrouped: no source.
+        guard let folderNow else { return nil }
+        // The peer's folder is the one in place and it says how it got there.
+        if remoteHasSource, remoteFolderId == folderNow { return FolderSource.normalized(remoteSource) }
+        // Moved by a peer that did not say how (an older build): unknown.
+        if folderNow != folderBefore { return nil }
+        // Unchanged: keep ours.
+        return FolderSource.normalized(sourceNow)
+    }
+}
+// END FolderSource
+
+/// [FEAT-261113-06] Who chose a session's icon: `ChatSession.categorySource`.
+/// nil = unknown (set before this was recorded, or by an older build).
+enum CategorySource {
+    /// The user picked it (edit sheet, `--icon`). Never replaced automatically.
+    static let manual = "manual"
+    /// The title model picked it.
+    static let auto = "auto"
+    /// Set by rule (a sub agent's own session is `agent`).
+    static let rule = "rule"
+
+    /// Only the three known values survive (a peer's unknown value reads as nil).
+    static func normalized(_ raw: String?) -> String? {
+        raw == manual || raw == auto || raw == rule ? raw : nil
+    }
+}
+
+/// [FEAT-261113-06] The session icons (a session's `category`), in one
+/// place: the edit sheet's tiles and the title model's prompt read this.
+/// Android's `SessionCategoryCatalog` is the port; its test compares the
+/// keys, labels, definitions and distinctions with this file word for
+/// word, so the two title prompts cannot drift apart unnoticed. Keys are
+/// only ever added: a key is a free string that travels in backups and to
+/// other platforms, and an old build draws an unknown one as the default icon.
+enum SessionCategoryCatalog {
+    struct Entry {
+        let key: String
+        /// English label, shown on the tile.
+        let label: String
+        /// One sentence for the title model.
+        let definition: String
+    }
+
+    static let entries: [Entry] = [
+        .init(key: "code", label: "Code", definition: "Writing or changing code, scripts or configs; build errors; how to implement something."),
+        .init(key: "bug", label: "Bug", definition: "Diagnosing or fixing something broken: a crash, a hang, wrong behaviour, a regression, reading logs to find a cause."),
+        .init(key: "review", label: "Review", definition: "Reviewing or triaging existing work: pull requests, issues, diffs, release checks, changelogs."),
+        .init(key: "devops", label: "DevOps", definition: "Servers, networks, proxies, routers, NAS, DNS, SSH, containers, deployment."),
+        .init(key: "device", label: "Device", definition: "Hands-on work with a phone, computer or gadget: real-device testing, ADB, flashing, firmware, hardware and its specs."),
+        .init(key: "agent", label: "Agent", definition: "Dispatching or supervising AI agents, workers or sub agents; the assistant's own skills and automation."),
+        .init(key: "writing", label: "Writing", definition: "Drafting or editing prose: articles, messages, documents, summaries."),
+        .init(key: "research", label: "Research", definition: "Looking things up and comparing sources: products, news, technologies, facts."),
+        .init(key: "analysis", label: "Analysis", definition: "Working through data or numbers: statistics, measurements, reports, charts."),
+        .init(key: "creative", label: "Creative", definition: "Stories, poems, role play, brainstorming names or ideas."),
+        .init(key: "chat", label: "Chat", definition: "Casual conversation with no task."),
+        .init(key: "math", label: "Math", definition: "Mathematics and calculation problems."),
+        .init(key: "translation", label: "Translation", definition: "Translating between languages or explaining wording."),
+        .init(key: "health", label: "Health", definition: "Health, fitness, sleep, diet, medical questions."),
+        .init(key: "finance", label: "Finance", definition: "Money: budgets, bills, taxes, investments, prices of assets."),
+        .init(key: "travel", label: "Travel", definition: "Trips, routes, tickets, places to visit."),
+        .init(key: "education", label: "Education", definition: "Learning a subject, courses, exams, explanations for study."),
+        .init(key: "design", label: "Design", definition: "Visual or product design: layouts, images, logos, UI look."),
+        .init(key: "productivity", label: "Productivity", definition: "Email, calendar, reminders, to-dos, notes, account setup and connecting everyday apps and services."),
+        .init(key: "support", label: "Support", definition: "An end user asking for help with their own device or account: sign-in, recovery, subscriptions, a setting that will not work."),
+        .init(key: "other", label: "Other", definition: "Fits none of the above."),
+    ]
+
+    static var keys: [String] { entries.map(\.key) }
+
+    /// Pairs the model mixes up, said once each.
+    static let distinctions: [String] = [
+        "Fixing a crash or a bug is bug, not code; writing new code is code.",
+        "Reviewing pull requests or issues is review, not code.",
+        "Setting up a server, network or proxy is devops, not code and not support.",
+        "Testing on a real device or using ADB is device; a user who cannot sign in or recover an account is support.",
+        "Email is productivity.",
+        "Use other only when nothing fits; support is not a catch-all.",
+        "A \"Group:\" line names the folder the conversation is filed in. Treat it as a hint about the topic; the conversation decides.",
+    ]
+}
+// END SessionCategoryCatalog
 
 /// Role for a raw message turn.
 enum MessageRole: String, Codable {
@@ -389,6 +708,27 @@ struct StoredTokenUsage: Codable, Hashable {
     /// JSON string (messages.token_usage, SyncedMessage.tokenUsageJson, backup),
     /// so it needs no column, no sync field and no backup change.
     var estimatorVersion: Int? = nil
+    /// [T-usage-metrics] Append-only keys (USAGE_METRICS_SPEC §4.1); all optional,
+    /// so older rows decode and older builds / Android ignore them.
+    /// Reasoning tokens inside `outputTokens` when the provider reported them -
+    /// a subset, never added to any total.
+    var reasoningTokens: Int? = nil
+    /// The response mentioned a cache field (a 0 counts). nil on older rows.
+    var cacheReported: Bool? = nil
+    /// "request" = this row is ONE LLM request. Rows without it are older iOS
+    /// rows that held only the last request of each turn.
+    var scope: String? = nil
+    /// True on a row copied by duplicating / forking a session: the usage page
+    /// skips it so the same tokens are not counted twice.
+    var copied: Bool? = nil
+
+    /// [T-usage-metrics] The same usage with `copied: true`; every other key
+    /// is kept, so a copy of a copy stays marked.
+    static func markedCopied(_ usage: StoredTokenUsage) -> StoredTokenUsage {
+        var u = usage
+        u.copied = true
+        return u
+    }
 }
 
 /// A single message in the conversation (one "turn").
@@ -445,6 +785,16 @@ struct RawMessage: Identifiable, Codable, Hashable {
     var reasoningEchoJSON: String? = nil
     /// Diagnostics / disambiguation only; the UI never resolves through it.
     var providerInstanceId: String? = nil
+
+    /// [FIX-261029-09] When a user prompt was sent, as the model is told it:
+    /// "2026-10-29 10:42 +08:00" (UserMessageTime.stamp). Requests append
+    /// "[Current time: ...]" to the message from this stored value, so a
+    /// re-sent history is byte for byte what was sent the first time (GH #503:
+    /// a clock in the system prompt invalidated the whole cached prefix every
+    /// hour). Never shown: bubbles, copy, share and search read `parts`.
+    /// nil on assistant rows, tool results, sub agents' internal turns,
+    /// system-written prompts and every row written before it existed.
+    var sentTime: String? = nil
 
     /// True if this message contains only tool results (no user text).
     /// These are internal agent loop messages that shouldn't render as user bubbles.
@@ -515,8 +865,12 @@ struct RawMessage: Identifiable, Codable, Hashable {
     /// [T-user-ask-fallback] The one-shot hidden user turn sent when a run that
     /// has user_ask ends with a reply asking the user to decide something in
     /// text (UserAskTextAsk) without having asked with the tool. Never rendered.
+    /// [T-user-ask-prompt-converge] A pointer to the tool, worded like its
+    /// description ("choose or approve"), not a second statement of its rules.
+    /// Kept here rather than in UserAskPromptText: several standalone tests
+    /// compile this file without UserAskCore.swift.
     static let userAskTextAskNudgeText =
-        "<system-reminder>If you are waiting on the user to decide something, ask it with user_ask.</system-reminder>"
+        "<system-reminder>If you are waiting on the user to choose or approve something, ask it with user_ask.</system-reminder>"
 
     /// [T-user-ask-notsent-retry] The hidden user turn sent when the user taps
     /// Retry on a "Question not sent" row. Written by the app, not the user:

@@ -156,10 +156,60 @@ class ProviderRepository(private val context: Context) {
          * one greyed-out row, while deleting a live one costs the user's
          * overrides, silently and permanently.
          *
+         * This is the DEFAULT window; [ModelAbsenceGrace] lets the user pick
+         * another number of days (0 = delete on the first complete list that
+         * omits the model, upstream's [ModelListAuthority.COMPLETE] rule).
+         *
          * Internal rather than private so the unit test can assert the window
          * spans many refreshes instead of hardcoding a duplicate constant.
          */
         internal const val MODEL_ABSENCE_GRACE_MS = 7L * 24 * 60 * 60 * 1000
+
+        /**
+         * [FIX-261030-12] Members of [group] a chat may route to right now:
+         * not hidden, provider present, enabled and holding a credential.
+         * See [availableMemberEntries].
+         */
+        internal fun routableMembers(
+            config: ProviderConfig,
+            group: ModelGroup,
+            hasCredential: (ProviderInstance) -> Boolean,
+        ): List<ModelEntry> = group.memberEntryIds.mapNotNull { entryId ->
+            val entry = config.modelEntries.find { it.id == entryId } ?: return@mapNotNull null
+            if (entry.isHidden) return@mapNotNull null
+            val instance = config.instances.find { it.id == entry.providerInstanceId }
+                ?: return@mapNotNull null
+            if (!instance.isEnabled || !hasCredential(instance)) return@mapNotNull null
+            entry
+        }
+
+        /**
+         * [FIX-261030-12] The last-used entry [id] if a new chat may still
+         * default to it: visible and provider enabled. See [lastUsedVisibleEntry].
+         */
+        internal fun lastUsedDefaultEntry(config: ProviderConfig, id: String): ModelEntry? {
+            val enabledIds = config.instances.filter { it.isEnabled }.map { it.id }.toSet()
+            return config.modelEntries.firstOrNull {
+                it.id == id && it.providerInstanceId in enabledIds && !it.isHidden
+            }
+        }
+
+        /**
+         * [FIX-261030-12] The newest enabled provider's newest text-output
+         * entry. See [newestProviderNewestTextEntry].
+         */
+        internal fun newestTextEntry(config: ProviderConfig): ModelEntry? {
+            val enabledProviders = config.instances
+                .filter { it.isEnabled }
+                .sortedByDescending { it.createdAt }
+            for (instance in enabledProviders) {
+                val textEntry = config.modelEntries
+                    .filter { it.providerInstanceId == instance.id && !it.isHidden && it.model.isTextOutput }
+                    .lastOrNull()
+                if (textEntry != null) return textEntry
+            }
+            return null
+        }
 
         /** Per-instance `lastFetchAt` pref key. */
         private fun lastFetchKey(instanceId: String) = "modelsLastFetchAt_$instanceId"
@@ -755,8 +805,10 @@ class ProviderRepository(private val context: Context) {
         //   - API-key instances on an official endpoint (no customBaseURL, or
         //     a customBase that points at the canonical host) keep the seed so
         //     UI isn't blank during the first refresh round-trip.
-        val shouldSeed = instance.credentialType == ProviderCredential.oauth ||
-            !isThirdPartyOpenAICompat(instance)
+        // [FIX-261118-01] The third-party check comes first: a sign-in
+        // instance on someone else's server ("Or Configure Manually" with a
+        // base URL) is not seeded either.
+        val shouldSeed = ModelListReconcile.seedsBuiltIn(isThirdPartyOpenAI = isThirdPartyOpenAICompat(instance))
         if (shouldSeed) {
             val entries = instance.providerType.builtInModels.map { model ->
                 ModelEntry(providerInstanceId = instance.id, baseModel = model)
@@ -867,12 +919,8 @@ class ProviderRepository(private val context: Context) {
      * fallback / seed — those are GPT-only IDs that don't exist upstream.
      * Mirrors iOS `ProviderConfigStore.isThirdPartyOpenAICompat`.
      */
-    private fun isThirdPartyOpenAICompat(instance: ProviderInstance): Boolean {
-        if (instance.providerType != ProviderType.openAI) return false
-        val custom = instance.customBaseURL?.lowercase() ?: return false
-        val officialHosts = listOf("api.openai.com", "chatgpt.com")
-        return officialHosts.none { custom.contains(it) }
-    }
+    private fun isThirdPartyOpenAICompat(instance: ProviderInstance): Boolean =
+        ModelListReconcile.isThirdPartyOpenAI(instance.providerType == ProviderType.openAI, instance.customBaseURL)
 
     fun updateInstance(instance: ProviderInstance): Unit = synchronized(configLock) {
         ensureConfigLoaded()
@@ -1080,7 +1128,7 @@ class ProviderRepository(private val context: Context) {
      */
     fun lastUsedVisibleEntry(): ModelEntry? {
         val id = lastUsedEntryId ?: return null
-        return allVisibleEntries().firstOrNull { it.id == id }
+        return lastUsedDefaultEntry(_config.value, id)
     }
 
     /**
@@ -1096,19 +1144,7 @@ class ProviderRepository(private val context: Context) {
      * no text model (all image/audio), we still land on the newest text model
      * from the next provider rather than returning null.
      */
-    fun newestProviderNewestTextEntry(): ModelEntry? {
-        val config = _config.value
-        val enabledProviders = config.instances
-            .filter { it.isEnabled }
-            .sortedByDescending { it.createdAt }
-        for (instance in enabledProviders) {
-            val textEntry = config.modelEntries
-                .filter { it.providerInstanceId == instance.id && !it.isHidden && it.model.isTextOutput }
-                .lastOrNull()
-            if (textEntry != null) return textEntry
-        }
-        return null
-    }
+    fun newestProviderNewestTextEntry(): ModelEntry? = newestTextEntry(_config.value)
 
     /**
      * [T-disabled-provider-via-group-android] Members of [group] whose
@@ -1129,17 +1165,7 @@ class ProviderRepository(private val context: Context) {
         val enabledIds = config.instances.filter { it.isEnabled }.map { it.id }.toSet()
         return group.memberEntryIds.mapNotNull { entryId ->
             val entry = config.modelEntries.find { it.id == entryId }
-            // [T-android-model-absence-grace] Skip a model the provider has
-            // stopped listing. The entry is deliberately RETAINED (with its
-            // overrides) through the grace window so it can come back intact,
-            // but routing must not pick it meanwhile — the request would go to
-            // a model the endpoint no longer serves. Same treatment as a
-            // disabled provider: filtered here, at the one choke point every
-            // resolve/display path already goes through.
-            if (entry != null &&
-                entry.providerInstanceId in enabledIds &&
-                !entry.isUnavailableFromProvider
-            ) {
+            if (entry != null && entry.providerInstanceId in enabledIds) {
                 entry
             } else {
                 null
@@ -1211,18 +1237,8 @@ class ProviderRepository(private val context: Context) {
      * Order is preserved from [ModelGroup.memberEntryIds] so "primary = first
      * member" still holds — the filter removes candidates, it never reorders.
      */
-    fun availableMemberEntries(group: ModelGroup): List<ModelEntry> {
-        val config = _config.value
-        return group.memberEntryIds.mapNotNull { entryId ->
-            val entry = config.modelEntries.find { it.id == entryId } ?: return@mapNotNull null
-            if (entry.isHidden) return@mapNotNull null
-            val instance = config.instances.find { it.id == entry.providerInstanceId }
-                ?: return@mapNotNull null
-            if (!instance.isEnabled) return@mapNotNull null
-            if (!hasAnyCredential(instance)) return@mapNotNull null
-            entry
-        }
-    }
+    fun availableMemberEntries(group: ModelGroup): List<ModelEntry> =
+        routableMembers(_config.value, group, ::hasAnyCredential)
 
     /**
      * [T-android-regenerate-title-submodel] The dedicated title-generation
@@ -1270,7 +1286,31 @@ class ProviderRepository(private val context: Context) {
         return "count=${items.size} first=$sample"
     }
 
-    fun replaceEntries(instanceId: String, models: List<LLMModel>) = synchronized(configLock) {
+    /**
+     * Merge a fetched model list into an instance's entries.
+     *
+     * [FIX-261103-01] A listed model is added or has its `baseModel` replaced;
+     * `uuid`, `overrides`, `isHidden`, `userModifiedAt` and `isCustom` carry
+     * forward. What happens to a stored model the list does not name is up to
+     * [authority] (see [ModelListReconcile]): with PARTIAL it is left alone —
+     * a partial list's silence is not evidence the model is gone. With
+     * COMPLETE it is absent, and [T-android-model-absence-grace] decides when
+     * that absence deletes it: kept, marked `absentSince`, until the user's
+     * grace window ([ModelAbsenceGrace], default [MODEL_ABSENCE_GRACE_MS],
+     * 0 = upstream's delete-on-first-complete-list) has outlived, then
+     * deleted, overrides included, and references to it are cleared.
+     * User-added models and voice template seeds are never deleted.
+     * Android's provider config is local-only, so no tombstone is involved.
+     *
+     * A listed user-added model stays `isCustom`. It used to turn into a catalog
+     * entry here, harmless while nothing was deleted, but it would now cost the
+     * user a model they typed in the first time the vendor stopped listing it.
+     */
+    fun replaceEntries(
+        instanceId: String,
+        models: List<LLMModel>,
+        authority: ModelListAuthority = ModelListAuthority.PARTIAL,
+    ) = synchronized(configLock) {
         ensureConfigLoaded()
         // [T-coding-m10-provider-delete-async] A refresh that was already in
         // flight when its provider was deleted must not write. Its entries
@@ -1278,6 +1318,7 @@ class ProviderRepository(private val context: Context) {
         // and while the delete is still queued it would spend seconds under
         // configLock rewriting thousands of rows that are about to be removed.
         // Checked under configLock, so it cannot interleave with the delete.
+        // (Upstream's instance-gone check is the second half of this guard.)
         if (pendingInstanceDeletes.isPending(instanceId) ||
             _config.value.instances.none { it.id == instanceId }
         ) {
@@ -1300,8 +1341,6 @@ class ProviderRepository(private val context: Context) {
         )
         val config = workingCopy()
         val existing = config.modelEntries.filter { it.providerInstanceId == instanceId }
-        val existingEntryIds = existing.map { it.id }.toSet()
-
         // [DIAG-restore] Snapshot of the provider's modelEntries as they stood
         // right before this refresh, i.e. what removeAll below is meant to wipe.
         android.util.Log.i(
@@ -1310,124 +1349,55 @@ class ProviderRepository(private val context: Context) {
                 diagSummary(existing) { it.baseModel.id },
         )
 
-        // Build lookup: baseModel.id → existing entry (prefer non-custom if duplicates exist)
-        val existingByModelId = mutableMapOf<String, ModelEntry>()
-        for (entry in existing) {
-            val key = entry.baseModel.id
-            val current = existingByModelId[key]
-            if (current == null || current.isCustom) {
-                existingByModelId[key] = entry
-            }
-        }
-
-        // Build new entries, carrying forward uuid / overrides / isHidden from prior entries
-        val refreshedModelIds = models.map { it.id }.toSet()
         // [T-android-provider-voice] Template-sourced voice models carry an
         // authoritative modality that API-inferred modality (typically no audio
         // bits) must never overwrite. Mirrors iOS replaceEntries
         // templateModalityById guard (d55cd821).
         val instanceBaseURL = config.instances.firstOrNull { it.id == instanceId }?.customBaseURL
-        val voiceTemplate = VoiceProviderTemplate.template(instanceBaseURL)
-        val templateVoiceModelById = voiceTemplate?.mockModels
+        val templateVoiceModelById = VoiceProviderTemplate.template(instanceBaseURL)?.mockModels
             ?.filter { it.hasVoiceModality }
             ?.associateBy { it.id }
             ?: emptyMap()
-        // [DIAG-restore] Lookup outcome against the existing-entries map built
-        // above, as ONE line: how many refreshed ids already had an entry.
+        // [DIAG-restore] Lookup outcome against the existing entries, as ONE
+        // line: how many refreshed ids already had an entry.
         // [T-android-refresh-log-trim] This was a Log.i per model, i.e. 3,000+
         // lines on a large gateway for every refresh.
+        val existingModelIds = existing.map { it.baseModel.id }.toSet()
         android.util.Log.i(
             "ProviderRepo",
             "[Restore][DIAG] replaceEntries lookup instanceId=$instanceId models=${models.size} " +
-                "hits=${models.count { existingByModelId.containsKey(it.id) }}",
+                "hits=${models.count { it.id in existingModelIds }}",
         )
-        val newEntries = models.map { model ->
-            val prior = existingByModelId[model.id]
-            // Dedicated ASR/TTS id/name patterns fill the exact voice shape when
-            // the API returned no modality info; the template's shape wins last.
-            var resolved = model.withInferredVoiceModality()
-            templateVoiceModelById[model.id]?.let { tplModel ->
-                resolved = resolved.copy(
-                    inputModalities = tplModel.inputModalities,
-                    outputModalities = tplModel.outputModalities,
-                )
-            }
-            // [fix] Preserve a prior entry's human-readable displayName when the API
-            // returns a bare model id as the displayName. Prevents regressions like:
-            //   prior: displayName="DeepSeek V4 Pro"  →  refresh  →  displayName="deepseek-v4-pro"
-            val resolvedDisplayName = when {
-                model.displayName.isBlank() || model.displayName == model.id ->
-                    // Remote gave no meaningful name — keep prior's good name if available
-                    prior?.baseModel?.displayName
-                        ?.takeIf { it.isNotBlank() && it != model.id }
-                        ?: model.displayName
-                else -> model.displayName  // Remote gave a real name; use it
-            }
-            resolved = resolved.copy(displayName = resolvedDisplayName)
-            ModelEntry(
-                providerInstanceId = instanceId,
-                baseModel = resolved,
-                overrides = prior?.overrides ?: ModelOverrides(),
-                isCustom = false,
-                isHidden = prior?.isHidden ?: false,
-                uuid = prior?.id ?: java.util.UUID.randomUUID().toString(),
-                userModifiedAt = prior?.userModifiedAt,
-                // [T-android-model-absence-grace] Listed again ⇒ clear any
-                // absence mark. A model that comes back is indistinguishable
-                // from one that never left, overrides included.
-                absentSince = null,
-            )
-        }
-
-        // Keep custom entries that weren't in the refreshed list
-        val remainingCustom = existing.filter { it.isCustom && it.baseModel.id !in refreshedModelIds }
-        if (remainingCustom.isNotEmpty()) {
-            // [DIAG-restore] "preserve part of the old records" branch #1: custom
-            // entries not present in the refreshed list are kept as-is.
+        // [FIX-261103-01] The listed/kept/deleted split itself: listed models
+        // carry uuid/overrides/isHidden/userModifiedAt/isCustom forward, voice
+        // seeds keep their modality, a bare id does not replace a good
+        // displayName, duplicate listed ids collapse to one entry.
+        val merge = ModelListReconcile.merge(instanceId, existing, models, templateVoiceModelById, authority)
+        if (merge.keptUnnamed.isNotEmpty()) {
             android.util.Log.i(
                 "ProviderRepo",
-                "[Restore][DIAG] replaceEntries remainingCustom BRANCH HIT instanceId=$instanceId " +
-                    diagSummary(remainingCustom) { it.baseModel.id },
-            )
-        }
-
-        // [T-android-provider-voice] Preserve voice-template SEED entries the
-        // /models list didn't return. Vendors like MiMo never expose their
-        // ASR/TTS voices via /v1/models, so without this every refresh wipes
-        // the seeds (iOS regression cffbec0e: MiMo launch model count 15→11).
-        // Only genuine template members are protected — never stray audio
-        // entries. Mirrors iOS replaceEntries preservedVoice.
-        val preservedVoice = existing.filter { e ->
-            !e.isCustom &&
-                e.baseModel.id !in refreshedModelIds &&
-                e.baseModel.id in templateVoiceModelById
-        }
-        if (preservedVoice.isNotEmpty()) {
-            // [DIAG-restore] "preserve part of the old records" branch #2:
-            // voice-template seed entries not returned by /models.
-            android.util.Log.i(
-                "ProviderRepo",
-                "[Restore][DIAG] replaceEntries preservedVoice BRANCH HIT instanceId=$instanceId " +
-                    diagSummary(preservedVoice) { it.baseModel.id },
+                "[ModelList] replaceEntries authority=$authority kept ${merge.keptUnnamed.size} unnamed entr(ies): ${merge.keptUnnamed.take(10)}",
             )
         }
 
         // [T-android-model-absence-grace] Catalog entries the provider did NOT
         // list this time are KEPT, marked unavailable, and only deleted once the
-        // absence has outlived MODEL_ABSENCE_GRACE_MS. Mirrors iOS
+        // absence has outlived the grace window. Mirrors iOS
         // replaceEntries (T-model-absence-grace).
         //
-        // Previously they were deleted on the spot, which conflated two
-        // different facts: "this response did not mention the model" and "this
-        // model is gone". Relay/aggregator endpoints drop a model from
-        // /v1/models transiently and list it again minutes later — and the
-        // deletion took the user's overrides with it, permanently.
+        // Authority and grace answer different questions, and both apply:
+        // [ModelListAuthority] says whether this list's silence counts at all
+        // (PARTIAL: merge.deletedIds is empty, so nothing below is stamped or
+        // dropped), and the grace window says how long a counted absence must
+        // last before anything is lost. Relay/aggregator endpoints drop a
+        // model from /v1/models transiently and list it again minutes later —
+        // deleting on the first complete list took the user's overrides with
+        // it, permanently. With the window set to 0 days this is exactly
+        // upstream's delete-on-first-complete-list.
         //
-        // isCustom entries (remainingCustom) and voice-template seeds
-        // (preservedVoice) already had their own protection; this extends the
-        // same courtesy to ordinary provider-supplied entries, which is where
-        // user overrides actually live. Excludes both of those sets so an entry
-        // is never added twice.
+        // isCustom entries and voice-template seeds never reach this decision:
+        // a hand-added model is the user's, not the provider's to withdraw.
+        val listedIds = models.map { it.id }.toSet()
         val nowMs = System.currentTimeMillis()
         // [T-model-absence-grace-days] The window is the user's setting
         // (default = MODEL_ABSENCE_GRACE_MS, 0 = drop on the first miss).
@@ -1435,8 +1405,9 @@ class ProviderRepository(private val context: Context) {
         val graceDays = ModelAbsenceGrace.days(context)
         val absentCatalog = existing.filter { e ->
             !e.isCustom &&
-                e.baseModel.id !in refreshedModelIds &&
-                e.baseModel.id !in templateVoiceModelById
+                e.baseModel.id !in listedIds &&
+                e.baseModel.id !in templateVoiceModelById &&
+                e.baseModel.id in merge.deletedIds
         }
         val keptAbsent = mutableListOf<ModelEntry>()
         val expiredAbsent = mutableListOf<ModelEntry>()
@@ -1460,12 +1431,27 @@ class ProviderRepository(private val context: Context) {
         if (expiredAbsent.isNotEmpty()) {
             android.util.Log.i(
                 "ProviderRepo",
-                "[ModelList] replaceEntries dropped ${expiredAbsent.size} catalog entr(ies) absent beyond the " +
+                "[ModelList] replaceEntries deleted ${expiredAbsent.size} unlisted entr(ies) absent beyond the " +
                     "grace window: ${expiredAbsent.map { it.baseModel.id }.take(10)}",
             )
         }
+        // A hand-added entry sharing an id with a catalog entry: the catalog
+        // twin's absence puts the id in merge.deletedIds, and merge's kept
+        // filter drops by id, so the custom entry would go with it. It is the
+        // user's model; rescue it explicitly.
+        val rescuedCustom = existing.filter { e ->
+            e.isCustom && e.baseModel.id !in listedIds && e.baseModel.id in merge.deletedIds
+        }
+        if (rescuedCustom.isNotEmpty()) {
+            android.util.Log.i(
+                "ProviderRepo",
+                "[Restore][DIAG] replaceEntries remainingCustom BRANCH HIT instanceId=$instanceId " +
+                    diagSummary(rescuedCustom) { it.baseModel.id },
+            )
+        }
+        val finalForInstance = merge.entries + rescuedCustom + keptAbsent
 
-        val entriesToRemove = config.modelEntries.filter { it.providerInstanceId == instanceId }
+        val entriesToRemove = existing
         // [DIAG-restore] Exactly what removeAll below is about to delete —
         // if this list is non-empty but stale entries still show up afterward,
         // the predicate itself (providerInstanceId matching) is the suspect.
@@ -1475,28 +1461,21 @@ class ProviderRepository(private val context: Context) {
                 diagSummary(entriesToRemove) { it.baseModel.id },
         )
         config.modelEntries.removeAll { it.providerInstanceId == instanceId }
-        // [DIAG-restore] Post-removeAll / pre-addAll: should be 0 for this
-        // provider if the providerInstanceId filter above actually took effect.
         val remainingAfterRemove = config.modelEntries.count { it.providerInstanceId == instanceId }
         android.util.Log.i(
             "ProviderRepo",
             "[Restore][DIAG] replaceEntries post-removeAll instanceId=$instanceId remaining=$remainingAfterRemove (expected 0)",
         )
-        config.modelEntries.addAll(newEntries)
-        config.modelEntries.addAll(remainingCustom)
-        config.modelEntries.addAll(keptAbsent)
-        if (preservedVoice.isNotEmpty()) {
-            config.modelEntries.addAll(preservedVoice)
-            android.util.Log.i("ProviderRepo", "[ModelList] replaceEntries preserved ${preservedVoice.size} voice-template seed entries: ${preservedVoice.map { it.baseModel.id }.take(10)}")
-        }
-        // [DIAG-restore] Final state for this provider after addAll(newEntries)
-        // + addAll(remainingCustom) + addAll(preservedVoice) — the ground truth
-        // for whether a duplicate now exists.
-        val finalForInstance = config.modelEntries.filter { it.providerInstanceId == instanceId }
+        config.modelEntries.addAll(finalForInstance)
+        // [DIAG-restore] Final state for this provider, the ground truth for
+        // whether a duplicate now exists. Sampled, not joined whole: see
+        // [diagSummary].
         android.util.Log.i(
             "ProviderRepo",
             "[Restore][DIAG] replaceEntries FINAL instanceId=$instanceId " +
-                diagSummary(finalForInstance) { it.baseModel.id },
+                diagSummary(finalForInstance) { e ->
+                    "(baseModel.id=${e.baseModel.id}, displayName=${e.baseModel.displayName}, uuid=${e.id})"
+                },
         )
 
         // [fork: model-refresh-m18] Nothing changed: skip the save. A refresh
@@ -1511,34 +1490,21 @@ class ProviderRepository(private val context: Context) {
             return@synchronized
         }
 
-        // Prune stale group member references
-        val survivingEntryIds = config.modelEntries.map { it.id }.toSet()
-        val prunedEntryIds = existingEntryIds - survivingEntryIds
+        // SAFETY GUARD against a degraded answer that still reads as a success:
+        // when the list has more than halved, group and agent-loop references
+        // stay, so a list that recovers finds the user's groups intact: an
+        // entry's id is the same when it returns. The list itself still follows
+        // the provider, and the stale members are skipped by routing.
+        // Only entries actually deleted (grace expired) prune references; a
+        // kept-absent entry is still there to be referenced.
+        val prunedEntryIds = expiredAbsent.map { it.id }.toSet()
         if (prunedEntryIds.isNotEmpty()) {
-            val suspiciousShrink = existing.size >= 4 && models.size * 2 < existing.size
-            if (suspiciousShrink) {
+            if (ModelListReconcile.isSuspiciousShrink(existing.size, models.size)) {
                 android.util.Log.w("ProviderRepo", "[ModelList] replaceEntries SUSPICIOUS SHRINK before=${existing.size} after=${models.size} — group references PRESERVED as stale")
             } else {
-                for (i in config.modelGroups.indices) {
-                    val before = config.modelGroups[i].memberEntryIds.size
-                    config.modelGroups[i].memberEntryIds.removeAll { it in prunedEntryIds }
-                    val removed = before - config.modelGroups[i].memberEntryIds.size
-                    if (removed > 0) {
-                        android.util.Log.i("ProviderRepo", "[ModelList] replaceEntries pruned $removed stale refs from group '${config.modelGroups[i].name}'")
-                    }
-                }
-                // T171: same cascade for agent-loop direct-entry pins —
-                // mirrors iOS ProviderConfigStore.replaceEntries (L716).
-                // Skipped under the suspicious-shrink branch alongside the
-                // group-member preservation, so a transient API hiccup
-                // never silently nukes the user's curated agent-loop set.
-                val agentBefore = config.agentLoopModelEntryIds.size
-                config.agentLoopModelEntryIds.removeAll { it in prunedEntryIds }
-                val agentRemoved = agentBefore - config.agentLoopModelEntryIds.size
-                if (agentRemoved > 0) {
-                    android.util.Log.i("ProviderRepo", "[ModelList] replaceEntries pruned $agentRemoved stale agent-loop entry pins")
-                }
+                ModelListReconcile.removeEntryReferences(config, prunedEntryIds, instanceId, ModelEntryRanking::sortedByReleaseRank)
             }
+            if (lastUsedEntryId in prunedEntryIds) lastUsedEntryId = null
         }
 
         saveConfig(config)
@@ -2165,7 +2131,7 @@ class ProviderRepository(private val context: Context) {
             isOpenRouter = base.contains("openrouter.ai"),
             usesUnifiedReasoningEffort = base.contains("volces") || base.contains("ark.") || base.contains("venice.ai"),
             isMistral = base.contains("mistral.ai"),
-            isDashScope = base.contains("dashscope"),
+            isDashScope = com.openminis.app.provider.BailianEndpoint.matches(base),
             offEffort = null,
         )
         val modelIds = config.modelEntries.filter { it.providerInstanceId == instanceId }.map { it.model.id }
@@ -2647,6 +2613,11 @@ class ProviderRepository(private val context: Context) {
         val removed: Int,
         /** Why the vendor's own list was not used; null when it was. */
         val vendorError: String?,
+        /**
+         * [FIX-261103-01] The provider answered, but not with its whole list
+         * (more pages exist, or a required part failed), so nothing was removed.
+         */
+        val listIncomplete: Boolean = false,
     )
 
     suspend fun refreshModels(
@@ -2664,18 +2635,10 @@ class ProviderRepository(private val context: Context) {
         // below are blocking.
         val before = entriesFor(instance.id).map { it.baseModel.id }.toSet()
         var vendorError: String? = null
-        val source = refreshModelsInner(instance, forceRefresh, sweep) { message ->
+        var listIncomplete = false
+        val source = refreshModelsInner(instance, forceRefresh, sweep, { listIncomplete = true }) { message ->
             if (vendorError == null) vendorError = message
             onVendorError?.invoke(message)
-        }
-        // [FIX-261025-18] Without the provider's own list, catch up with the
-        // built-in one. Adding a provider seeds it with the models this build
-        // knows; a refresh that could not reach /models (no key on an OAuth
-        // instance, 401, an endpoint with no /models) only kept the old entries,
-        // so a model added in an app update reached a provider only when it was
-        // deleted and added again (field reports, 10-22).
-        if (source != ModelRefreshSource.VENDOR && source != ModelRefreshSource.BUILT_IN) {
-            addMissingBuiltInModels(instance)
         }
         val after = entriesFor(instance.id).map { it.baseModel.id }.toSet()
         val outcome = ModelRefreshOutcome(
@@ -2684,6 +2647,7 @@ class ProviderRepository(private val context: Context) {
             added = (after - before).size,
             removed = (before - after).size,
             vendorError = if (source == ModelRefreshSource.VENDOR) null else vendorError,
+            listIncomplete = listIncomplete,
         )
         AppLogger.info("ProviderRepo", "refreshModels outcome id=${instance.id.take(8)} $outcome")
         outcome
@@ -2691,14 +2655,14 @@ class ProviderRepository(private val context: Context) {
 
     /**
      * [FIX-261025-18] Adds the provider type's built-in models this instance
-     * lacks, for an instance [addInstance] would seed with them. Never removes
-     * or changes an entry: it only brings the list up to what deleting and
-     * re-adding the provider would give.
+     * lacks. Never removes or changes an entry: it only brings the list up to
+     * what deleting and re-adding the provider would give.
+     *
+     * [FIX-261103-01] Only for a provider with no list to ask; a provider whose
+     * list failed keeps exactly what it has.
      */
     private fun addMissingBuiltInModels(instance: ProviderInstance) = synchronized(configLock) {
         ensureConfigLoaded()
-        val seeds = instance.credentialType == ProviderCredential.oauth || !isThirdPartyOpenAICompat(instance)
-        if (!seeds) return@synchronized
         val config = workingCopy()
         // [T-coding-m10-provider-delete-async] Same guard as replaceEntries:
         // [instance] is the caller's snapshot and may have been deleted since.
@@ -2719,6 +2683,9 @@ class ProviderRepository(private val context: Context) {
         instance: ProviderInstance,
         forceRefresh: Boolean,
         sweep: Boolean,
+        reportIncomplete: () -> Unit,
+        // Named reportToCaller, not reportVendorError: the body wraps it in a
+        // local reportVendorError that also sets vendorFailed (fork).
         reportToCaller: (String) -> Unit,
     ): ModelRefreshSource {
         // [fork: model-refresh-m18] Remember that the provider's own request
@@ -2812,12 +2779,20 @@ class ProviderRepository(private val context: Context) {
         // The ordering is the same shape the xAI path already uses
         // ([T-provider-dynamic-catalog-reconcile]): try live, fall back to
         // built-in, and never let a failed fetch EMPTY a working picker.
-        if (instance.providerType == ProviderType.openAI
-            && instance.credentialType == ProviderCredential.oauth
+        // [FIX-261118-01] Not on a third-party base: there the token is that
+        // server's key, and Step 1 below asks its own /v1/models.
+        if (ModelListReconcile.usesCodexDiscovery(
+                isOpenAIType = instance.providerType == ProviderType.openAI,
+                isOAuth = instance.credentialType == ProviderCredential.oauth,
+                customBaseURL = instance.customBaseURL,
+            )
         ) {
-            val discovered = discoverCodexModels(instance, apiKey, forceRefresh)
-            if (discovered != null) {
-                replaceEntries(instance.id, discovered)
+            val discovery = discoverCodexModels(instance, apiKey, forceRefresh)
+            if (discovery != null) {
+                // A catalog served from the cache is not an answer from the
+                // provider: what it leaves out says nothing about today.
+                val authority = if (discovery.fromCache) ModelListAuthority.PARTIAL else ModelListAuthority.COMPLETE
+                replaceEntries(instance.id, discovery.models, authority)
                 return ModelRefreshSource.VENDOR
             }
             // Tier 3 before tier 2 on this path, deliberately: the built-in
@@ -2831,17 +2806,33 @@ class ProviderRepository(private val context: Context) {
             // over models the account's own discovery found earlier: with a
             // 0-day grace that would delete them. Said quietly (no error), as
             // discovery being unavailable is this path's ordinary state for
-            // some accounts; refreshModels still adds any built-in model the
-            // instance lacks.
+            // some accounts, and a sweep reporting it every app-open would
+            // cry wolf.
             if (ModelAutoRefresh.keepExistingList(sweep, vendorFailed = true, existingCount = sweepExistingCount)) {
                 return ModelRefreshSource.KEPT
             }
+            // [FIX-261103-01] The failed discovery leaves a list that exists
+            // alone, sweep or not; only an empty instance is seeded below.
+            reportVendorError("Codex model discovery is unavailable")
+            if (entriesFor(instance.id).isNotEmpty()) return ModelRefreshSource.KEPT
             val builtIn = OpenAIModelsApi.fetchModelsOAuth()
             if (builtIn.isNotEmpty()) {
-                android.util.Log.i("ProviderRepo", "Codex discovery unavailable — using built-in list (${builtIn.size})")
+                android.util.Log.i("ProviderRepo", "Codex discovery unavailable — seeding the built-in list (${builtIn.size})")
                 replaceEntries(instance.id, builtIn)
                 return ModelRefreshSource.BUILT_IN
             }
+        }
+
+        // [FIX-261103-01] Nothing to ask (Gemini sign-in, Antigravity): the
+        // build's own list, adding what is new to this build. It says nothing
+        // about what the account lost.
+        val hasNoListEndpoint = instance.providerType == ProviderType.antigravity ||
+            (instance.providerType == ProviderType.gemini &&
+                instance.credentialType == ProviderCredential.oauth && instance.customBaseURL == null)
+        if (hasNoListEndpoint) {
+            reportVendorError("this provider has no model list to ask")
+            addMissingBuiltInModels(instance)
+            return ModelRefreshSource.BUILT_IN
         }
 
         // Step 1: Try provider API (requires API key)
@@ -2851,7 +2842,21 @@ class ProviderRepository(private val context: Context) {
                 it.contains("api.openai.com") || it.contains("chatgpt.com") || it.contains("openrouter.ai")
             }
 
-        if (apiKey != null) {
+        // [T-ios parity] No credential: nothing was asked, nothing changes.
+        if (apiKey == null) {
+            reportVendorError("no API key for this provider")
+            return ModelRefreshSource.KEPT
+        }
+        val listReport = ModelListReport()
+        // [FIX-261103-01] An OpenAI-style fetch hands back its fallback list
+        // with the reason; only the reason may travel past this point.
+        fun openAIList(r: OpenAIModelsApi.FetchResult): List<LLMModel> {
+            r.error?.let(listReport::failed)
+            if (r.incomplete) listReport.incomplete("the provider says more pages exist")
+            return r.models
+        }
+        var vendorThrew = false
+        run {
             val baseURL = instance.effectiveBaseURL
             // [FEAT-261021-16] The model list follows the instance's route, like its chat requests.
             val netTag = com.openminis.app.network.NetworkRuntime.providerTag(instance.id)
@@ -2863,8 +2868,15 @@ class ProviderRepository(private val context: Context) {
                         // [T-provider-custom-user-agent] models-list UA override.
                         customUserAgent = instance.customUserAgent,
                         netTag = netTag,
+                        report = listReport,
                     )
-                    ProviderType.gemini -> GeminiModelsApi.fetchModels(apiKey, netTag = netTag)
+                    ProviderType.gemini -> GeminiModelsApi.fetchModels(
+                        apiKey,
+                        isOAuth = instance.credentialType == ProviderCredential.oauth,
+                        netTag = netTag,
+                        customBaseURL = instance.customBaseURL,
+                        report = listReport,
+                    )
                     // [T-provider-custom-user-agent] models-list UA override.
                     // [T-android-provider-type-parity] openAIResponses lists
                     // models from the same /v1/models endpoint — only the
@@ -2872,11 +2884,10 @@ class ProviderRepository(private val context: Context) {
                     // [T-android-model-refresh-visible] Detailed: an HTTP error,
                     // an unparsed shape or an empty list is reported, not
                     // swallowed into "no models" and then "keep the old list".
-                    ProviderType.openAI, ProviderType.openAIResponses ->
-                        OpenAIModelsApi.fetchModelsDetailed(apiKey, baseURL, customUserAgent = instance.customUserAgent, netTag = netTag)
-                            .also { r -> r.error?.let(reportVendorError) }
-                            .models
-                    ProviderType.openRouter -> OpenRouterModelsApi.fetchModels(apiKey, netTag = netTag)
+                    ProviderType.openAI, ProviderType.openAIResponses -> openAIList(
+                        OpenAIModelsApi.fetchModelsDetailed(apiKey, baseURL, customUserAgent = instance.customUserAgent, netTag = netTag),
+                    )
+                    ProviderType.openRouter -> OpenRouterModelsApi.fetchModels(apiKey, netTag = netTag, report = listReport)
                     // [T-provider-dynamic-catalog-reconcile] xAI: fetch the live
                     // catalog, fall back to the built-in list.
                     //
@@ -2894,10 +2905,8 @@ class ProviderRepository(private val context: Context) {
                     // it runs this same code.
                     //
                     // `fetchModels` treats api.x.ai as a custom base, so on any
-                    // failure it returns EMPTY rather than a wrong-vendor guess;
-                    // the `models.isNotEmpty()` gate below then leaves the
-                    // seeded catalog in place. That makes the live call additive
-                    // — it can enrich the list but never empty it.
+                    // failure it returns EMPTY rather than a wrong-vendor guess,
+                    // and the list stays as it is.
                     //
                     // The `?:` default is load-bearing, not cosmetic: an xAI
                     // instance added through the OAuth button carries no
@@ -2909,11 +2918,13 @@ class ProviderRepository(private val context: Context) {
                     // i.e. show GPT models under a Grok provider. That is the
                     // same class of bug the addInstance seeding comment already
                     // warns about ("Refresh on Grok returns GPT-5.5").
-                    ProviderType.xAI -> OpenAIModelsApi.fetchModels(
-                        apiKey,
-                        baseURL ?: "https://api.x.ai/v1",
-                        customUserAgent = instance.customUserAgent,
-                        netTag = netTag,
+                    ProviderType.xAI -> openAIList(
+                        OpenAIModelsApi.fetchModelsDetailed(
+                            apiKey,
+                            baseURL ?: "https://api.x.ai/v1",
+                            customUserAgent = instance.customUserAgent,
+                            netTag = netTag,
+                        ),
                     )
                         // [T-provider-default-modality-key] The OpenAI-compatible
                         // fetcher labels every non-OpenAI base "Custom", the tag
@@ -2924,17 +2935,18 @@ class ProviderRepository(private val context: Context) {
                         // default. models.dev enrichment is unchanged: neither
                         // label is in its provider map.
                         .map { it.copy(provider = "xAI") }
-                        .ifEmpty { com.openminis.app.provider.xai.XAIModelsApi.fetchModelsOAuth() }
                     // [T-kimi-oauth] Kimi Code: unlike Codex OAuth, the Kimi
                     // OAuth token CAN call the models endpoint — real fetch
                     // from GET /coding/v1/models (OpenAI-compatible shape).
                     // The upstream lineup shifts across generations, so the
                     // live list replaces the minimal built-in fallback.
-                    ProviderType.kimiCode -> OpenAIModelsApi.fetchModels(
-                        apiKey,
-                        baseURL ?: "${com.openminis.app.auth.KimiDeviceFlow.CODING_API_BASE}/v1",
-                        customUserAgent = instance.customUserAgent,
-                        netTag = netTag,
+                    ProviderType.kimiCode -> openAIList(
+                        OpenAIModelsApi.fetchModelsDetailed(
+                            apiKey,
+                            baseURL ?: "${com.openminis.app.auth.KimiDeviceFlow.CODING_API_BASE}/v1",
+                            customUserAgent = instance.customUserAgent,
+                            netTag = netTag,
+                        ),
                     )
                         // [T-provider-default-modality-key] Kimi's own models,
                         // not a relay's: same relabel as xAI above.
@@ -2988,6 +3000,9 @@ class ProviderRepository(private val context: Context) {
                                         inputModalities = if (m.supportsVision) {
                                             listOf("text", "image")
                                         } else listOf("text"),
+                                        // [FIX-261114-46] Which API the model
+                                        // is served through (OpenMinis#574).
+                                        supportedEndpoints = m.supportedEndpoints,
                                     )
                                 }
                         }
@@ -2995,6 +3010,7 @@ class ProviderRepository(private val context: Context) {
                     // [T-android-provider-type-parity] No models endpoint to
                     // query for a type this build cannot drive; the instance
                     // keeps whatever entries the restore brought with it.
+                    // (antigravity left above; it is here for exhaustiveness.)
                     ProviderType.antigravity, ProviderType.unsupported -> emptyList()
                 }
             } catch (e: Exception) {
@@ -3003,7 +3019,8 @@ class ProviderRepository(private val context: Context) {
                 // failure and still falls through to models.dev as before.
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 android.util.Log.e("ProviderRepo", "refreshModels fetch error: ${e.message}", e)
-                reportVendorError(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+                vendorThrew = true
+                listReport.failed(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
                 emptyList()
             }
             android.util.Log.i("ProviderRepo", "refreshModels: got ${models.size} models")
@@ -3015,53 +3032,85 @@ class ProviderRepository(private val context: Context) {
                     diagSummary(models) { it.id },
             )
 
+            // [FIX-261103-01] A fetcher's built-in stand-in carries a failure
+            // reason; that, not the list beside it, is the answer.
+            val failure = listReport.failureReason
+            if (failure != null) vendorFailed = true
             // [fork: model-refresh-m18] In a sweep, a request that failed,
             // errored or came back empty leaves the provider's list exactly as
             // it is: no built-in list, no models.dev catalogue in its place.
+            // (Step 3 below now keeps an existing list for a manual refresh
+            // too; this guard additionally stops a sweep before any
+            // substitute is even considered, and says so in the log.)
             if (ModelAutoRefresh.keepExistingList(sweep, vendorFailed || models.isEmpty(), sweepExistingCount)) {
-                if (!vendorFailed) reportVendorError("the provider returned no models")
+                if (failure != null) {
+                    reportVendorError(failure)
+                } else if (!vendorFailed) {
+                    reportVendorError("the provider returned no models")
+                }
                 android.util.Log.i("ProviderRepo", "[ModelList] sweep kept ${instance.label}: its own list was not available")
                 return ModelRefreshSource.KEPT
             }
 
-            // Step 2: If API returned results, use them
-            if (models.isNotEmpty()) {
-                replaceEntries(instance.id, models)
+            // Step 2: Only a real answer reaches the list, with the authority
+            // it earned: a partial list adds and updates, deletes nothing.
+            if (failure == null && models.isNotEmpty()) {
+                listReport.incompleteReason?.let {
+                    android.util.Log.i("ProviderRepo", "[ModelList] ${instance.label}: partial list ($it), nothing removed")
+                    reportIncomplete()
+                }
+                replaceEntries(instance.id, models, listReport.authority)
                 return ModelRefreshSource.VENDOR
             }
-            reportVendorError("the provider returned no models")
-        } else {
-            reportVendorError("no API key for this provider")
+            if (failure != null) vendorThrew = true
+            reportVendorError(failure ?: "the provider returned no models")
         }
 
-        // Step 3: Fallback to models.dev by base URL.
-        // We try this even for third-party hosts (DashScope/Bailian, etc.) — the
-        // models.dev registry covers many "Anthropic-compatible" or "OpenAI-compatible"
-        // gateways by hostname, and when there's no match `fetchModels` returns
-        // empty so the existing list (vLLM/Ollama on a private host) is preserved.
-        val fallbackBaseURL = modelsDevBaseURL(instance)
-        val fallbackModels = ModelsDevApi.fetchModels(fallbackBaseURL, fresh = forceRefresh)
-        if (fallbackModels.isNotEmpty()) {
-            android.util.Log.i("ProviderRepo", "models.dev fallback returned ${fallbackModels.size} models for ${instance.label}")
-            // [DIAG-restore] Step3 (models.dev fallback) raw model list.
-            android.util.Log.i(
-                "ProviderRepo",
-                "[Restore][DIAG] refreshModels STEP3(models.dev-fallback) id=${instance.id} models " +
-                    diagSummary(fallbackModels) { it.id },
-            )
-            replaceEntries(instance.id, fallbackModels)
-            return ModelRefreshSource.MODELS_DEV
+        // Step 3: The provider's list is out. A list that exists stays exactly
+        // as it is; only an empty instance gets a substitute. (The fork's
+        // sweep guard above already returned for a sweep with a list; this
+        // extends the same protection to a manual refresh, and the substitute
+        // rules below keep a third-party relay's list its own.)
+        val held = entriesFor(instance.id).size
+        if (held > 0) {
+            android.util.Log.i("ProviderRepo", "Keeping the $held stored models of ${instance.label}")
+            return ModelRefreshSource.KEPT
         }
-        if (isThirdParty) {
-            android.util.Log.i("ProviderRepo", "Third-party endpoint, no models.dev match — preserving existing models for ${instance.label}")
+        // models.dev lists the whole Copilot catalogue, not what this account
+        // may use.
+        val catalog = if (vendorThrew && isThirdParty || instance.providerType == ProviderType.githubCopilot) {
+            emptyList()
+        } else {
+            ModelsDevApi.fetchModels(modelsDevBaseURL(instance), fresh = forceRefresh)
         }
-        return ModelRefreshSource.KEPT
+        val builtIn = instance.providerType.builtInModels
+        return when (
+            ModelListReconcile.substituteFor(vendorThrew, isThirdParty, held, catalog.size, builtIn.size)
+        ) {
+            ModelListReconcile.Substitute.MODELS_DEV -> {
+                android.util.Log.i("ProviderRepo", "models.dev filled the empty ${instance.label} with ${catalog.size} models")
+                // [DIAG-restore] Step3 (models.dev fallback) raw model list.
+                android.util.Log.i(
+                    "ProviderRepo",
+                    "[Restore][DIAG] refreshModels STEP3(models.dev-fallback) id=${instance.id} models " +
+                        diagSummary(catalog) { it.id },
+                )
+                replaceEntries(instance.id, catalog)
+                ModelRefreshSource.MODELS_DEV
+            }
+            ModelListReconcile.Substitute.BUILT_IN -> {
+                android.util.Log.i("ProviderRepo", "Built-in list filled the empty ${instance.label} with ${builtIn.size} models")
+                replaceEntries(instance.id, builtIn)
+                ModelRefreshSource.BUILT_IN
+            }
+            ModelListReconcile.Substitute.NONE -> ModelRefreshSource.KEPT
+        }
     }
 
     /**
      * [T-codex-dynamic-discovery GH#319] Tier 1 of the Codex OAuth chain.
      *
-     * @return the live catalog, or null meaning "learned nothing — caller
+     * @return the catalog, or null meaning "learned nothing — caller
      *   should fall back". Null covers offline, a non-auth HTTP error, an
      *   unparseable body and an empty result alike: in every one of those the
      *   right move is to keep showing models, not to blank the picker.
@@ -3073,11 +3122,13 @@ class ProviderRepository(private val context: Context) {
      *   back would redisplay the old list and read as success while the account
      *   is in fact signed out.
      */
+    private class CodexDiscovery(val models: List<LLMModel>, val fromCache: Boolean)
+
     private suspend fun discoverCodexModels(
         instance: ProviderInstance,
         accessToken: String?,
         forceRefresh: Boolean,
-    ): List<LLMModel>? {
+    ): CodexDiscovery? {
         if (accessToken.isNullOrBlank()) return null
         val ctx = context
 
@@ -3090,6 +3141,11 @@ class ProviderRepository(private val context: Context) {
             android.util.Log.w("ProviderRepo", "Codex accountId unavailable: ${e.message}")
             null
         }
+
+        // [PAR-261212-01] The client version npm says is current, asked first
+        // when due (bounded), so a refresh after a Codex release lists what
+        // that release unlocks. Same as iOS OpenAIModelsAPI (4499e19d1).
+        com.openminis.app.provider.openai.CodexClientVersion.refreshIfDue(ctx)
 
         val result = com.openminis.app.provider.openai.CodexModelsApi.fetchModels(
             accessToken = accessToken,
@@ -3115,7 +3171,7 @@ class ProviderRepository(private val context: Context) {
                     "ProviderRepo",
                     "Codex discovery: ${result.models.size} live models for ${instance.label}",
                 )
-                result.models + imageModels.filter { it.id !in discoveredIds }
+                CodexDiscovery(result.models + imageModels.filter { it.id !in discoveredIds }, result.fromCache)
             }
             is com.openminis.app.provider.openai.CodexModelsApi.Result.AuthFailed -> {
                 if (forceRefresh) throw CodexDiscoveryAuthException(result.status)
@@ -3136,31 +3192,17 @@ class ProviderRepository(private val context: Context) {
     }
 
     /**
-     * Auto-refresh variant: skips instances where the user has added custom models,
-     * so we never overwrite hand-edited entries. Mirrors iOS `autoRefreshModels(for:)`.
+     * Auto-refresh of one instance. It used to skip an instance with custom
+     * models to spare hand-edited entries; [replaceEntries] protects those now,
+     * and with a listed custom model staying custom the skip would have held
+     * the instance back for good.
      */
     private suspend fun autoRefreshModels(instance: ProviderInstance) {
-        // [DIAG-restore] How many entries this provider already has, and
-        // whether the isCustom-skip branch below will fire, BEFORE refreshModels
-        // (and therefore replaceEntries) runs. Ties a restored-then-duplicated
-        // provider back to whether autoRefresh even reached replaceEntries.
-        val existingCountBeforeRefresh = _config.value.modelEntries.count { it.providerInstanceId == instance.id }
-        val hasCustom = _config.value.modelEntries.any {
-            it.providerInstanceId == instance.id && it.isCustom
-        }
         android.util.Log.i(
             "ProviderRepo",
             "[Restore][DIAG] autoRefreshModels ENTER id=${instance.id} label=${instance.label} " +
-                "existingEntries=$existingCountBeforeRefresh hasCustom=$hasCustom",
+                "existingEntries=${_config.value.modelEntries.count { it.providerInstanceId == instance.id }}",
         )
-        if (hasCustom) {
-            android.util.Log.i("ProviderRepo", "[ModelList] autoRefresh SKIP ${instance.label} — has custom models")
-            android.util.Log.i(
-                "ProviderRepo",
-                "[Restore][DIAG] autoRefreshModels SKIP-branch HIT id=${instance.id} — refreshModels/replaceEntries NOT called",
-            )
-            return
-        }
         refreshModels(instance)
     }
 
@@ -3891,11 +3933,15 @@ class ProviderRepository(private val context: Context) {
      * carried in `data/sub_agents.jsonl` (iOS writes them only there). Rules in
      * [SubAgentRoster.mergeBackup]. Returns (written, skipped).
      */
-    fun restoreBackupSubAgents(incoming: List<SubAgentDefinition>): Pair<Int, Int> = synchronized(configLock) {
+    fun restoreBackupSubAgents(
+        incoming: List<SubAgentDefinition>,
+        /** [FIX-261116-B-Android] Filled with one entry per incoming agent. */
+        outcomes: MutableList<SubAgentRoster.BackupOutcome>? = null,
+    ): Pair<Int, Int> = synchronized(configLock) {
         if (incoming.isEmpty()) return@synchronized 0 to 0
         ensureConfigLoaded()
         val config = workingCopy()
-        val merged = SubAgentRoster.mergeBackup(config.subAgents, incoming) { AppLogger.info(SUB_AGENT_LOG, it) }
+        val merged = SubAgentRoster.mergeBackup(config.subAgents, incoming, { AppLogger.info(SUB_AGENT_LOG, it) }, outcomes)
         if (merged.written > 0) {
             config.subAgents.clear()
             config.subAgents.addAll(merged.roster)

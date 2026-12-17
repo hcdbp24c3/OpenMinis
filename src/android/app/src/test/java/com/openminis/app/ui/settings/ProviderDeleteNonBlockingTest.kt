@@ -74,7 +74,15 @@ class ProviderDeleteNonBlockingTest {
 
     @Test
     fun aRefreshInFlightCannotResurrectADeletedProvider() {
-        val replace = repo.substringAfter("fun replaceEntries(instanceId: String, models: List<LLMModel>)")
+        // (merge) Upstream v1.16 added the authority parameter, so the
+        // signature is multi-line now; the guard below it is unchanged.
+        val replace = repo.substringAfter(
+            "fun replaceEntries(\n" +
+                "        instanceId: String,\n" +
+                "        models: List<LLMModel>,\n" +
+                "        authority: ModelListAuthority = ModelListAuthority.PARTIAL,\n" +
+                "    )",
+        )
         val guard = replace.indexOf("if (pendingInstanceDeletes.isPending(instanceId) ||")
         val copy = replace.indexOf("val config = workingCopy()")
         assertTrue("guard present", guard >= 0)

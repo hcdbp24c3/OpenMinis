@@ -191,15 +191,15 @@ class ModelAutoRefreshTest {
         )
         // The guard sits before the list is written and before the catalogue fallback.
         val guardAt = repo.indexOf("ModelAutoRefresh.keepExistingList(sweep, vendorFailed || models.isEmpty()")
-        val useAt = repo.indexOf("// Step 2: If API returned results, use them")
-        val fallbackAt = repo.indexOf("// Step 3: Fallback to models.dev by base URL.")
+        val useAt = repo.indexOf("// Step 2: Only a real answer reaches the list")
+        val fallbackAt = repo.indexOf("// Step 3: The provider's list is out.")
         assertTrue(guardAt in 1 until useAt)
         assertTrue(useAt < fallbackAt)
     }
 
     @Test
     fun `an unchanged list is not saved again`() {
-        val replace = repo.substringAfter("fun replaceEntries(instanceId: String, models: List<LLMModel>)")
+        val replace = repo.substringAfter("fun replaceEntries(")
             .substringBefore("// --- Model Entry management ---")
         val sameAt = replace.indexOf("if (finalForInstance == existing) {")
         val saveAt = replace.indexOf("saveConfig(config)")

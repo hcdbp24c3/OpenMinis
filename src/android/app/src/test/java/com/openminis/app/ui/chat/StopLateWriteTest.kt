@@ -155,10 +155,19 @@ class StopLateWriteTest {
         val cb = vm.substringAfter("lineCallback = lc@{ rawLine ->").substringBefore("\n            )\n")
         val check = cb.indexOf("if (turnGen != null && !liveTurn.isLive(turnGen)) {")
         assertTrue(check >= 0)
-        assertTrue("before the snapshot is rewritten", check < cb.indexOf("toolBlocks[idx] = toolBlocks[idx].copy(content = trimmed)"))
+        // [FIX-261027-18] The line goes into the bounded preview; the block is
+        // rewritten later by the coalesced publish, which checks again.
+        // Merge: the fork's live redactor sits between the two, so the line
+        // kept is shownLine (redacted cleanedLine), not cleanedLine itself;
+        // the token check must precede both the redaction and the keep.
+        assertTrue("before the line is redacted", check in 0 until cb.indexOf("m14LiveRedactor.line(cleanedLine)"))
+        assertTrue("before the line is kept", check in 0 until cb.indexOf("livePreview.add(shownLine)"))
         assertTrue(cb.contains("noteStopLateLine(toolId, cleanedLine, \"reader\")"))
+        val publish = vm.substringAfter("fun publishPreview() {").substringBefore("var result = try { ExecutionCoordinator.execute(")
+        val rewrite = publish.indexOf("toolBlocks[idx] = toolBlocks[idx].copy(content = livePreview.text())")
+        assertTrue("before the snapshot is rewritten", publish.indexOf("liveTurn.isLive(turnGen)") in 0 until rewrite)
         // ...and again on Main, where the write happens.
-        val main = cb.substringAfter("viewModelScope.launch(Dispatchers.Main) {")
+        val main = publish.substringAfter("viewModelScope.launch(Dispatchers.Main) {")
         assertTrue(main.indexOf("liveTurn.isLive(turnGen)") in 0 until main.indexOf("updateAssistantMessage("))
         assertTrue(vm.contains("val turnGen = liveTurn.liveGeneration()"))
     }

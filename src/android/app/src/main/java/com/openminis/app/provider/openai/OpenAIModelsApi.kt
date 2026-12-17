@@ -39,6 +39,38 @@ object OpenAIModelsApi {
     // so set supportsReasoning = true up front. Without it the Thinking
     // pill in chat is disabled and the user can't pick low/medium/high.
     fun fetchModelsOAuth(): List<LLMModel> = listOf(
+        // [FEAT-261118-02] GPT-6.2 Astra / Sol - Codex OAuth route, listed first
+        // as the newest (same place as iOS). Windows are
+        // the Codex catalogue's (272K / 500K), not the API's 1.05M: this list
+        // is only used on the Codex backend. Explicit supportsReasoning and
+        // limits for the same reasons as gpt-6.1-sol below. Ceiling MAX comes
+        // from ThinkingLevelCatalog; Ultrafast is Sol only (SpeedTiers).
+        LLMModel(
+            "gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI",
+            contextWindow = 272_000,
+            maxOutputTokens = 128_000,
+            supportsReasoning = true,
+        ),
+        LLMModel(
+            "gpt-6.2-sol", "GPT-6.2 Sol", "OpenAI",
+            contextWindow = 500_000,
+            maxOutputTokens = 128_000,
+            supportsReasoning = true,
+        ),
+        // [PAR-261212-01] GPT-6.3 Astra (2026-12-11), port of iOS a9f665b01.
+        // From the Codex catalogue (CLIProxyAPI ffe3be244): context 272000,
+        // max output 128000, wire efforts low...max, paid plans only. Apart
+        // from audio input and a default effort of medium its entry equals
+        // 6.2 Astra's, so it rides the same request path. Not first: the first
+        // entry is what a new sign-in starts on, and an unprobed, plan-gated
+        // id should not be (iOS puts it second for the same reason; here it
+        // follows the 6.2 pair, which leads this list). NOT probed live.
+        LLMModel(
+            "gpt-6.3-astra", "GPT-6.3 Astra", "OpenAI",
+            contextWindow = 272_000,
+            maxOutputTokens = 128_000,
+            supportsReasoning = true,
+        ),
         // [T-android-thinking-level-arch] GPT-5.6 family — Codex OAuth only
         // (not in LLMModel.allOpenAI, matching iOS). sol/terra reach ULTRA,
         // luna reaches MAX (see ThinkingLevelCatalog).
@@ -61,7 +93,7 @@ object OpenAIModelsApi {
         // PR #6207 (its Codex catalog): 272K context, 128K max output, effort
         // tiers low/medium/high/xhigh/max (ceiling set by ThinkingLevelCatalog,
         // not declared here, same pattern as its siblings), Team/Plus/Pro — not
-        // assumed on Free. OpenAIProvider.CODEX_CLIENT_VERSION (0.159.0)
+        // assumed on Free. OpenAIProvider.CODEX_CLIENT_VERSION
         // clears its minimal_client_version of 0.155.0.
         // supportsReasoning is explicit for the same reason as gpt-6-sol: the id
         // is not in the bundled models.dev snapshot. The window is explicit
@@ -104,7 +136,7 @@ object OpenAIModelsApi {
      * [T-codex-dynamic-discovery GH#319] Extracted from the inline tail of
      * [fetchModelsOAuth] so the live-discovery path can append the same set.
      * Discovery returns CHAT SKUs only — these are not in it — so without a
-     * shared accessor a successful discovery would drop three models that do
+     * shared accessor a successful discovery would drop the image models that do
      * work on this auth path. Same list, one definition, two callers.
      */
     fun codexImageModels(): List<LLMModel> = listOf(
@@ -144,6 +176,25 @@ object OpenAIModelsApi {
             inputModalities = listOf("text", "image"),
             outputModalities = listOf("image"),
         ),
+        // [FEAT-261106-02] The 2.6 variants, handled exactly like 2.5: the
+        // routing gate (OpenAIProvider.isCodexImageModelId) and the tool-object
+        // rule (codexImageToolNamesModel) already match the gpt-image-2 family,
+        // so listing them here is what makes them reachable. Only the two
+        // documented API ids: no bare gpt-image-2.6, no dated snapshots.
+        LLMModel(
+            id = "gpt-image-2.6-sunburst",
+            displayName = "GPT Image 2.6 Sunburst",
+            provider = "OpenAI",
+            inputModalities = listOf("text", "image"),
+            outputModalities = listOf("image"),
+        ),
+        LLMModel(
+            id = "gpt-image-2.6-flare",
+            displayName = "GPT Image 2.6 Flare",
+            provider = "OpenAI",
+            inputModalities = listOf("text", "image"),
+            outputModalities = listOf("image"),
+        ),
     )
 
     // Chat-capable model prefixes (matching iOS)
@@ -162,7 +213,12 @@ object OpenAIModelsApi {
      * error, a body that is not a model list, a list with no models, or a
      * network failure - each of which used to be silent.
      */
-    data class FetchResult(val models: List<LLMModel>, val error: String?)
+    data class FetchResult(
+        val models: List<LLMModel>,
+        val error: String?,
+        /** [FIX-261103-01] The response says it is one page of several. */
+        val incomplete: Boolean = false,
+    )
 
     suspend fun fetchModels(
         apiKey: String,
@@ -304,6 +360,13 @@ object OpenAIModelsApi {
                         limitsReportedByEndpoint = if (reportedContext != null || reportedOutput != null || apiReasoning != null) true else null,
                         inputModalities = inputModalities,
                         outputModalities = outputModalities,
+                        // [FIX-261126-02] The endpoint's own word on reasoning
+                        // first (iOS 8cc76bb25); models.dev only fills it when
+                        // this is null, unless the catalog match is the model's
+                        // own provider (ModelsDevApi.mergedReasoning) — and
+                        // (fork) not even then when the endpoint reported it:
+                        // apiReasoning is reportedReasoning(obj), read once above
+                        // so limitsReportedByEndpoint can carry it.
                         supportsReasoning = apiReasoning ?: if (knownReasoning) true else null,
                     )
                 )
@@ -315,7 +378,7 @@ object OpenAIModelsApi {
         }
 
         if (context != null) cache.save(context, cacheKey, models)
-        FetchResult(models, null)
+        FetchResult(models, null, incomplete = hasMorePages(body))
     }
 
     /**
@@ -343,38 +406,64 @@ object OpenAIModelsApi {
         return context to output
     }
 
+    private val REASONING_PARAMS = setOf("reasoning", "reasoning_effort", "include_reasoning", "thinking", "enable_thinking")
+
     /**
-     * [T-model-metadata-from-api] The `reasoning` flag a /models entry reports
-     * about itself, or null when it says nothing usable. Gateways disagree on
-     * the type: a Boolean (new-api), an OBJECT describing the efforts (Token
-     * Harbor: `{"efforts": [...]}`), or a "true"/"false" string. The old
-     * `getBoolean("reasoning")` threw on the last two, the catch-all turned
-     * that into "no models", and the refresh silently kept the old list.
+     * Whether the entry says the model can reason, null when it says nothing
+     * usable. Two readings, in order:
      *
-     *  - Boolean -> that value
-     *  - object  -> true, unless it carries an explicit `supported` / `enabled`
-     *               that is false
-     *  - "true" / "false" (any case) -> parsed
-     *  - anything else (absent, null, number, other string, array) -> null
+     * 1. [T-model-metadata-from-api] (fork) The `reasoning` field itself, read
+     *    tolerantly — gateways disagree on the type: a Boolean (new-api), an
+     *    OBJECT describing the efforts (Token Harbor: `{"efforts": [...]}`), or
+     *    a "true"/"false" string. The old `getBoolean("reasoning")` threw on
+     *    the last two, the catch-all turned that into "no models", and the
+     *    refresh silently kept the old list.
+     *      - Boolean -> that value
+     *      - object  -> true, unless it carries an explicit `supported` /
+     *                   `enabled` that is false
+     *      - "true" / "false" (any case) -> parsed
+     *      - anything else (absent, null, number, other string, array) -> fall
+     *        through to (2)
+     * 2. [FIX-261126-02] OpenMinis#616. A JSON boolean `supports_reasoning` /
+     *    `capabilities.reasoning` (only a real boolean — optBoolean would also
+     *    read "true" strings), else a `supported_parameters` list naming a
+     *    reasoning parameter (`reasoning`, `reasoning_effort`,
+     *    `include_reasoning`, `thinking`, `enable_thinking`, any case) —
+     *    OpenRouter's convention, which llama.cpp gateways copy. A list without
+     *    one is not read as "cannot reason": many lists are partial, and
+     *    unknown stays permissive. Same rule as iOS
+     *    ModelListParsing.reportedReasoning, apart from (1)'s tolerant shapes.
      */
-    internal fun reportedReasoning(obj: JSONObject): Boolean? = when (val raw = obj.opt("reasoning")) {
-        is Boolean -> raw
-        is JSONObject -> {
-            val off = listOf("supported", "enabled").any { k ->
-                when (val v = raw.opt(k)) {
-                    is Boolean -> !v
-                    is String -> v.trim().equals("false", ignoreCase = true)
-                    else -> false
+    internal fun reportedReasoning(obj: JSONObject): Boolean? {
+        when (val raw = obj.opt("reasoning")) {
+            is Boolean -> return raw
+            is JSONObject -> {
+                val off = listOf("supported", "enabled").any { k ->
+                    when (val v = raw.opt(k)) {
+                        is Boolean -> !v
+                        is String -> v.trim().equals("false", ignoreCase = true)
+                        else -> false
+                    }
                 }
+                return !off
             }
-            !off
+            is String -> when (raw.trim().lowercase()) {
+                "true" -> return true
+                "false" -> return false
+                else -> Unit // unreadable: fall through to the fields below
+            }
+            else -> Unit
         }
-        is String -> when (raw.trim().lowercase()) {
-            "true" -> true
-            "false" -> false
-            else -> null
+        val capabilities = obj.optJSONObject("capabilities")
+        for (raw in listOf(obj.opt("supports_reasoning"), capabilities?.opt("reasoning"))) {
+            if (raw is Boolean) return raw
         }
-        else -> null
+        val params = obj.optJSONArray("supported_parameters") ?: return null
+        for (i in 0 until params.length()) {
+            val param = params.opt(i) as? String ?: continue
+            if (param.lowercase() in REASONING_PARAMS) return true
+        }
+        return null
     }
 
     /** [T-android-model-list-timeouts] A network failure, in words the Models row can show. */
@@ -415,6 +504,16 @@ object OpenAIModelsApi {
             for (k2 in keys) inner.optJSONArray(k2)?.let { return it }
         }
         return null
+    }
+
+    /**
+     * [FIX-261103-01] True when a list body says it is one page of several. No
+     * official OpenAI-compatible list pages today, but a gateway may, and a
+     * later page's models must not read as gone.
+     */
+    internal fun hasMorePages(body: String): Boolean {
+        val json = runCatching { JSONObject(body.trim()) }.getOrNull() ?: return false
+        return com.openminis.app.data.repository.ModelListReconcile.hasMorePages(json)
     }
 
     /** First 200 characters of an error body, single line, for a visible message. */
