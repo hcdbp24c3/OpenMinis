@@ -450,7 +450,7 @@ internal fun UsageCapsule(usage: ChatTokenUsage?, completedAt: Long?) {
             // instead of asserting its own block of colour. 0.22 was still
             // reading as a distinct chip against the light chat background;
             // 0.10 leaves the shape legible without the capsule announcing
-            // itself, which is what a hidden-by-default easter egg wants.
+            // itself, which is what an always-visible footer wants.
             .clip(RoundedCornerShape(50))
             .background(ChatColors.userBubble.copy(alpha = 0.10f))
             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -501,10 +501,6 @@ private fun formatTokenCount(count: Int): String {
 internal fun AssistantMessageView(
     message: ChatMessage,
     onRetry: (() -> Unit)? = null,
-    // [T-android-usage-capsule-style] Whether this message's usage capsule is
-    // currently revealed. Owned by the ViewModel so the flat renderer — which
-    // emits the capsule as a separate list item — can share the same state.
-    revealed: Boolean = false,
 ) {
     Column(
         modifier = Modifier
@@ -607,17 +603,10 @@ internal fun AssistantMessageView(
 
         // [T-android-usage-capsule-time] Last line of the turn, after the error
         // banner: the usage belongs to the run as a whole, including a run that
-        // ended badly.
-        // Same !isStreaming gate the flat path applies, so both renderers
-        // reveal the capsule at the same moment.
-        //
-        // [T-android-usage-capsule-style] Revealed only while the user has
-        // toggled this message on. The tap that sets it lives in the flat
-        // renderer, which is the path that actually runs; this legacy view
-        // honours the same state so a future revival cannot regress to the
-        // always-visible footer.
+        // ended badly. Always visible once the turn is over, as in the flat
+        // path; the !isStreaming gate is the only one.
         AnimatedVisibility(
-            visible = !message.isStreaming && revealed,
+            visible = !message.isStreaming,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {

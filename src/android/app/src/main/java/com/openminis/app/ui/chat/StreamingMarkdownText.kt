@@ -229,23 +229,6 @@ val LocalMarkdownFontScale = compositionLocalOf { 1f }
 val LocalMarkdownUrlClickHandler = compositionLocalOf<((String) -> Unit)?> { null }
 
 /**
- * [T-android-usage-capsule-blank-tap] Handler invoked when the user taps a
- * BLANK part of an assistant text block — past the end of a line, in the
- * ragged right margin, or below the last line. Receives the message id.
- *
- * This is how the usage capsule is revealed, mirroring iOS `onTapBlank`
- * (SelectableMarkdownView.swift:5636): iOS hit-tests the tap against the
- * glyph rects and treats a miss as "blank". Gating on a separate tap strip
- * instead — as this did first — makes the capsule's own 32dp row the ONLY
- * target, which is not discoverable: the user is told to tap the reply and
- * nothing happens anywhere they naturally tap.
- *
- * Deliberately fires only on a genuine miss, so it can never swallow a URL
- * tap, an inline-code copy, or the start of a text selection.
- */
-val LocalMarkdownBlankTapHandler = compositionLocalOf<((String) -> Unit)?> { null }
-
-/**
  * [T-android-markdown-image-gallery-cross-message] Handler invoked when a
  * markdown image (`![alt](src)`) inside an assistant message is tapped, with
  * the parent message id so the host can collect every sibling image across
@@ -582,32 +565,6 @@ private fun MdText(
             }
             .graphicsLayer()
     } else Modifier
-    // [T-android-usage-capsule-blank-tap] The blank-tap handler makes the
-    // gesture worth installing even on a block with no links or code spans,
-    // which is the common case — so the condition includes it.
-    val blankTapHandler = LocalMarkdownBlankTapHandler.current
-    // [T-414-usage-tap-band] Only the text right before the usage capsule can
-    // reveal it, and only within five lines above it (UsageTapBand). In a chat
-    // list (a band registry is provided) a text that is not in such a block has
-    // no blank-tap target at all: the tap is not taken, nothing happens.
-    // Without a registry the pre-#414 rule applies (any blank part).
-    val bandRegistry = LocalUsageTapBandRegistry.current
-    val bandRow = LocalUsageTapBandRow.current
-    val blankTapMessageId =
-        if (bandRegistry != null) bandRow?.messageId else LocalShardId.current?.messageId
-    val wantsBlankTap = blankTapHandler != null && blankTapMessageId != null
-    // The block's last row tells the registry where its text nodes are: the
-    // lowest one gives the line height the band is measured in.
-    if (bandRegistry != null && bandRow != null && bandRow.isLastRow) {
-        androidx.compose.runtime.DisposableEffect(bandRegistry, bandRow.messageId) {
-            val node = UsageTapBandRegistry.TextNode(
-                coords = { layoutCoordinatesHolder[0] },
-                layout = { layoutResultHolder[0] },
-            )
-            bandRegistry.addText(bandRow.messageId, node)
-            onDispose { bandRegistry.removeText(bandRow.messageId, node) }
-        }
-    }
     // [PAR-261101-20] The list's newest row tells the tool preview where its
     // text ends, read on the tuck's own schedule rather than on every layout.
     val previewTuck = LocalPreviewTuck.current
@@ -627,25 +584,23 @@ private fun MdText(
     } else {
         null
     }
-    // [T-android-usage-capsule-blank-tap-margin] A selection can come from two
-    // places: MinisTextKit (selectionController) or the chat's Compose
-    // SelectionContainer, whose only visible trace here is its text toolbar
-    // (MinisMarkdownTextToolbar) being shown. Device check: a long-press made a
-    // SelectionContainer selection the controller never saw, and a tap during it
-    // toggled the capsule.
+    // A selection can come from two places: MinisTextKit
+    // (selectionController) or the chat's Compose SelectionContainer, whose
+    // only visible trace here is its text toolbar (MinisMarkdownTextToolbar)
+    // being shown. Device check: a long-press made a SelectionContainer
+    // selection the controller never saw, and a tap during it acted.
     val textToolbar by androidx.compose.runtime.rememberUpdatedState(
         androidx.compose.ui.platform.LocalTextToolbar.current,
     )
-    val tapModifier = if (hasUrlAnnotation || hasInlineCodeAnnotation || wantsBlankTap) {
-        Modifier.pointerInput(text, wantsBlankTap, bandRow) {
+    val tapModifier = if (hasUrlAnnotation || hasInlineCodeAnnotation) {
+        Modifier.pointerInput(text) {
             fun selecting(): Boolean =
                 selectionController?.selection?.value != null ||
                     textToolbar.status == androidx.compose.ui.platform.TextToolbarStatus.Shown
-            // [T-android-usage-capsule-blank-tap-margin] When the press began, and
-            // whether a selection existed then: a long press (the start of a
-            // selection) is never a blank tap, and a tap that dismisses a
-            // selection is not one either - the container may clear it before
-            // the tap is delivered.
+            // When the press began, and whether a selection existed then: a
+            // long press (the start of a selection) never acts on a link or
+            // code span, and a tap that dismisses a selection does not either
+            // - the container may clear it before the tap is delivered.
             var pressStartMs = 0L
             var selectingAtPress = false
             detectTapGestures(
@@ -655,21 +610,11 @@ private fun MdText(
                 },
             ) { pos ->
                 val result = layoutResultHolder[0] ?: return@detectTapGestures
-                // [T-android-usage-capsule-blank-tap-margin] "Blank" used to be
-                // "outside the nearest character's box", which counted the
-                // leading between lines, the gaps between words and a near miss
-                // beside a link as blank. BlankTapGeometry now asks for clear
-                // space: 24dp beside a line's text, nothing within 20dp of a
-                // link or inline code, never during a selection or long press.
+                // BlankTapGeometry asks for clear space around a tap before
+                // it counts as blank: 24dp beside a line's text, nothing
+                // within 20dp of a link or inline code, never during a
+                // selection or long press. Only a TEXT tap can act below.
                 val spans = tapTargetSpans(text, result)
-                // [T-414-usage-tap-band] Resolved at tap time, so a block that
-                // stopped being the reply's final text (a tool call followed
-                // it) or whose rows moved has the band it has NOW.
-                val band = if (bandRegistry == null) {
-                    BlankTapGeometry.Band.Anywhere
-                } else {
-                    bandRegistry.bandFor(bandRow, layoutCoordinatesHolder[0], result)
-                }
                 val kind = BlankTapGeometry.decide(
                     tap = pos,
                     lines = lineInkBoxes(result),
@@ -678,21 +623,7 @@ private fun MdText(
                     selectionActive = selectingAtPress || selecting(),
                     longPress = android.os.SystemClock.uptimeMillis() - pressStartMs >=
                         viewConfiguration.longPressTimeoutMillis,
-                    band = band,
                 )
-                // One line per tap (taps are rare): which rule decided, so a
-                // "the capsule did not toggle" report can be read from the log.
-                com.openminis.app.logging.AppLogger.info(
-                    "BlankTap",
-                    "[BlankTap] kind=$kind pos=${pos.x.toInt()},${pos.y.toInt()} lines=${result.lineCount} " +
-                        "spans=${spans.size} selAtPress=$selectingAtPress sel=${selecting()} " +
-                        "held=${android.os.SystemClock.uptimeMillis() - pressStartMs}ms " +
-                        "handler=$wantsBlankTap msg=${blankTapMessageId?.take(8)} band=$band",
-                )
-                if (kind == BlankTapGeometry.Kind.BLANK) {
-                    if (wantsBlankTap) blankTapHandler?.invoke(blankTapMessageId!!)
-                    return@detectTapGestures
-                }
                 if (kind != BlankTapGeometry.Kind.TEXT) return@detectTapGestures
                 // A link or inline code acts only when the tap is ON its own
                 // glyph boxes - never for an offset getOffsetForPosition merely

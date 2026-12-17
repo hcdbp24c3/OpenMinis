@@ -641,9 +641,6 @@ fun ChatScreen(
     // Callers needing the full history (compact / fork / regenerate / send)
     // continue to read viewModel.messages directly inside the VM.
     val messages by viewModel.uiMessages.collectAsState()
-    // [T-android-usage-capsule-style] Which replies currently show their usage
-    // capsule. Empty by default — it is revealed by tapping the reply's tail.
-    val hiddenUsageIds by viewModel.hiddenUsageIds.collectAsState()
     val hasOlderMessages by viewModel.hasOlderMessages.collectAsState()
     val isStreaming by viewModel.isStreaming.collectAsState()
     // [T-android-jankdiag] Tag frame summaries with "a reply is streaming".
@@ -3161,16 +3158,6 @@ fun ChatScreen(
         LocalPreviewTuck provides previewTuck,
         LocalMarkdownUrlClickHandler provides urlClickHandler,
         LocalMarkdownImageTapHandler provides markdownImageTapHandler,
-        // [T-android-usage-capsule-blank-tap] Tapping blank space in any
-        // assistant text block toggles that message's usage capsule, the way
-        // iOS does. Provided here so every text shard in the list picks it up.
-        LocalMarkdownBlankTapHandler provides remember(viewModel) {
-            { msgId: String -> viewModel.toggleUsageCapsule(msgId.substringBefore('#')) }
-        },
-        // [T-414-usage-tap-band] #414: only a blank tap within five lines of
-        // text above the capsule reveals it (UsageTapBand). The registry holds
-        // where each reply's final text ends.
-        LocalUsageTapBandRegistry provides remember(viewModel) { UsageTapBandRegistry() },
         // Route markdown media resolution through this chat's session so
         // minis://attachments/* lookups don't rely on the global bindMounts
         // map (which is last-writer-wins across sessions).
@@ -5185,7 +5172,7 @@ fun ChatScreen(
                             }
                         }
                         val isNewestItem = item == flatItems.lastOrNull()
-                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems) { originalMessageId(it) !in hiddenUsageIds }
+                        val isTuckTail = item == PreviewTuckRule.tailItem(flatItems)
                         // [PAR-261115-01] Only this row's capsules can give way to the thumbnail.
                         val isLatestToolRow = item.key == latestToolRowKey
                         val growOwner = if (growLiveMessageId == null) null else item.growOwnerMessageId()
@@ -5428,13 +5415,6 @@ fun ChatScreen(
                                 slotKey = "mdblock:${item.parentBlockId}:${item.blockIndex}",
                                 markdown = item.messageMarkdown,
                             ) {
-                                // [T-414-usage-tap-band] Rows of the reply's final
-                                // text block carry the capsule's tap band.
-                                UsageTapBandRowScope(
-                                    messageId = item.messageId,
-                                    inFinalTextBlock = item.inFinalTextBlock,
-                                    isLastRow = item.isLastBlockOfMessage,
-                                ) {
                                 LargeContentGuard(
                                     content = item.rawText,
                                     isStreaming = item.isStreaming,
@@ -5451,7 +5431,6 @@ fun ChatScreen(
                                             shardId = "mdblock:${item.parentBlockId}:${item.blockIndex}",
                                         ),
                                     )
-                                }
                                 }
                             }
                             is FlatChatItem.AssistantThinking -> {
@@ -5713,40 +5692,17 @@ fun ChatScreen(
                             }
                             // [T-android-usage-capsule-time] Same composable the
                             // classic renderer uses, so the two paths cannot drift.
-                            // [T-android-usage-capsule-style] Shown by default (see
-                            // hiddenUsageIds); the item keeps its slot so the strip
-                            // under it stays tappable to dismiss it.
+                            // Always visible when the turn reported usage: the
+                            // numbers are the footer, not a tap-to-reveal extra.
                             is FlatChatItem.AssistantUsage -> {
                                 val msgId = originalMessageId(item.messageId)
-                                // [T-android-usage-capsule-style] Visible by default:
-                                // the numbers are the footer, and a tap on the blank
-                                // strip (or on the capsule) puts them away.
-                                val shown = item.usage != null && msgId !in hiddenUsageIds
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                 // [T-android-message-actions] The capsule is optional
                                 // (a cancelled turn has no usage to report) but the row
                                 // is not: it closes every finished turn and hosts the
                                 // quick actions.
                                 item.usage?.let { usage ->
-                                // [T-android-usage-capsule-blank-tap-margin]
-                                // Dismiss-only, exact bounds (UsageCapsuleRow):
-                                // hidden, the zero-height row used to catch taps
-                                // ~24dp above it through the 48dp touch-target
-                                // expansion and reveal the capsule beside the
-                                // reply's last line, bypassing every rule.
-                                UsageCapsuleRow(
-                                    shown = shown,
-                                    onToggle = { viewModel.toggleUsageCapsule(msgId) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    androidx.compose.animation.AnimatedVisibility(
-                                        visible = shown,
-                                        enter = androidx.compose.animation.fadeIn(),
-                                        exit = androidx.compose.animation.fadeOut(),
-                                    ) {
-                                        UsageCapsule(usage = usage, completedAt = item.completedAt)
-                                    }
-                                }
+                                    UsageCapsule(usage = usage, completedAt = item.completedAt)
                                 }
                                 // [T-android-message-actions] Under a finished reply:
                                 // copy the turn, and regenerate it when it is the last
@@ -5838,10 +5794,6 @@ fun ChatScreen(
                                 slotKey = "legacy",
                                 markdown = item.messageMarkdown,
                             ) {
-                                // [T-414-usage-tap-band] A legacy reply's content is
-                                // its only text and is drawn last: one row, the
-                                // capsule's anchor.
-                                UsageTapBandRowScope(messageId = item.messageId, inFinalTextBlock = true, isLastRow = true) {
                                 LargeContentGuard(
                                     content = item.content,
                                     isStreaming = item.isStreaming,
@@ -5858,7 +5810,6 @@ fun ChatScreen(
                                             shardId = "legacy",
                                         ),
                                     )
-                                }
                                 }
                             }
                         }

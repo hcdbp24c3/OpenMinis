@@ -10,8 +10,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [T-android-usage-capsule-blank-tap-margin] A tap reveals the usage capsule
- * only when it is clearly away from text, links and inline code.
+ * A tap is blank only when it is clearly away from text, links and inline
+ * code; only an on-text tap may open a link or copy inline code.
  */
 class BlankTapGeometryTest {
 
@@ -65,7 +65,7 @@ class BlankTapGeometryTest {
         assertEquals(Kind.TEXT, decide(90f + 25f, 12f))
     }
 
-    @Test fun `a near miss on a link at a short line's end never reveals the capsule`() {
+    @Test fun `a near miss on a link at a short line's end does nothing`() {
         val endLink = Rect(dp(90f), dp(26f), dp(120f), dp(46f))   // last word of line 1
         assertEquals(Kind.NEAR_INTERACTIVE, decide(120f + 15f, 36f, links = listOf(endLink)))
         assertEquals(Kind.BLANK, decide(120f + 40f, 36f, links = listOf(endLink)))
@@ -103,9 +103,9 @@ class BlankTapGeometryTest {
         // Links and code act only ON their own boxes, never on a clamped offset.
         assertTrue(tap.contains("spans.firstOrNull { it.second.contains(pos) }"))
         assertFalse(tap.contains("getStringAnnotations(\"url\", offset, offset)"))
-        // Blank never falls through into the link / code branches.
-        val blank = tap.indexOf("if (kind == BlankTapGeometry.Kind.BLANK)")
-        assertTrue(blank in 0 until tap.indexOf("urlClickHandler?.invoke"))
+        // Anything but an on-text tap returns before the link / code branches.
+        val gate = tap.indexOf("if (kind != BlankTapGeometry.Kind.TEXT) return@detectTapGestures")
+        assertTrue(gate in 0 until tap.indexOf("urlClickHandler?.invoke"))
     }
 
     @Test fun `boxes are measured over visible ink, not a wrap's trailing space`() {
@@ -119,22 +119,6 @@ class BlankTapGeometryTest {
         assertFalse("not the line's own right edge", ink.contains("getLineRight"))
         val spans = src.substringAfter("internal fun tapTargetSpans(").substringBefore("\n}\n")
         assertTrue(spans.contains("visibleRange(result, line, start, end)"))
-    }
-
-    @Test fun `the usage row only dismisses, within its own bounds, on both screens`() {
-        // Device finding: the hidden zero-height row caught taps ~24dp above it
-        // through the 48dp touch-target expansion and revealed the capsule beside
-        // the reply's last line, bypassing every rule here.
-        val geo = ProductionSources.read("ui/chat/BlankTapGeometry.kt")
-        val row = geo.substringAfter("internal fun UsageCapsuleRow(")
-        assertTrue(row.contains("override val minimumTouchTargetSize = androidx.compose.ui.unit.DpSize.Zero"))
-        assertTrue(row.contains("if (shown) {"))
-        for (screen in listOf("ui/chat/ChatScreen.kt", "ui/chat/HelperUi.kt")) {
-            val src = ProductionSources.read(screen)
-            assertTrue(screen, src.contains("UsageCapsuleRow("))
-            assertFalse(screen, src.contains("detectTapGestures { viewModel.toggleUsageCapsule") ||
-                src.contains("detectTapGestures { vm.toggleUsageCapsule"))
-        }
     }
 
     @Test fun `paragraphs and headings span the width, so taps beside short ones reach the rule`() {
