@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">ใช้บริบทไป: %1$s แตะเพื่อดูรายละเอียด</string>
+    <string name="context_ring_unknown">ไม่ทราบการใช้บริบท แตะเพื่อดูรายละเอียด</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">コンテキスト使用率: %1$s。タップで詳細</string>
+    <string name="context_ring_unknown">コンテキスト使用率は不明です。タップで詳細</string>
+</resources>

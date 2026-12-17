@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">السياق المستخدم: %1$s. اضغط للتفاصيل</string>
+    <string name="context_ring_unknown">استخدام السياق غير معروف. اضغط للتفاصيل</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">Ginamit na konteksto: %1$s. I-tap para sa detalye</string>
+    <string name="context_ring_unknown">Hindi alam ang gamit ng konteksto. I-tap para sa detalye</string>
+</resources>

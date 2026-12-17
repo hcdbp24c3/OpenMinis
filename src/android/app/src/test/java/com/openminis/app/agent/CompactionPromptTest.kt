@@ -72,4 +72,16 @@ class CompactionPromptTest {
         assertTrue(vm.contains("END OF CONVERSATION TO COMPACT."))
         assertTrue(vm.contains("systemPrompt = compactSummarySystemPrompt,"))
     }
+
+    @Test
+    fun `missing headings are detected for the repair retry`() {
+        val full = CompactionPrompt.HEADINGS.joinToString("\n") { "## $it\nnone" }
+        assertEquals(emptyList<String>(), CompactionPrompt.missingHeadings(full))
+        val partial = "## Overview\nx\n## files\ny\n## Decisions: z"
+        assertEquals(
+            listOf("User requests", "Constraints and preferences", "Commands and results", "Errors and fixes", "State at the cutoff"),
+            CompactionPrompt.missingHeadings(partial),
+        )
+        assertEquals(CompactionPrompt.HEADINGS, CompactionPrompt.missingHeadings("no headings at all"))
+    }
 }

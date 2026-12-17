@@ -5872,8 +5872,17 @@ class ChatViewModel(
      * injected; re-arming only after another [personaReminderRearmTokens] of
      * growth is what stops this from firing every single round.
      */
-    private fun personaReminderIsDue(contextTokens: Int): Boolean {
-        if (contextTokens < personaReminderContextTokens) return false
+    private fun personaReminderIsDue(contextTokens: Int, windowTokens: Int? = null): Boolean {
+        // [fork: dsh reminder discipline] Relative threshold: an absolute
+        // 100k never fires on small windows and fires near-limit on 128k.
+        // Half the window (bounded 32k..100k) is where head-of-prompt
+        // attention decay starts mattering for that model.
+        val threshold = if (windowTokens != null && windowTokens > 0) {
+            minOf(personaReminderContextTokens, maxOf(32_000, windowTokens / 2))
+        } else {
+            personaReminderContextTokens
+        }
+        if (contextTokens < threshold) return false
         val last = lastPersonaReminderContextTokens
         if (last != null) {
             if (contextTokens < last + personaReminderRearmTokens) return false
@@ -6004,25 +6013,34 @@ class ChatViewModel(
      * `buildConversationTextForSummary`.
      */
     private fun buildConversationTextForSummary(history: List<LLMMessage>): String = buildString {
+        // [fork: dsh compaction input] The old 500-char flat truncation lost
+        // exactly what the summary headings ask for (exact commands/errors),
+        // and msg.content duplicated the Text parts. User text keeps the
+        // most, tool results keep head+tail (errors and outcomes live at
+        // the ends), args keep enough to identify the call.
+        fun headTail(text: String, head: Int, tail: Int): String =
+            if (text.length <= head + tail) text
+            else text.take(head) + "\n[... ${text.length - head - tail} chars omitted ...]\n" + text.takeLast(tail)
         for (msg in history) {
             val role = msg.role.name.lowercase()
-            val text = msg.content.take(500)
-            if (text.isNotEmpty()) {
-                append(role).append(": ").append(text).append('\n')
+            val hasTextParts = msg.contentParts.any { it is AgentContentPart.Text }
+            if (!hasTextParts && msg.content.isNotEmpty()) {
+                val cap = if (msg.role == LLMMessage.Role.USER) 2000 else 1000
+                append(role).append(": ").append(headTail(msg.content, cap, cap / 2)).append('\n')
             }
             for (part in msg.contentParts) {
                 when (part) {
                     is AgentContentPart.Text -> {
-                        append(role).append(": ").append(part.text.take(500)).append('\n')
+                        val cap = if (msg.role == LLMMessage.Role.USER) 2000 else 1000
+                        append(role).append(": ").append(headTail(part.text, cap, cap / 2)).append('\n')
                     }
                     is AgentContentPart.ToolUse -> {
-                        val preview = part.input.toString().take(200)
                         append(role).append(" [tool:").append(part.name).append("]: ")
-                            .append(preview).append('\n')
+                            .append(headTail(part.input.toString(), 300, 100)).append('\n')
                     }
                     is AgentContentPart.ToolResult -> {
                         append(role).append(" [result:").append(part.name).append("]: ")
-                            .append(part.content.take(500)).append('\n')
+                            .append(headTail(part.content, 700, 500)).append('\n')
                     }
                     is AgentContentPart.ImageData -> {
                         append(role).append(" [image: ").append(part.mimeType).append("]\n")
@@ -6050,10 +6068,26 @@ class ChatViewModel(
         depth: Int = 0,
     ): String {
         val transcript = buildConversationTextForSummary(messages)
-        val conversationText = if (previousSummary.isNullOrBlank()) {
-            transcript
+        // [fork: dsh compaction] Todo state is authoritative app state, not
+        // something the summarizer should reconstruct from warm-up turns:
+        // hand it the live list verbatim at the top level so the summary's
+        // State section records exact statuses.
+        val todoSnapshot = if (depth == 0) {
+            val items = com.openminis.app.tools.TodoStore.get(currentSessionId)
+            if (items.any { it.status != com.openminis.app.tools.TodoList.DONE }) {
+                "Current todo list at compaction time (authoritative; record these exact " +
+                    "items and statuses under State at the cutoff):\n" +
+                    com.openminis.app.tools.TodoList.render(items) + "\n\n"
+            } else {
+                ""
+            }
         } else {
-            "Previous context summary:\n$previousSummary\n\n" +
+            ""
+        }
+        val conversationText = if (previousSummary.isNullOrBlank()) {
+            todoSnapshot + transcript
+        } else {
+            "Previous context summary:\n$previousSummary\n\n" + todoSnapshot +
                 "New conversation to merge:\n$transcript"
         }
         // [T-android-compact-runaway] Spend one unit of the run's call budget.
@@ -6073,7 +6107,33 @@ class ChatViewModel(
             callsIssued = spent,
         )
         return try {
-            generateCompactSummary(conversationText)
+            val summary = generateCompactSummary(conversationText)
+            // [fork: dsh compaction] A summary missing its fixed headings is
+            // where facts silently drop. One repair retry naming the missing
+            // sections, inside the same call budget; keep whichever attempt
+            // has fewer missing headings. Split partials (depth > 0) are
+            // joined textually, so only the top level is validated.
+            val missing = if (depth == 0) {
+                com.openminis.app.agent.CompactionPrompt.missingHeadings(summary)
+            } else {
+                emptyList()
+            }
+            if (missing.isEmpty() || compactCallsIssued.get() >= MAX_COMPACT_LLM_CALLS) {
+                summary
+            } else {
+                AppLogger.info(TAG, "[Compact] summary missing headings $missing; one repair retry")
+                compactCallsIssued.incrementAndGet()
+                val repaired = generateCompactSummary(
+                    conversationText + "\n\nNOTE: a previous attempt omitted these required " +
+                        "sections: " + missing.joinToString(", ") +
+                        ". Include every required heading this time, writing \"none\" where empty.",
+                )
+                if (com.openminis.app.agent.CompactionPrompt.missingHeadings(repaired).size < missing.size) {
+                    repaired
+                } else {
+                    summary
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -13092,7 +13152,7 @@ class ChatViewModel(
                         // persisted message, at most once per
                         // [personaReminderRearmTokens] of context growth — earlier
                         // bytes are never touched, so the cache prefix still hits.
-                        if (personaReminderIsDue(lastContextTokens)) {
+                        if (personaReminderIsDue(lastContextTokens, effectiveContextWindowTokens())) {
                             appendPersonaReminderToHistory(lastContextTokens)
                         }
                         // [T-ctx-builder] One pure entry builds the request: summary
@@ -15289,7 +15349,7 @@ class ChatViewModel(
                             )
                         }
                         val toolInterrupted = toolRun.interrupted && !isDelegation
-                        val result = if (toolInterrupted && toolRun.value.output != ForegroundToolInterrupts.INTERRUPTED_RESULT) {
+                        var result = if (toolInterrupted && toolRun.value.output != ForegroundToolInterrupts.INTERRUPTED_RESULT) {
                             toolRun.value.copy(output = ForegroundToolInterrupts.withInterruptNote(toolRun.value.output), success = false)
                         } else if (!toolInterrupted && !toolRun.value.success) {
                             // [FIX-261105-01] A call that failed argument validation
@@ -15302,6 +15362,19 @@ class ChatViewModel(
                             if (hinted == toolRun.value.output) toolRun.value else toolRun.value.copy(output = hinted)
                         } else {
                             toolRun.value
+                        }
+                        // [fork: dsh spill] Generic admission cap: MCP/browser/
+                        // unknown tools have no per-tool ceiling and could put
+                        // 200k+ chars into history/DB. Head+tail stays inline,
+                        // full text spills to the offload dir for file_read.
+                        result = if (com.openminis.app.agent.ToolResultCap.needsCap(name, result.output)) {
+                            val spill = com.openminis.app.data.ContextOffload.offloadContent(
+                                context, fsSessionId, result.output, id, name,
+                            )
+                            AppLogger.info(TAG_STREAM, "[ToolResultCap] $name output ${result.output.length} chars capped, spill=$spill")
+                            result.copy(output = com.openminis.app.agent.ToolResultCap.capped(name, result.output, spill))
+                        } else {
+                            result
                         }
                         if (toolInterrupted) AppLogger.info(TAG_STREAM, "[stop-tool] turn=$turn $name ${id.take(16)} stopped by the user (tool only)")
                         android.util.Log.d("ToolChain[VM]", "[turn=$turn] executeTool END name=$name success=${result.success} title=${result.toolTitle} outputLen=${result.output.length} output=${result.output.take(200)}")

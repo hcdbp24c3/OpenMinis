@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [fork: context ring] Composer context-usage ring. -->
+<resources>
+    <string name="context_ring_content_description">Contexte utilisé : %1$s. Touchez pour les détails</string>
+    <string name="context_ring_unknown">Utilisation du contexte inconnue. Touchez pour les détails</string>
+</resources>

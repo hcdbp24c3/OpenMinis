@@ -7000,25 +7000,6 @@ fun ChatScreen(
                         // [UI-261101-14] Glass, as iOS's ComposerSurface: no hand-drawn
                         // shadows, the rim lifts it.
                         .chatGlass(chatBackdrop, RoundedCornerShape(20.dp), GLASS_COMPOSER)
-                        // [T-android-context-usage-hint] Ambient inner glow
-                        // along the card's inside edge once the context window
-                        // is under pressure. Applied to the composer CARD (not
-                        // the text field) so it reads as the whole input
-                        // glowing, and drawn as a paint pass only — no layout,
-                        // no touch interception, so the caret, the +/mic/send
-                        // buttons and every hit target are untouched. The
-                        // radius matches the card's own 20.dp corner above.
-                        //
-                        // Reads `contextUsage`, which refreshes on every usage
-                        // chunk, so the colour tracks pressure live rather
-                        // than only at the end of a turn. Reduce-motion turns
-                        // off the critical breathing, same as the placeholder
-                        // crossfade honours it.
-                        .contextUsageGlow(
-                            tier = contextUsage?.tier ?: ContextUsage.Tier.NORMAL,
-                            cornerRadius = 20.dp,
-                            animate = !animationsDisabled(context),
-                        )
                         .padding(top = if (attachments.isNotEmpty()) 8.dp else 4.dp),
                 ) {
                     // T185: Move-to capsule lives INSIDE the composer card,
@@ -8372,6 +8353,16 @@ fun ChatScreen(
                         // RECOVERABLE states, explained inside the panel with a
                         // link to the relevant settings rather than by silently
                         // removing the control.
+                        // [fork: context ring] Current context usage,
+                        // neutral at every fill level; tap opens the
+                        // token-usage sheet. Always present so the
+                        // mic/send cluster never shifts.
+                        ContextRingButton(
+                            usage = contextUsage,
+                            onClick = { showTokenUsageSheet = true },
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+
                         if (com.openminis.app.speech.SpeechRecognitionManager.hasMicrophoneHardware) {
                             MicButton(
                                 isRecording = !com.openminis.app.ui.chat.voice.VoiceModePrefs.isVoiceActive &&
