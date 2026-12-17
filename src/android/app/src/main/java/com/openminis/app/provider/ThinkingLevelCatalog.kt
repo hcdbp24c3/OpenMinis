@@ -239,6 +239,84 @@ val LLMModel.selectableThinkingLevels: List<ThinkingLevel>
     }
 
 /**
+ * [T-thinking-efforts-from-api] (fork) The levels a picker should OFFER for
+ * this model under [ceiling] (the entry's effective ceiling: user override
+ * if set, else [catalogMaxThinkingLevel]), excluding OFF — Off is the
+ * sheet's separate row / the toggle.
+ *
+ * When the model declares effort tiers ([selectableThinkingLevels]
+ * non-empty), offer exactly those tiers at or below the ceiling, plus AUTO
+ * ("let the endpoint choose" is always a real choice). The old picker
+ * expanded every level up to the ceiling, so a model declaring only
+ * ["none","high"] offered Low and Medium too — and the wire clamp snapped
+ * both down to "none", i.e. picking Low/Medium silently turned thinking
+ * off. Declared ["none","high"] now offers High + Auto; ["high","max"]
+ * offers High/Max/Auto.
+ *
+ * One deliberate exception: a family rule ([ThinkingLevelCatalog]) whose
+ * top sits ABOVE the declared top still contributes that top level. That
+ * is the [T-thinking-max-unreachable] case — gpt-5.6-sol commonly declares
+ * only ["low","medium","high"] in the catalog yet reaches MAX, and
+ * [catalogMaxThinkingLevel] already raises the ceiling for it; dropping
+ * the level here would re-hide Max from the picker. The rule top is only
+ * added when it is within the ceiling, so a user override below it still
+ * caps the picker.
+ *
+ * A declared set of only ["none"] offers nothing (thinking cannot be
+ * turned on; the Off row stands alone). A ceiling below every declared
+ * tier (user override) leaves only AUTO. No declared set at all keeps the
+ * legacy expansion: every level up to the ceiling, plus AUTO (AUTO ranks
+ * below OFF, so it survives the rank filter). A ceiling of OFF offers
+ * nothing — AUTO must not resurrect a picker the user capped off.
+ */
+fun LLMModel.availableThinkingLevels(ceiling: ThinkingLevel): List<ThinkingLevel> {
+    if (ceiling == ThinkingLevel.OFF) return emptyList()
+    val declared = reasoningEffortValues?.map { it.trim().lowercase() }?.toSet().orEmpty()
+    val selectable = selectableThinkingLevels
+    if (selectable.isEmpty()) {
+        if (declared.isNotEmpty() && declared.all { it == "none" }) return emptyList()
+        return ThinkingLevel.entries.filter { it != ThinkingLevel.OFF && it.rank <= ceiling.rank }
+    }
+    val offered = selectable.filter { it.rank <= ceiling.rank }.toMutableList()
+    val ruleTop = ThinkingLevelCatalog.declaredMaxLevel(id)
+    if (ruleTop != null && ruleTop.rank > selectable.last().rank &&
+        ruleTop.rank <= ceiling.rank && ruleTop !in offered
+    ) {
+        offered.add(ruleTop)
+    }
+    offered.add(ThinkingLevel.AUTO)
+    return offered
+}
+
+/**
+ * [T-thinking-efforts-from-api] (fork) Snap a requested level onto what the
+ * picker actually offers: OFF and AUTO pass through, an offered level
+ * stands, anything else walks DOWN to the nearest offered tier (mirroring
+ * the wire clamp, which snaps an undeclared tier down — Low/Medium on a
+ * ["none","high"] model already meant "none" on the wire, so the honest
+ * UI state is OFF), or OFF when nothing offered is at or below it.
+ */
+fun snapThinkingLevel(level: ThinkingLevel, available: List<ThinkingLevel>): ThinkingLevel {
+    if (level == ThinkingLevel.OFF || level == ThinkingLevel.AUTO) return level
+    if (level in available) return level
+    return available.filter { it != ThinkingLevel.AUTO && it.rank <= level.rank }
+        .maxByOrNull { it.rank } ?: ThinkingLevel.OFF
+}
+
+/**
+ * [T-thinking-efforts-from-api] (fork) The level a plain "turn thinking on"
+ * toggle should land on: MEDIUM when offered (the long-standing default),
+ * else the strongest offered tier — toggling on for a ["none","high"]
+ * model must reach High, not a Medium the wire clamp turns into "none" —
+ * else AUTO, else MEDIUM for a model with no picker at all.
+ */
+fun defaultThinkingLevel(available: List<ThinkingLevel>): ThinkingLevel = when {
+    ThinkingLevel.MEDIUM in available -> ThinkingLevel.MEDIUM
+    else -> available.filter { it != ThinkingLevel.AUTO }.maxByOrNull { it.rank }
+        ?: if (ThinkingLevel.AUTO in available) ThinkingLevel.AUTO else ThinkingLevel.MEDIUM
+}
+
+/**
  * [T-android-thinking-level-arch] The four-level resolution the rest of the app
  * consults: the user's manual override on the entry (highest priority) wins over
  * the catalog/default. `entry.model` already folds ModelOverrides into the base

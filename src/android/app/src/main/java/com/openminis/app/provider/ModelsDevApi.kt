@@ -862,6 +862,8 @@ object ModelsDevApi {
      * [LLMModel.limitsReportedByEndpoint] for a reported limit OR a reported
      * reasoning flag), its answer - including an explicit `false` - is kept
      * and the catalog only fills it when the endpoint was silent.
+     * [T-thinking-efforts-from-api] (fork) And the effort tiers, under their
+     * own flag ([LLMModel.reasoningEffortsReportedByEndpoint]).
      */
     internal fun applyDevData(model: LLMModel, devModel: ModelDevEntry, authoritative: Boolean = false): LLMModel {
         val keepReported = model.limitsReportedByEndpoint == true
@@ -882,11 +884,27 @@ object ModelsDevApi {
             interleavedReasoningField = devModel.interleavedField ?: model.interleavedReasoningField,
             inputModalities = devModel.inputModalities ?: model.inputModalities,
             outputModalities = devModel.outputModalities ?: model.outputModalities,
-            reasoningEffortValues = devModel.reasoningEffortValues ?: model.reasoningEffortValues,
+            // [T-thinking-efforts-from-api] (fork) Endpoint-reported tiers
+            // win over the catalog, like the limits above: the gateway
+            // serving this model declared the ladder it accepts (often
+            // already intersected with catalog data), while a catalog entry
+            // matched by id describes some other provider's serving of it.
+            // Catalog tiers only fill silence — including when the endpoint
+            // reported limits/reasoning but no efforts (keepReported alone
+            // does not freeze catalog tiers; the efforts flag does).
+            reasoningEffortValues = if (model.reasoningEffortsReportedByEndpoint == true) {
+                model.reasoningEffortValues ?: devModel.reasoningEffortValues
+            } else {
+                devModel.reasoningEffortValues ?: model.reasoningEffortValues
+            },
             // [OpenMinis#163] Only carry the AFFIRMATIVE answer forward, so
             // enriching against an entry the catalog is silent about cannot
             // overwrite a prior real answer with a meaningless `false`.
-            declaresNoEffortTiers = if (devModel.declaresNoEffortTiers) true else model.declaresNoEffortTiers,
+            // [T-thinking-efforts-from-api] But a catalog "no tiers" must
+            // never suppress tiers the endpoint itself declared.
+            declaresNoEffortTiers = if (devModel.declaresNoEffortTiers &&
+                model.reasoningEffortsReportedByEndpoint != true
+            ) true else model.declaresNoEffortTiers,
         )
     }
 

@@ -218,6 +218,46 @@ class OpenAIModelsApiParsingTest {
         assertNull(models[1].limitsReportedByEndpoint)
     }
 
+    // MARK: - [T-thinking-efforts-from-api] endpoint-declared effort tiers
+
+    @Test
+    fun parsesReasoningEffortsFromTheApiResponse() {
+        // Wire format served by the new-api gateway: the model declares
+        // exactly ["none","high"] in both shapes. Before this, the tiers
+        // were dropped and the picker offered Low/Medium that the wire
+        // clamp snapped to "none".
+        val models = fetch(
+            """
+            {"object":"list","data":[
+              {"id":"oc2api/hy4-flash-free","object":"model","owned_by":"openai",
+               "context_length":1048576,"max_output_tokens":65536,"reasoning":true,
+               "tool_call":true,"reasoning_efforts":["none","high"],
+               "reasoning_options":[{"type":"effort","values":["none","high"]}]},
+              {"id":"vendor/no-efforts","reasoning":true}
+            ]}
+            """.trimIndent(),
+        )
+
+        assertEquals(2, models.size)
+        assertEquals(listOf("none", "high"), models[0].reasoningEffortValues)
+        assertEquals(true, models[0].reasoningEffortsReportedByEndpoint)
+        assertEquals(true, models[0].limitsReportedByEndpoint)
+        assertEquals(true, models[0].supportsReasoning)
+        assertNull(models[1].reasoningEffortValues)
+        assertNull(models[1].reasoningEffortsReportedByEndpoint)
+    }
+
+    @Test
+    fun declaredEffortsImplyReasoningWhenTheBoolIsAbsent() {
+        val models = fetch(
+            """{"data":[{"id":"vendor/model-a","reasoning_efforts":["low","high"]},
+                        {"id":"vendor/model-b","reasoning":false,
+                         "reasoning_efforts":["low","high"]}]}""",
+        )
+        assertEquals(true, models[0].supportsReasoning)
+        assertEquals("an explicit reasoning:false still wins", false, models[1].supportsReasoning)
+    }
+
     // MARK: - [T-android-model-list-timeouts]
 
     @Test

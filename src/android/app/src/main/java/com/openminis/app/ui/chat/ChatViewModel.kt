@@ -51,7 +51,10 @@ import com.openminis.app.provider.DsmlLeak
 import com.openminis.app.provider.ImageBudget
 import com.openminis.app.provider.LLMProvider
 import com.openminis.app.provider.ProviderFactory
+import com.openminis.app.provider.availableThinkingLevels
 import com.openminis.app.provider.catalogMaxThinkingLevel
+import com.openminis.app.provider.defaultThinkingLevel
+import com.openminis.app.provider.snapThinkingLevel
 import com.openminis.app.provider.withIdleTimeout
 import com.openminis.app.provider.effectiveMaxThinkingLevel
 import com.openminis.app.agent.shell.BashismDetector
@@ -4175,21 +4178,29 @@ class ChatViewModel(
 
     /**
      * [T-android-thinking-level-arch] Levels the chat composer picker should
-     * offer: everything up to the current model's ceiling, EXCLUDING OFF —
-     * mirrors iOS availableThinkingLevels (`filter { $0 != .off && $0 <= max }`).
-     * There is no standalone "Off" capsule; tapping the already-selected level
-     * toggles thinking off (see ThinkingLevelPicker). setThinkingLevel
-     * additionally clamps as a belt-and-suspenders defense.
+     * offer, EXCLUDING OFF — there is no standalone "Off" capsule; tapping
+     * the already-selected level toggles thinking off (see
+     * ThinkingLevelPicker), and the badge sheet carries its own Off row.
+     * setThinkingLevel additionally clamps as a belt-and-suspenders defense.
+     *
+     * [T-thinking-efforts-from-api] (fork) A model that declares its effort
+     * tiers (endpoint-reported or catalog) offers exactly those tiers plus
+     * AUTO, not every level up to the ceiling: a ["none","high"] model used
+     * to offer Low/Medium that the wire clamp snapped to "none". Models
+     * with no declared set keep the legacy ceiling expansion. The live
+     * entry model is read (not the [currentModel] snapshot) so a model-list
+     * refresh that lands new tiers is reflected without re-picking.
      */
     val availableThinkingLevels: List<ThinkingLevel>
         get() {
             val ceiling = currentModelMaxThinkingLevel
-            // [T-thinking-auto] A ceiling of OFF means "this model takes no thinking
-            // level at all". AUTO ranks below OFF (see ThinkingLevel.rank), so without
-            // this guard it would be the one survivor and would resurrect the picker
-            // for a model the user has capped at OFF.
-            if (ceiling == ThinkingLevel.OFF) return emptyList()
-            return ThinkingLevel.entries.filter { it != ThinkingLevel.OFF && it.rank <= ceiling.rank }
+            val entry = _activeEntryId.value?.let { id ->
+                providerRepository.config.value.modelEntries.find { it.id == id }
+            }
+            val model = entry?.model ?: currentModel
+                ?: return if (ceiling == ThinkingLevel.OFF) emptyList()
+                else ThinkingLevel.entries.filter { it != ThinkingLevel.OFF && it.rank <= ceiling.rank }
+            return model.availableThinkingLevels(ceiling)
         }
 
     // [T-anthropic-context-window] Token Usage sheet's context-window row.
@@ -4581,7 +4592,11 @@ class ChatViewModel(
             )
             return
         }
-        val newLevel = if (_thinkingLevel.value.isEnabled) ThinkingLevel.OFF else ThinkingLevel.MEDIUM
+        // [T-thinking-efforts-from-api] (fork) Land on a level the model
+        // actually declares (MEDIUM when offered, else its strongest tier),
+        // not a MEDIUM the wire clamp would snap to "none".
+        val newLevel = if (_thinkingLevel.value.isEnabled) ThinkingLevel.OFF
+        else defaultThinkingLevel(availableThinkingLevels)
         _thinkingLevel.value = newLevel
         persistThinkingOverride(newLevel)
         appendSystemInfo(
@@ -4601,8 +4616,14 @@ class ChatViewModel(
         // already filters to availableThinkingLevels, but never fully trust the
         // caller — cap to the current model's ceiling so a stale/over-range
         // request can't persist a level the model can't reach.
+        // [T-thinking-efforts-from-api] (fork) Then snap onto the offered
+        // set, so a level persisted before the model's declared tiers were
+        // known (Low/Medium on a ["none","high"] model) cannot strand the
+        // UI on a tier the picker no longer shows and the wire clamp would
+        // turn into "none" anyway.
         val ceiling = currentModelMaxThinkingLevel
-        val clamped = if (level.rank > ceiling.rank) ceiling else level
+        val capped = if (level.rank > ceiling.rank) ceiling else level
+        val clamped = snapThinkingLevel(capped, availableThinkingLevels)
         if (_thinkingLevel.value == clamped) return
         _thinkingLevel.value = clamped
         persistThinkingOverride(clamped)

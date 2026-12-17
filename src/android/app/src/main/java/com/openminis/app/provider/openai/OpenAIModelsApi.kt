@@ -347,6 +347,13 @@ object OpenAIModelsApi {
                 // `false` is kept); knownReasoning only fills the gap when the
                 // API is silent. Read tolerantly - see [reportedReasoning].
                 val apiReasoning = reportedReasoning(obj)
+                // [T-thinking-efforts-from-api] (fork) The effort tiers the
+                // endpoint itself declares, when it declares any. A gateway
+                // that already intersected provider + catalog metadata (the
+                // new-api shape: reasoning_efforts=["none","high"]) knows
+                // this endpoint's ladder better than a models.dev entry
+                // matched by id, so these win over enrichment below.
+                val apiEfforts = reportedReasoningEfforts(obj)
 
                 parsed.add(
                     LLMModel(
@@ -357,7 +364,9 @@ object OpenAIModelsApi {
                         maxOutputTokens = reportedOutput,
                         // (fork) Also set when only `reasoning` was reported, so
                         // ModelsDevApi.applyDevData keeps the endpoint's answer.
-                        limitsReportedByEndpoint = if (reportedContext != null || reportedOutput != null || apiReasoning != null) true else null,
+                        limitsReportedByEndpoint = if (reportedContext != null || reportedOutput != null || apiReasoning != null || apiEfforts != null) true else null,
+                        reasoningEffortValues = apiEfforts,
+                        reasoningEffortsReportedByEndpoint = if (apiEfforts != null) true else null,
                         inputModalities = inputModalities,
                         outputModalities = outputModalities,
                         // [FIX-261126-02] The endpoint's own word on reasoning
@@ -367,7 +376,10 @@ object OpenAIModelsApi {
                         // (fork) not even then when the endpoint reported it:
                         // apiReasoning is reportedReasoning(obj), read once above
                         // so limitsReportedByEndpoint can carry it.
-                        supportsReasoning = apiReasoning ?: if (knownReasoning) true else null,
+                        // Declared effort tiers are themselves a reasoning
+                        // answer when the bool is absent; an explicit
+                        // `reasoning:false` still wins over them.
+                        supportsReasoning = apiReasoning ?: if (knownReasoning || apiEfforts != null) true else null,
                     )
                 )
             }
@@ -463,6 +475,55 @@ object OpenAIModelsApi {
             val param = params.opt(i) as? String ?: continue
             if (param.lowercase() in REASONING_PARAMS) return true
         }
+        return null
+    }
+
+    /** The effort spellings a /models entry may declare, weakest first. */
+    private val EFFORT_LADDER = setOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+    /**
+     * [T-thinking-efforts-from-api] (fork) The reasoning-effort tiers a
+     * /models entry declares about itself, or null when it declares nothing
+     * usable. Gateways publish the same ladder under several shapes; read in
+     * order, first usable wins:
+     *
+     *  1. `reasoning_efforts: ["none","high"]` (new-api, oc2api)
+     *  2. `reasoning_options: [{"type":"effort","values":["none","high"]}]`
+     *     (models.dev shape, echoed by new-api alongside (1))
+     *  3. `reasoning: {"efforts":["low","high"]}` (Token Harbor object shape)
+     *  4. `compat: {"supportedReasoningEfforts":[...]}` (oc2api compat block)
+     *
+     * Values are trimmed, lowercased, deduped in declaration order, and
+     * filtered to the known ladder — an unrecognised spelling is dropped
+     * rather than guessed at, and a list with nothing recognisable (or an
+     * empty list) counts as silence, not as "no tiers": the catalog may
+     * still know this model, and [LLMModel.declaresNoEffortTiers] is the
+     * affirmative-no-tiers signal, not an empty array here.
+     */
+    internal fun reportedReasoningEfforts(obj: JSONObject): List<String>? {
+        fun normalize(array: JSONArray?): List<String>? {
+            if (array == null) return null
+            val out = mutableListOf<String>()
+            for (i in 0 until array.length()) {
+                val raw = array.opt(i) as? String ?: continue
+                val value = raw.trim().lowercase()
+                if (value in EFFORT_LADDER && value !in out) out.add(value)
+            }
+            return out.takeIf { it.isNotEmpty() }
+        }
+
+        normalize(obj.optJSONArray("reasoning_efforts"))?.let { return it }
+
+        obj.optJSONArray("reasoning_options")?.let { options ->
+            for (i in 0 until options.length()) {
+                val option = options.optJSONObject(i) ?: continue
+                if (!option.optString("type", "").trim().equals("effort", ignoreCase = true)) continue
+                normalize(option.optJSONArray("values"))?.let { return it }
+            }
+        }
+
+        normalize(obj.optJSONObject("reasoning")?.optJSONArray("efforts"))?.let { return it }
+        normalize(obj.optJSONObject("compat")?.optJSONArray("supportedReasoningEfforts"))?.let { return it }
         return null
     }
 
