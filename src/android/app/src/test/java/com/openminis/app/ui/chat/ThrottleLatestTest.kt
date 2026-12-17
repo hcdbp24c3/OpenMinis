@@ -82,6 +82,6 @@ class ThrottleLatestTest {
     fun `the chat screen has no fixed-period sampler left`() {
         val src = File("src/main/java/com/openminis/app/ui/chat/ChatScreen.kt").readText()
         assertTrue(Regex("""\.sample\(\d""").find(src) == null)
-        assertEquals(2, Regex("""\.throttleLatest\(""").findAll(src).count())
+        assertEquals(3, Regex("""\.throttleLatest\(""").findAll(src).count())
     }
 }

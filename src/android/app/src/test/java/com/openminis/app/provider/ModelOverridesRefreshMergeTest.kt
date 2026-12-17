@@ -102,7 +102,8 @@ class ModelOverridesRefreshMergeTest {
         assertTrue("ModelListReconcile.kt not found (cwd=${java.io.File(".").absolutePath})", src.isFile)
         assertTrue(
             "replaceEntries must inherit prior overrides",
-            src.readText().contains("overrides = prior?.overrides ?: ModelOverrides()"),
+            src.readText().contains("val priorOverrides = prior?.overrides ?: ModelOverrides()") &&
+                src.readText().contains("priorOverrides.copy(displayName = promoted)"),
         )
     }
 }
