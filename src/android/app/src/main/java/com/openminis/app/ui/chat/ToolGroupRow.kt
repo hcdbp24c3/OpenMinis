@@ -14,9 +14,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.stateDescription
@@ -31,23 +33,29 @@ import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.util.expandToggleClickable
 
 /**
- * [T-port-fold-tools] The "› Ran N tools · 38s · 1 failed · 2 cancelled" row
- * a folded run of tool calls shows as (iOS ToolGroupRowView): 13 sp secondary
- * text, a 28 dp row, the chevron turned down while open, "failed" in red.
- * Tapping toggles the run open or closed in place.
+ * [T-port-fold-tools] The "› Ran N tools · 38s · 1 failed" row a folded run
+ * of tool calls shows as (iOS ToolGroupRowView): 13 sp secondary text, a
+ * 28 dp row, the chevron turned down while open, "failed" in red. Tapping
+ * toggles the run open or closed in place; tapping the "N failed" segment
+ * ([onFailedTap]) opens it at its failures instead. A cancelled call is
+ * never a member (it ends the run and stays visible), so there is no
+ * cancelled segment to show.
  */
 @Composable
-internal fun ToolGroupRow(item: FlatChatItem.AssistantToolGroup, onToggle: () -> Unit) {
+internal fun ToolGroupRow(
+    item: FlatChatItem.AssistantToolGroup,
+    onFailedTap: (() -> Unit)? = null,
+    onToggle: () -> Unit,
+) {
     val title = stringResource(R.string.tool_fold_ran_n_tools, item.toolCount)
     val failed = stringResource(R.string.tool_fold_n_failed, item.failedCount)
-    val cancelled = stringResource(R.string.tool_fold_n_cancelled, item.cancelledCount)
+    val failedHint = stringResource(R.string.tool_fold_failed_hint)
     val duration = item.durationMs?.let(::formatToolDuration)
     val hint = stringResource(if (item.expanded) R.string.tool_fold_collapse_hint else R.string.tool_fold_expand_hint)
     val spoken = buildList {
         add(title)
         duration?.let(::add)
         if (item.failedCount > 0) add(failed)
-        if (item.cancelledCount > 0) add(cancelled)
     }.joinToString(", ")
     val chevronAngle = animateFloatAsState(if (item.expanded) 90f else 0f, label = "toolGroupChevron")
     val text = buildAnnotatedString {
@@ -55,14 +63,6 @@ internal fun ToolGroupRow(item: FlatChatItem.AssistantToolGroup, onToggle: () ->
         if (duration != null) {
             append(" · ")
             withStyle(SpanStyle(fontFeatureSettings = "tnum")) { append(duration) }
-        }
-        if (item.failedCount > 0) {
-            append(" · ")
-            withStyle(SpanStyle(color = ToolErrorColor)) { append(failed) }
-        }
-        if (item.cancelledCount > 0) {
-            append(" · ")
-            append(cancelled)
         }
     }
     Row(modifier = Modifier.fillMaxWidth()) {
@@ -87,12 +87,77 @@ internal fun ToolGroupRow(item: FlatChatItem.AssistantToolGroup, onToggle: () ->
                     stateDescription = hint
                     role = Role.Button
                     onClick(label = hint) { onToggle(); true }
+                    if (item.failedCount > 0 && onFailedTap != null) {
+                        customActions = listOf(
+                            CustomAccessibilityAction(failedHint) { onFailedTap(); true },
+                        )
+                    }
                 },
         ) {
             FoldChevron(angle = chevronAngle.value, color = ChatColors.secondaryText)
             Spacer(Modifier.width(5.dp))
             Text(
                 text = text,
+                fontSize = 13.sp,
+                color = ChatColors.secondaryText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (item.failedCount > 0) {
+                Text(
+                    text = " · ",
+                    fontSize = 13.sp,
+                    color = ChatColors.secondaryText,
+                    maxLines = 1,
+                )
+                Text(
+                    text = failed,
+                    fontSize = 13.sp,
+                    color = ToolErrorColor,
+                    maxLines = 1,
+                    modifier = if (onFailedTap != null) {
+                        // Its own tap target inside the row's: opening at the
+                        // failures, not toggling. No ripple, like the row.
+                        Modifier
+                            .expandToggleClickable(onClick = onFailedTap)
+                            .padding(horizontal = 2.dp, vertical = 6.dp)
+                    } else {
+                        Modifier
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The "› Show remaining N tools" row closing a chunked group expansion
+ * ([FlatChatItem.AssistantToolGroupMore]): the group row's metrics, tapping
+ * reveals the rest of the run in place.
+ */
+@Composable
+internal fun ToolGroupMoreRow(item: FlatChatItem.AssistantToolGroupMore, onReveal: () -> Unit) {
+    val title = stringResource(R.string.tool_fold_show_remaining, item.hiddenCount)
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .toolCapsuleCap()
+                .previewTuckTail()
+                .height(28.dp)
+                .expandToggleClickable(onClick = onReveal)
+                .padding(start = 0.dp, end = 8.dp)
+                .clearAndSetSemantics {
+                    contentDescription = title
+                    role = Role.Button
+                    onClick(label = title) { onReveal(); true }
+                },
+        ) {
+            FoldChevron(angle = 0f, color = ChatColors.secondaryText)
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = title,
                 fontSize = 13.sp,
                 color = ChatColors.secondaryText,
                 maxLines = 1,

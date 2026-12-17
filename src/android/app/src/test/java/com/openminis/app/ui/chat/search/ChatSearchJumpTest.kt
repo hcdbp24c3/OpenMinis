@@ -33,7 +33,7 @@ class ChatSearchJumpTest {
         FlatChatItem.AssistantText(mid, AssistantBlock(id = bid, kind = "text", content = s), false, s)
     private fun tool(mid: String, bid: String, name: String, args: String, title: String = ""): FlatChatItem.AssistantToolUse {
         val b = AssistantBlock(id = bid, kind = "tool_use", toolName = name, toolArgs = args, toolTitle = title)
-        return FlatChatItem.AssistantToolUse(mid, b, listOf(b))
+        return FlatChatItem.AssistantToolUse(mid, b)
     }
     private fun target(rows: List<FlatChatItem>, vararg terms: String) = ChatSearchJump.target(rows, terms.toList())
 
@@ -71,7 +71,7 @@ class ChatSearchJumpTest {
     @Test fun `what the list does not search is never a target`() {
         val thinking = FlatChatItem.AssistantThinking("a1", AssistantBlock(id = "th", kind = "thinking", content = "apple"), true, false)
         val result = AssistantBlock(id = "t1", kind = "tool_use", toolName = "memory_get", toolArgs = """{"path":"n.md"}""", content = "apple in the output")
-        assertNull(target(listOf(thinking, FlatChatItem.AssistantToolUse("a1", result, listOf(result))), "apple"))
+        assertNull(target(listOf(thinking, FlatChatItem.AssistantToolUse("a1", result)), "apple"))
         assertNull(target(listOf(user("u1", "hi <system-reminder>apple</system-reminder>")), "apple"))
         assertNull(target(listOf(user("u1", "nothing")), "apple"))
         assertNull(target(emptyList(), "apple"))

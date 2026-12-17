@@ -19,7 +19,7 @@ class VoiceScreenContextTest {
     @Test
     fun `a tool pill contributes its title only, never its arguments or output`() {
         val tool = block("b1", "tool_use", content = "total 48\ndrwxr-xr-x ...", toolName = "shell_execute", toolTitle = "列出主目录文件")
-        val seg = FlatChatItem.AssistantToolUse("m1", tool, listOf(tool)).toScreenSegment()
+        val seg = FlatChatItem.AssistantToolUse("m1", tool).toScreenSegment()
         assertEquals(Kind.TOOL, seg.kind)
         assertEquals("列出主目录文件", seg.text)
         assertEquals("tool:m1:b1", seg.key)
@@ -28,7 +28,7 @@ class VoiceScreenContextTest {
     @Test
     fun `a tool pill without a title falls back to the tool name, as the pill does`() {
         val tool = block("b1", "tool_use", toolName = "shell_execute")
-        assertEquals("shell_execute", FlatChatItem.AssistantToolUse("m1", tool, listOf(tool)).toScreenSegment().text)
+        assertEquals("shell_execute", FlatChatItem.AssistantToolUse("m1", tool).toScreenSegment().text)
     }
 
     @Test

@@ -4152,11 +4152,12 @@ fun ChatScreen(
                 )
                 val streamingById by viewModel.streamingById.collectAsState()
                 val hasFloatingTools = remember(messages, streamingById) {
-                    val merged = if (streamingById.isEmpty()) messages
-                                 else mergeStreamingOverlay(messages, streamingById)
                     // [T-android-toolbar-reserve-compaction] The bar's own
-                    // predicate, compaction cut included.
-                    hasFloatingToolBarBlocks(merged)
+                    // predicate, compaction cut included. The streaming
+                    // overload answers over the overlaid view without
+                    // mergeStreamingOverlay's whole-list copy, which this
+                    // composition-side read paid on every publish.
+                    hasFloatingToolBarBlocks(messages, streamingById)
                 }
                 // Halve the breathing room above the input bar in both
                 // states — felt too sparse before. The thumbnail's 65dp
@@ -4746,6 +4747,7 @@ fun ChatScreen(
                     is FlatChatItem.AssistantThinking -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantToolUse -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantToolGroup -> grayedMap[originalMessageId(messageId)] == true
+                    is FlatChatItem.AssistantToolGroupMore -> grayedMap[originalMessageId(messageId)] == true
                     is FlatChatItem.AssistantInfo -> false  // system rows never grayed
                     is FlatChatItem.AssistantTyping -> false
                     is FlatChatItem.AssistantError -> grayedMap[originalMessageId(messageId)] == true
@@ -5506,17 +5508,75 @@ fun ChatScreen(
                             // Replaces the bespoke one-line row, which read as a
                             // section divider and could not be opened.
                             // [T-port-fold-tools] A folded run; tap opens / closes it.
-                            is FlatChatItem.AssistantToolGroup -> ToolGroupRow(item) {
+                            // Tapping "N failed" opens it chunked (failures always
+                            // show) and scrolls to the first failure, landing it
+                            // like a search jump.
+                            is FlatChatItem.AssistantToolGroup -> ToolGroupRow(
+                                item,
+                                onFailedTap = {
+                                    toolFold.expandFailed(item.runKey)
+                                    val failedId = toolFold.firstFailedBlockId(item.messageId, item.runKey)
+                                    if (failedId != null) {
+                                        coroutineScope.launch {
+                                            fun failedPos(): Int? = flatItems.indexOfFirst {
+                                                it is FlatChatItem.AssistantToolUse &&
+                                                    it.block.id == failedId &&
+                                                    it.messageId.substringBefore('#') == item.messageId
+                                            }.takeIf { it >= 0 }
+                                            // The refold is throttled; wait for the row.
+                                            kotlinx.coroutines.withTimeoutOrNull(1_500) {
+                                                snapshotFlow { failedPos() }.filterNotNull().first()
+                                            } ?: return@launch
+                                            // Let the new rows measure before reading
+                                            // the leading-item count off the layout.
+                                            withFrameNanos { }
+                                            withFrameNanos { }
+                                            val flatPos = failedPos() ?: return@launch
+                                            userScrolledAway = true
+                                            toggleAnchor.markBusy()
+                                            val size = flatItems.size
+                                            val lead = listState.layoutInfo.visibleItemsInfo
+                                                .firstNotNullOfOrNull { info ->
+                                                    val k = info.key as? String
+                                                        ?: return@firstNotNullOfOrNull null
+                                                    val fi = flatItems.indexOfFirst { it.key == k }
+                                                    if (fi < 0) null else info.index - (size - 1 - fi)
+                                                }?.coerceAtLeast(0) ?: 0
+                                            val target = (size - 1 - flatPos) + lead
+                                            listState.scrollToItem(target)
+                                            val info = listState.layoutInfo
+                                            val rowInfo = info.visibleItemsInfo
+                                                .firstOrNull { it.index == target }
+                                            if (rowInfo != null) {
+                                                listState.scrollBy(
+                                                    com.openminis.app.ui.chat.search.ChatSearchJumpMath
+                                                        .landingScrollDelta(
+                                                            itemOffset = rowInfo.offset,
+                                                            itemSize = rowInfo.size,
+                                                            viewportEndOffset = info.viewportEndOffset,
+                                                            afterContentPadding = info.afterContentPadding,
+                                                        ),
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
                                 // [T-user-ask-resolved-expand] Remember where the row is, then open / shut it.
                                 toggleAnchor.captureRow(item.key, flatItems)
                                 toolFold.toggle(item.runKey)
+                            }
+                            // The chunked expansion's tail: reveal the rest of the run.
+                            is FlatChatItem.AssistantToolGroupMore -> ToolGroupMoreRow(item) {
+                                toggleAnchor.captureRow(item.key, flatItems)
+                                toolFold.revealAll(item.runKey)
                             }
                             is FlatChatItem.AssistantToolUse -> if (item.block.toolName == com.openminis.app.agent.userask.UserAskPromptText.TOOL_NAME) {
                                 // [T-port-user-ask] A question card; a call that
                                 // never became a question shows as a plain pill.
                                 CompositionLocalProvider(LocalChatToggleAnchor provides toggleAnchor) {
                                     UserAskBlock(item.block) {
-                                        ToolCallPill(item.block, allToolBlocks = item.allToolBlocks, onOpenDetail = { viewModel.openToolDetail(it) })
+                                        ToolCallPill(item.block, onOpenDetail = { viewModel.openToolDetail(it) })
                                     }
                                 }
                             } else if (
@@ -5525,7 +5585,6 @@ fun ChatScreen(
                             ) {
                                 ToolCallPill(
                                     item.block,
-                                    allToolBlocks = item.allToolBlocks,
                                     onOpenDetail = { viewModel.openToolDetail(it) },
                                 )
                             } else if (com.openminis.app.agent.jobs.HelperRunner.isSubAgentToolName(item.block.toolName)) HelperToolBlock(
@@ -5577,7 +5636,6 @@ fun ChatScreen(
                                 },
                             ) else ToolCallPill(
                                 block = item.block,
-                                allToolBlocks = item.allToolBlocks,
                                 onRetry = if (item.isLastCancelled && !isStreaming && !canResume) ({ safeMutate { viewModel.retryLast() } }) else null,
                                 // [T-android-stop-late-write] Per-tool stop:
                                 // a block of the running turn stops that turn;
@@ -5964,13 +6022,22 @@ fun ChatScreen(
                 // closes the detail state because the id "doesn't exist").
                 var lastToolBlocks by remember { mutableStateOf<List<AssistantBlock>>(emptyList()) }
                 LaunchedEffect(messages) {
+                    // Throttled like the flatten pipeline (80 ms) and computed
+                    // off-main: unthrottled, every streaming publish rebuilt
+                    // this list over all messages and tools on the main
+                    // thread. The bar and its detail sheet lag a publish by
+                    // at most the throttle period, as the list itself does.
                     kotlinx.coroutines.flow.combine(
                         kotlinx.coroutines.flow.flowOf(messages),
                         viewModel.streamingById,
-                    ) { msgs, stream ->
-                        val merged = if (stream.isEmpty()) msgs else mergeStreamingOverlay(msgs, stream)
-                        floatingToolBarBlocks(merged)
-                    }.collect { lastToolBlocks = it }
+                    ) { msgs, stream -> msgs to stream }
+                        .throttleLatest(80L)
+                        .collect { (msgs, stream) ->
+                            lastToolBlocks = withContext(Dispatchers.Default) {
+                                val merged = if (stream.isEmpty()) msgs else mergeStreamingOverlay(msgs, stream)
+                                floatingToolBarBlocks(merged)
+                            }
+                        }
                 }
                 val allToolBlocks = lastToolBlocks
                 // [T-p2-agent-series] The agent block is just another entry of

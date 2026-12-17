@@ -72,7 +72,7 @@ class SubAgentPillTest {
 
     private fun toolRow(messageId: String, blockId: String): FlatChatItem.AssistantToolUse {
         val block = AssistantBlock(id = blockId, kind = "tool_use", toolName = "delegate_task")
-        return FlatChatItem.AssistantToolUse(messageId = messageId, block = block, allToolBlocks = listOf(block))
+        return FlatChatItem.AssistantToolUse(messageId = messageId, block = block)
     }
 
     @Test fun `a tap lands on the newest progress card, else the delegate block, else any callback`() {

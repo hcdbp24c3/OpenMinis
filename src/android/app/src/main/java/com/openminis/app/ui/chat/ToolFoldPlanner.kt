@@ -397,6 +397,8 @@ object ToolFoldPlanner {
         val firstToolId: String,
         val firstBlockId: String,
         val memberIds: List<String>,
+        /** The run's failed (or timed-out) tool block ids, in order. */
+        val failedIds: List<String>,
         val group: Group,
         /** Summed execution time of the folded calls; null when none recorded one. */
         val durationMs: Long?,
@@ -419,6 +421,10 @@ object ToolFoldPlanner {
                 firstToolId = firstTool.id,
                 firstBlockId = members.first().id,
                 memberIds = members.map { it.id },
+                failedIds = members.filter {
+                    it.kind == "tool_use" &&
+                        (it.toolStatus == ToolBlockStatus.FAILED || it.toolStatus == ToolBlockStatus.TIMEOUT)
+                }.map { it.id },
                 group = g,
                 durationMs = if (durations.isEmpty()) null else durations.sum(),
             )
@@ -510,6 +516,89 @@ object ToolFoldPlanner {
             start = i
         }
         return foldHorizon(blocks.map { it.id }, separators)
+    }
+
+    /**
+     * A cheap stand-in for a message's blocks, for the plan cache: everything
+     * [foldedRuns] reads, reduced to counts and short ids, so a live message
+     * whose blocks were republished as a fresh list (every streaming tick)
+     * still hits the cache instead of replanning and re-hashing the first
+     * tool's input JSON. One pass of field reads; no string is walked beyond
+     * the short block ids and tool names folded into [idsHash].
+     *
+     * [firstToolId] + [firstToolName] + [firstToolArgsLength] stand in for
+     * the first tool's [callIdentity]: the identity itself is what the cache
+     * exists to avoid recomputing. A same-length args edit under the same
+     * block id would keep the old run key; the members and counts would
+     * still be right.
+     */
+    data class PlanFingerprint(
+        val blockCount: Int,
+        val toolCount: Int,
+        /** Rolling hash of every block id (and tool name): member ids are part of a plan. */
+        val idsHash: Int,
+        val lastBlockId: String?,
+        val lastBlockKind: String?,
+        val lastBlockStatus: ToolBlockStatus?,
+        val finishedCount: Int,
+        val failedCount: Int,
+        val cancelledCount: Int,
+        val durationSumMs: Long,
+        /** Total text length: a note growing into the reply (or back) replans. */
+        val textChars: Int,
+        val firstToolId: String?,
+        val firstToolName: String?,
+        val firstToolArgsLength: Int,
+        val streaming: Boolean,
+    )
+
+    fun planFingerprint(message: ChatMessage): PlanFingerprint {
+        val blocks = message.toolBlocks
+        var toolCount = 0
+        var idsHash = 0
+        var finished = 0
+        var failed = 0
+        var cancelled = 0
+        var durationSum = 0L
+        var textChars = 0
+        var firstTool: AssistantBlock? = null
+        for (b in blocks) {
+            idsHash = idsHash * 31 + b.id.hashCode()
+            idsHash = idsHash * 31 + b.kind.hashCode()
+            when (b.kind) {
+                "text" -> textChars += b.content.length
+                "tool_use" -> {
+                    toolCount += 1
+                    idsHash = idsHash * 31 + b.toolName.hashCode()
+                    if (firstTool == null) firstTool = b
+                    durationSum += b.durationMs
+                    when (b.toolStatus) {
+                        ToolBlockStatus.SUCCESS -> finished += 1
+                        ToolBlockStatus.FAILED, ToolBlockStatus.TIMEOUT -> { finished += 1; failed += 1 }
+                        ToolBlockStatus.CANCELLED -> { finished += 1; cancelled += 1 }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        val last = blocks.lastOrNull()
+        return PlanFingerprint(
+            blockCount = blocks.size,
+            toolCount = toolCount,
+            idsHash = idsHash,
+            lastBlockId = last?.id,
+            lastBlockKind = last?.kind,
+            lastBlockStatus = last?.toolStatus,
+            finishedCount = finished,
+            failedCount = failed,
+            cancelledCount = cancelled,
+            durationSumMs = durationSum,
+            textChars = textChars,
+            firstToolId = firstTool?.id,
+            firstToolName = firstTool?.toolName,
+            firstToolArgsLength = firstTool?.toolArgs?.length ?: 0,
+            streaming = message.isStreaming,
+        )
     }
 
     /**

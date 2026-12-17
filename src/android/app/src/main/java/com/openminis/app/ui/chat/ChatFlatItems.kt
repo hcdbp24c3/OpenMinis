@@ -452,7 +452,13 @@ internal sealed class FlatChatItem {
         }
     }
 
-    data class AssistantThinking(
+    /**
+     * See [AssistantText] for the cheap-equals rationale: the block is
+     * compared by reference, never by walking its (possibly long) content.
+     * A rebuilt row over the same block instance is unchanged; a copied
+     * block is a change worth recomposing for.
+     */
+    class AssistantThinking(
         val messageId: String,
         val block: AssistantBlock,
         val isLast: Boolean,
@@ -474,17 +480,49 @@ internal sealed class FlatChatItem {
     ) : FlatChatItem() {
         override val key = "thinking:$messageId:${block.id}"
         override val contentType = "thinking"
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is AssistantThinking) return false
+            return messageId == other.messageId &&
+                block === other.block &&
+                isLast == other.isLast &&
+                messageIsStreaming == other.messageIsStreaming &&
+                messageThinkingLevel == other.messageThinkingLevel &&
+                isLastBlockOverall == other.isLastBlockOverall
+        }
+        override fun hashCode(): Int {
+            var h = messageId.hashCode()
+            h = h * 31 + System.identityHashCode(block)
+            h = h * 31 + isLast.hashCode()
+            h = h * 31 + messageIsStreaming.hashCode()
+            h = h * 31 + (messageThinkingLevel?.hashCode() ?: 0)
+            h = h * 31 + isLastBlockOverall.hashCode()
+            return h
+        }
     }
 
-    data class AssistantToolUse(
+    /** See [AssistantThinking] for the cheap-equals rationale. */
+    class AssistantToolUse(
         val messageId: String,
         val block: AssistantBlock,
-        val allToolBlocks: List<AssistantBlock>,
         /** True if this is the last cancelled tool in its message — only one Retry button per message. */
         val isLastCancelled: Boolean = false,
     ) : FlatChatItem() {
         override val key = "tool:$messageId:${block.id}"
         override val contentType = "tool"
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is AssistantToolUse) return false
+            return messageId == other.messageId &&
+                block === other.block &&
+                isLastCancelled == other.isLastCancelled
+        }
+        override fun hashCode(): Int {
+            var h = messageId.hashCode()
+            h = h * 31 + System.identityHashCode(block)
+            h = h * 31 + isLastCancelled.hashCode()
+            return h
+        }
     }
 
     /**
@@ -499,12 +537,27 @@ internal sealed class FlatChatItem {
         val runKey: String,
         val toolCount: Int,
         val failedCount: Int,
-        val cancelledCount: Int,
         val durationMs: Long?,
         val expanded: Boolean,
     ) : FlatChatItem() {
         override val key = "toolgroup:$messageId:$runKey"
         override val contentType = "toolgroup"
+    }
+
+    /**
+     * The "Show remaining N tools" row closing a chunked [AssistantToolGroup]
+     * expansion: an opened run first shows its first members plus every
+     * failed call (see [applyToolFolds]), and this row reveals the rest.
+     * Inserted by [applyToolFolds], never by [buildFlatChatItems] itself.
+     */
+    data class AssistantToolGroupMore(
+        val messageId: String,
+        val runKey: String,
+        /** Tool calls still hidden behind this row. */
+        val hiddenCount: Int,
+    ) : FlatChatItem() {
+        override val key = "toolgroupmore:$messageId:$runKey"
+        override val contentType = "toolgroupmore"
     }
 
     data class AssistantInfo(
@@ -599,6 +652,25 @@ internal fun floatingToolBarBlocks(messages: List<ChatMessage>): List<AssistantB
  */
 internal fun hasFloatingToolBarBlocks(messages: List<ChatMessage>): Boolean =
     messages.any { feedsFloatingToolBar(it) && it.toolBlocks.any(::isFloatingToolBarBlock) }
+
+/**
+ * The same predicate over the streaming-overlaid view, without
+ * [mergeStreamingOverlay]'s whole-list copy: the reserve that reads this runs
+ * in composition on every streaming publish, and the overlay only ever
+ * replaces a streamed message's blocks (role and compaction flag come from
+ * the stored message either way), so one short-circuiting pass agrees with
+ * `hasFloatingToolBarBlocks(mergeStreamingOverlay(messages, streaming))`.
+ */
+internal fun hasFloatingToolBarBlocks(
+    messages: List<ChatMessage>,
+    streaming: Map<String, StreamingDelta>,
+): Boolean {
+    if (streaming.isEmpty()) return hasFloatingToolBarBlocks(messages)
+    return messages.any { m ->
+        feedsFloatingToolBar(m) &&
+            (streaming[m.id]?.toolBlocks ?: m.toolBlocks).any(::isFloatingToolBarBlock)
+    }
+}
 
 private fun feedsFloatingToolBar(m: ChatMessage) = m.role == "assistant" && !m.isCompactedHistory
 
@@ -766,9 +838,21 @@ internal fun buildFlatChatItems(
                 messageMarkdown = item.messageMarkdown,
                 inFinalTextBlock = item.inFinalTextBlock,
             )
-            is FlatChatItem.AssistantThinking -> item.copy(messageId = "${item.messageId}#$n")
-            is FlatChatItem.AssistantToolUse -> item.copy(messageId = "${item.messageId}#$n")
+            is FlatChatItem.AssistantThinking -> FlatChatItem.AssistantThinking(
+                messageId = "${item.messageId}#$n",
+                block = item.block,
+                isLast = item.isLast,
+                messageIsStreaming = item.messageIsStreaming,
+                messageThinkingLevel = item.messageThinkingLevel,
+                isLastBlockOverall = item.isLastBlockOverall,
+            )
+            is FlatChatItem.AssistantToolUse -> FlatChatItem.AssistantToolUse(
+                messageId = "${item.messageId}#$n",
+                block = item.block,
+                isLastCancelled = item.isLastCancelled,
+            )
             is FlatChatItem.AssistantToolGroup -> item.copy(messageId = "${item.messageId}#$n")
+            is FlatChatItem.AssistantToolGroupMore -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantInfo -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantTyping -> item.copy(messageId = "${item.messageId}#$n")
             is FlatChatItem.AssistantError -> item.copy(messageId = "${item.messageId}#$n")
@@ -876,7 +960,6 @@ internal fun buildFlatChatItems(
         }
 
         val blocks = message.toolBlocks
-        val toolPillBlocks = blocks.filter { it.kind == "tool_use" }
         val lastThinkingId = blocks.lastOrNull { it.kind == "thinking" }?.id
         // [T-android-thinking-auto-collapse] Id of the last block of ANY
         // kind — used to flip the trailing thinking block's auto-collapse
@@ -1034,7 +1117,6 @@ internal fun buildFlatChatItems(
                 else -> out.add(dedupe(FlatChatItem.AssistantToolUse(
                     messageId = message.id,
                     block = block,
-                    allToolBlocks = toolPillBlocks,
                     isLastCancelled = block.id == lastCancelledToolId,
                 )))
             }

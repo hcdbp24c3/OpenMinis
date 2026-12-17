@@ -64,7 +64,7 @@ class ToolbarReserveCompactionTest {
         val screen = ProductionSources.read("ui/chat/ChatScreen.kt")
         val reserve = screen.substringAfter("val hasFloatingTools = remember(messages, streamingById) {")
             .substringBefore("val bottomReserve =")
-        assertTrue(reserve.contains("hasFloatingToolBarBlocks(merged)"))
+        assertTrue(reserve.contains("hasFloatingToolBarBlocks(messages, streamingById)"))
         assertFalse("no second copy of the bar's filter", reserve.contains("msg.toolBlocks.any"))
     }
 }

@@ -27,6 +27,9 @@ internal fun FlatChatItem.foldMessageId(): String? = when (this) {
     else -> null
 }?.substringBefore('#')
 
+/** How many of an opened run's tool calls show before "Show remaining N tools". */
+internal const val TOOL_GROUP_REVEAL_LIMIT = 20
+
 /**
  * [T-port-fold-tools] Replace each folded run's rows with one
  * [FlatChatItem.AssistantToolGroup] row, placed where its first member was.
@@ -34,11 +37,19 @@ internal fun FlatChatItem.foldMessageId(): String? = when (this) {
  * row opens it in place. Rows of other blocks are passed through untouched
  * (same instances), so LazyColumn sees no change for them. With no runs the
  * input list itself is returned.
+ *
+ * An opened run is chunked: its first [revealLimit] tool calls show, plus
+ * every failed call wherever it sits (chronological order kept), and a
+ * [FlatChatItem.AssistantToolGroupMore] row after the last member reveals
+ * the rest. A run in [revealedAll] shows every member. Thinking and note
+ * rows show while they fall inside the first-[revealLimit] span.
  */
 internal fun applyToolFolds(
     rows: List<FlatChatItem>,
     runsByMessage: Map<String, List<ToolFoldPlanner.FoldedRun>>,
     expanded: Set<String>,
+    revealedAll: Set<String> = emptySet(),
+    revealLimit: Int = TOOL_GROUP_REVEAL_LIMIT,
 ): List<FlatChatItem> {
     if (runsByMessage.isEmpty()) return rows
     val runOfBlock = HashMap<String, HashMap<String, ToolFoldPlanner.FoldedRun>>()
@@ -46,11 +57,46 @@ internal fun applyToolFolds(
         val byBlock = runOfBlock.getOrPut(mid) { HashMap() }
         for (run in runs) for (id in run.memberIds) byBlock[id] = run
     }
+    fun runOf(row: FlatChatItem): ToolFoldPlanner.FoldedRun? {
+        val bid = row.foldBlockId() ?: return null
+        val mid = row.foldMessageId() ?: return null
+        return runOfBlock[mid]?.get(bid)
+    }
+    // Which member rows of each chunked run show, and what stays behind the
+    // "Show remaining" row. Only opened, not-yet-revealed runs are chunked.
+    class Chunk {
+        var toolsSeen = 0
+        var hiddenTools = 0
+        var hiddenRows = 0
+        var lastMemberIndex = -1
+        val visible = HashSet<Int>()
+    }
+    val chunks = HashMap<String, Chunk>()
+    // Nothing opened (the common case): no chunk pass at all.
+    val chunkedKeys = if (expanded.isEmpty()) emptySet() else expanded - revealedAll
+    val chunkRows: Iterable<IndexedValue<FlatChatItem>> =
+        if (chunkedKeys.isEmpty()) emptyList() else rows.withIndex()
+    for ((index, row) in chunkRows) {
+        val run = runOf(row) ?: continue
+        if (run.key !in chunkedKeys) continue
+        val chunk = chunks.getOrPut("${row.foldMessageId()}\u0000${run.key}") { Chunk() }
+        chunk.lastMemberIndex = index
+        val tool = row as? FlatChatItem.AssistantToolUse
+        val failed = tool != null &&
+            (tool.block.toolStatus == ToolBlockStatus.FAILED ||
+                tool.block.toolStatus == ToolBlockStatus.TIMEOUT)
+        if (chunk.toolsSeen < revealLimit || failed) {
+            chunk.visible.add(index)
+        } else {
+            chunk.hiddenRows += 1
+            if (tool != null) chunk.hiddenTools += 1
+        }
+        if (tool != null) chunk.toolsSeen += 1
+    }
     val emitted = HashSet<String>()
     val out = ArrayList<FlatChatItem>(rows.size)
-    for (row in rows) {
-        val bid = row.foldBlockId()
-        val run = bid?.let { b -> row.foldMessageId()?.let { runOfBlock[it]?.get(b) } }
+    for ((index, row) in rows.withIndex()) {
+        val run = runOf(row)
         if (run == null) {
             out.add(row)
             continue
@@ -64,13 +110,25 @@ internal fun applyToolFolds(
                     runKey = run.key,
                     toolCount = run.group.toolCount,
                     failedCount = run.group.failedCount,
-                    cancelledCount = run.group.cancelledCount,
                     durationMs = run.durationMs,
                     expanded = isExpanded,
                 ),
             )
         }
-        if (isExpanded) out.add(row)
+        if (!isExpanded) continue
+        val chunk = chunks["$messageId\u0000${run.key}"]
+        if (chunk == null || index in chunk.visible) out.add(row)
+        if (chunk != null && index == chunk.lastMemberIndex && chunk.hiddenRows > 0) {
+            out.add(
+                FlatChatItem.AssistantToolGroupMore(
+                    messageId = messageId,
+                    runKey = run.key,
+                    // The label counts tools; only notes/thinking hidden
+                    // (a trailing remark) falls back to the row count.
+                    hiddenCount = if (chunk.hiddenTools > 0) chunk.hiddenTools else chunk.hiddenRows,
+                ),
+            )
+        }
     }
     return out
 }
@@ -89,6 +147,13 @@ internal class ToolFoldController {
 
     private val _expanded = MutableStateFlow<Set<String>>(emptySet())
     val expanded: StateFlow<Set<String>> = _expanded.asStateFlow()
+
+    /**
+     * Opened runs whose chunk the user has fully revealed ("Show remaining
+     * N tools"). Reset when the run collapses, so reopening starts chunked.
+     * Read only by [fold]; [changes] ticks on every edit.
+     */
+    private var revealedAll: Set<String> = emptySet()
 
     @Volatile var enabled: Boolean = false
         set(value) { if (field != value) { field = value; bump() } }
@@ -114,7 +179,10 @@ internal class ToolFoldController {
      */
     private var shownRows: List<FlatChatItem> = emptyList()
 
-    private class Cached(val blocks: List<AssistantBlock>, val streaming: Boolean, val runs: List<ToolFoldPlanner.FoldedRun>)
+    private class Cached(
+        val fingerprint: ToolFoldPlanner.PlanFingerprint,
+        val runs: List<ToolFoldPlanner.FoldedRun>,
+    )
     private val planCache = HashMap<String, Cached>()
 
     /** [PAR-261101-04] The runs of the last [fold], keys numbered across the conversation. */
@@ -131,9 +199,37 @@ internal class ToolFoldController {
     val progress = ProgressFoldController(onToggle = ::bump)
 
     fun toggle(runKey: String) {
-        _expanded.value = _expanded.value.let { if (runKey in it) it - runKey else it + runKey }
+        if (runKey in _expanded.value) {
+            _expanded.value = _expanded.value - runKey
+            revealedAll = revealedAll - runKey
+        } else {
+            _expanded.value = _expanded.value + runKey
+        }
         bump()
     }
+
+    /** "Show remaining N tools" was tapped: the whole run shows. */
+    fun revealAll(runKey: String) {
+        if (runKey in revealedAll && runKey in _expanded.value) return
+        revealedAll = revealedAll + runKey
+        _expanded.value = _expanded.value + runKey
+        bump()
+    }
+
+    /**
+     * The header's "N failed" was tapped: open the run chunked, which keeps
+     * every failed call visible. An already-open run is left as it is (the
+     * caller scrolls to the first failure either way).
+     */
+    fun expandFailed(runKey: String) {
+        if (runKey in _expanded.value) return
+        _expanded.value = _expanded.value + runKey
+        bump()
+    }
+
+    /** The first failed tool block of a run, for scroll-to-failure. */
+    fun firstFailedBlockId(messageId: String, runKey: String): String? =
+        numberedRuns[messageId]?.firstOrNull { it.key == runKey }?.failedIds?.firstOrNull()
 
     private fun bump() { _changes.value = _changes.value + 1 }
 
@@ -143,8 +239,11 @@ internal class ToolFoldController {
      * expandedToolGroups.insert(run.key).
      */
     fun expand(runKey: String) {
-        if (runKey in _expanded.value) return
+        // Fully revealed, not just chunked: the searched row must be on the
+        // list for the jump to land on it, wherever in the run it sits.
+        if (runKey in _expanded.value && runKey in revealedAll) return
         _expanded.value = _expanded.value + runKey
+        revealedAll = revealedAll + runKey
         bump()
     }
 
@@ -152,11 +251,19 @@ internal class ToolFoldController {
     fun runKeyContaining(messageId: String, blockId: String): String? =
         numberedRuns[messageId]?.firstOrNull { blockId in it.memberIds }?.key
 
-    private fun runsFor(message: ChatMessage): List<ToolFoldPlanner.FoldedRun> {
+    /**
+     * The message's runs, planned once per [ToolFoldPlanner.PlanFingerprint].
+     * Keyed on the fingerprint, not the block list's identity: a live
+     * message republishes a fresh list on every tick, and identity missed
+     * every time, replanning (and re-hashing the first tool's input) per
+     * publish. Internal for the cache tests.
+     */
+    internal fun runsFor(message: ChatMessage): List<ToolFoldPlanner.FoldedRun> {
+        val fingerprint = ToolFoldPlanner.planFingerprint(message)
         val c = planCache[message.id]
-        if (c != null && c.blocks === message.toolBlocks && c.streaming == message.isStreaming) return c.runs
+        if (c != null && c.fingerprint == fingerprint) return c.runs
         val runs = ToolFoldPlanner.foldedRuns(message)
-        planCache[message.id] = Cached(message.toolBlocks, message.isStreaming, runs)
+        planCache[message.id] = Cached(fingerprint, runs)
         return runs
     }
 
@@ -209,7 +316,14 @@ internal class ToolFoldController {
         }
         numberedRuns = numbered
         shownRuns = accepted.mapValues { (_, runs) -> runs.associateBy { it.key } }
-        val out = applyToolFolds(rows, accepted, _expanded.value)
+        // Bound the caches to this conversation as it stands: plans of
+        // messages no longer present and fold-once keys of runs no longer
+        // planned are dropped instead of accumulating for the chat's life.
+        // (shownRuns/numberedRuns are replaced wholesale above.)
+        planCache.keys.retainAll(messages.mapTo(HashSet(messages.size)) { it.id })
+        val currentRunKeys = numbered.values.flatMapTo(HashSet()) { runs -> runs.map { it.key } }
+        foldedOnce.retainAll(currentRunKeys)
+        val out = applyToolFolds(rows, accepted, _expanded.value, revealedAll)
         shownRows = out
         return out
     }

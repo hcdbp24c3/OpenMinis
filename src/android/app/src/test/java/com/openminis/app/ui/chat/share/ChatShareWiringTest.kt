@@ -41,7 +41,7 @@ class ChatShareWiringTest {
         val content = ProductionSources.read("ui/chat/share/ChatShareContent.kt")
         assertTrue(content.contains("UserMessageBubble(message = message, precededByUser = precededByUser, onRetry = null)") &&
             content.contains("AgentCallbackCard(callback = callback, onTap = {})") &&
-            content.contains("ToolCallPill(block, allToolBlocks = toolBlocks)"))
+            content.contains("ToolCallPill(block)"))
         val renderer = ProductionSources.read("ui/chat/share/ChatExportRenderer.kt")
         assertTrue("a dark app can export light: the export has its own appearance",
             renderer.contains("MinisAppearance(darkTheme = dark)"))
