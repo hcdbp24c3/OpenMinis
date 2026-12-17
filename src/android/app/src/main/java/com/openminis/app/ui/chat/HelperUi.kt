@@ -1512,14 +1512,6 @@ fun AgentTranscriptScreen(
     androidx.compose.runtime.CompositionLocalProvider(
         LocalMarkdownSessionId provides filesSessionId,
         LocalMarkdownUrlClickHandler provides linkHandler,
-        // [T-android-usage-capsule-blank-tap] Same blank-tap reveal as the main
-        // chat — the transcript renders the same text blocks, so without this
-        // the capsule would be discoverable on one screen and not the other.
-        LocalMarkdownBlankTapHandler provides remember(vm) {
-            { msgId: String -> vm.toggleUsageCapsule(msgId.substringBefore('#')) }
-        },
-        // [T-414-usage-tap-band] Same band rule as the main chat (#414).
-        LocalUsageTapBandRegistry provides remember(vm) { UsageTapBandRegistry() },
     ) {
     Scaffold(
         containerColor = ChatColors.background,
@@ -1643,12 +1635,6 @@ internal fun HelperTranscript(
 ) {
     val messages by vm.messages.collectAsState()
     val streaming by vm.streamingById.collectAsState()
-    // [T-android-usage-capsule-tint] The capsule is tap-to-reveal here too.
-    // This renderer showed it unconditionally, so a child transcript carried a
-    // permanent stats line under every reply while the main chat kept it
-    // hidden — the same easter egg behaving differently depending on which
-    // screen you were on.
-    val hiddenUsage by vm.hiddenUsageIds.collectAsState()
     // [T-android-row-keys-stable] Same as the main list: rows of a message
     // seen live here stay split, so the reversed list keeps its anchor.
     val liveMessageTracker = remember(vm) { LiveMessageTracker() }
@@ -1670,17 +1656,8 @@ internal fun HelperTranscript(
                 is FlatChatItem.ScheduledTaskCardItem -> ScheduledTaskCard(marker = item.marker)
                 is FlatChatItem.AssistantHeader -> AssistantHeader()
                 is FlatChatItem.AssistantText -> StreamingMarkdownText(content = item.block.content, isStreaming = item.isStreaming)
-                // [T-414-usage-tap-band] The band row scope is also what gives
-                // the text its message id here: this transcript passes no shard
-                // id, so before #414 a blank tap never revealed the capsule on
-                // this screen at all.
-                is FlatChatItem.AssistantMarkdownBlock -> UsageTapBandRowScope(
-                    messageId = item.messageId,
-                    inFinalTextBlock = item.inFinalTextBlock,
-                    isLastRow = item.isLastBlockOfMessage,
-                ) {
+                is FlatChatItem.AssistantMarkdownBlock ->
                     StreamingMarkdownText(content = item.rawText, isStreaming = item.isStreaming)
-                }
                 // [T-android-thinking-auto-collapse] Same stream signal as the
                 // main chat (ChatScreen.kt) and the legacy renderer: a thinking
                 // block counts as streaming only while it is the trailing block
@@ -1703,38 +1680,23 @@ internal fun HelperTranscript(
                 is FlatChatItem.AssistantTyping -> TypingIndicator()
                 is FlatChatItem.AssistantError -> InlineErrorBanner(item.error)
                 is FlatChatItem.AssistantUsage -> {
-                    // Strip the "#n" the flattener appends to keep duplicate
-                    // keys unique (ChatFlatItems dedupe): the toggle is keyed
-                    // by MESSAGE, so the suffix would make a re-rendered row
-                    // toggle a different id than the one the tap set.
-                    val msgId = item.messageId.substringBefore('#')
-                    // [T-android-usage-capsule-blank-tap-margin] Dismiss-only, exact
-                    // bounds (UsageCapsuleRow); revealing is the text's job.
-                    val shown = item.usage != null && msgId !in hiddenUsage
-                    UsageCapsuleRow(
-                        shown = shown,
-                        onToggle = { vm.toggleUsageCapsule(msgId) },
+                    // Always visible when the turn reported usage, as in the
+                    // main chat. The row keeps its minimum height either way.
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 12.dp),
                     ) {
-                        // [T-android-message-actions] usage is optional now: the row is
-                        // emitted for every finished turn (it hosts the quick actions),
-                        // but a turn that reported no usage has no capsule to show.
+                        // [T-android-message-actions] usage is optional: the row is
+                        // emitted for every finished turn, but a turn that
+                        // reported no usage has no capsule to show.
                         item.usage?.let { usage ->
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = shown,
-                            enter = androidx.compose.animation.fadeIn(),
-                            exit = androidx.compose.animation.fadeOut(),
-                        ) {
                             UsageCapsule(usage, item.completedAt)
-                        }
                         }
                     }
                 }
-                is FlatChatItem.AssistantLegacyContent -> UsageTapBandRowScope(messageId = item.messageId, inFinalTextBlock = true, isLastRow = true) {
+                is FlatChatItem.AssistantLegacyContent ->
                     StreamingMarkdownText(content = item.content, isStreaming = item.isStreaming)
-                }
             }
         }
     }

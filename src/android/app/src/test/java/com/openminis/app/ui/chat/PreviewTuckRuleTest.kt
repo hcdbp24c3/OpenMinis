@@ -70,12 +70,15 @@ class PreviewTuckRuleTest {
         assertEquals(null, PreviewTuckRule.tailRight(emptyList(), beside))
     }
 
-    @Test fun `the tail is the last row with height, not a hidden usage row`() {
+    @Test fun `the tail is the last row with height - a usage row counts only with usage`() {
         val text = FlatChatItem.AssistantHeader("a")
         val usage = FlatChatItem.AssistantUsage("a", com.openminis.app.ui.chat.ChatTokenUsage(1, 1, 0, 0, 1), null)
-        assertEquals(text, PreviewTuckRule.tailItem(listOf(text, usage)) { false })
-        assertEquals(usage, PreviewTuckRule.tailItem(listOf(text, usage)) { true })
-        assertEquals(null, PreviewTuckRule.tailItem(emptyList()) { false })
+        val noUsage = FlatChatItem.AssistantUsage("a", null, null)
+        // The capsule is always visible when there is usage: it is the tail.
+        assertEquals(usage, PreviewTuckRule.tailItem(listOf(text, usage)))
+        // No usage: the row holds only quick actions, the text above tucks.
+        assertEquals(text, PreviewTuckRule.tailItem(listOf(text, noUsage)))
+        assertEquals(null, PreviewTuckRule.tailItem(emptyList()))
     }
 
     @Test fun `a full-width stop counts by its ink, and a latin end by its box`() {

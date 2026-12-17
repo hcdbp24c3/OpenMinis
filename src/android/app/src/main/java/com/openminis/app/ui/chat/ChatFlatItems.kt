@@ -414,14 +414,6 @@ internal sealed class FlatChatItem {
         val messageIsStreaming: Boolean,
         /** Joined raw markdown of the parent message, used by Copy Markdown. */
         val messageMarkdown: String,
-        /**
-         * [T-414-usage-tap-band] This row belongs to the text block that is the
-         * message's LAST block, i.e. the text right before the usage capsule.
-         * Only those rows can reveal the capsule (see [UsageTapBand]). Unlike
-         * [isLastBlockOfMessage], which marks the last fragment of the last
-         * TEXT block even when tool or thinking blocks follow it.
-         */
-        val inFinalTextBlock: Boolean = false,
     ) : FlatChatItem() {
         override val key = "mdblock:$messageId:$parentBlockId:$blockIndex"
         override val contentType = "mdblock"
@@ -434,7 +426,6 @@ internal sealed class FlatChatItem {
                 parentBlockId == other.parentBlockId &&
                 blockIndex == other.blockIndex &&
                 isLastBlockOfMessage == other.isLastBlockOfMessage &&
-                inFinalTextBlock == other.inFinalTextBlock &&
                 messageIsStreaming == other.messageIsStreaming &&
                 rawText.length == other.rawText.length &&
                 messageMarkdown.length == other.messageMarkdown.length
@@ -444,7 +435,6 @@ internal sealed class FlatChatItem {
             h = h * 31 + parentBlockId.hashCode()
             h = h * 31 + blockIndex
             h = h * 31 + isLastBlockOfMessage.hashCode()
-            h = h * 31 + inFinalTextBlock.hashCode()
             h = h * 31 + messageIsStreaming.hashCode()
             h = h * 31 + rawText.length
             h = h * 31 + messageMarkdown.length
@@ -839,7 +829,6 @@ internal fun buildFlatChatItems(
                 isLastBlockOfMessage = item.isLastBlockOfMessage,
                 messageIsStreaming = item.messageIsStreaming,
                 messageMarkdown = item.messageMarkdown,
-                inFinalTextBlock = item.inFinalTextBlock,
             )
             is FlatChatItem.AssistantThinking -> FlatChatItem.AssistantThinking(
                 messageId = "${item.messageId}#$n",
@@ -971,12 +960,6 @@ internal fun buildFlatChatItems(
         val lastBlockId = blocks.lastOrNull()?.id
         val lastTextIdx = blocks.indexOfLast { it.kind == "text" }
         val hasAnyTextBlock = lastTextIdx >= 0
-        // [T-414-usage-tap-band] The text block right before the usage capsule:
-        // the message's last block, when it is text. A reply ending with a tool
-        // or thinking block has none (and no response zone).
-        val finalTextIdx = blocks.lastOrNull().let {
-            if (UsageTapBand.endsWithText(it?.kind, it?.content?.isNotEmpty() == true)) blocks.lastIndex else -1
-        }
         // Only the last cancelled tool_use in the message gets the Retry button —
         // retryLast() re-runs the whole turn, so one button is enough.
         val lastCancelledToolId = blocks.lastOrNull { it.kind == "tool_use" && it.toolStatus == ToolBlockStatus.CANCELLED }?.id
@@ -1038,7 +1021,6 @@ internal fun buildFlatChatItems(
                                 isLastBlockOfMessage = isLastText,
                                 messageIsStreaming = false,
                                 messageMarkdown = joinedMarkdown,
-                                inFinalTextBlock = index == finalTextIdx,
                             )))
                             return@forEachIndexed
                         }
@@ -1086,7 +1068,6 @@ internal fun buildFlatChatItems(
                                 isLastBlockOfMessage = isLastText && message.isStreaming,
                                 messageIsStreaming = message.isStreaming && isLastText,
                                 messageMarkdown = joinedMarkdown,
-                                inFinalTextBlock = index == finalTextIdx,
                             )))
                         } else {
                             fragments.forEachIndexed { fragIdx, raw ->
@@ -1099,7 +1080,6 @@ internal fun buildFlatChatItems(
                                     isLastBlockOfMessage = isLastText && isLastFragOfText,
                                     messageIsStreaming = message.isStreaming && isLastText,
                                     messageMarkdown = joinedMarkdown,
-                                    inFinalTextBlock = index == finalTextIdx,
                                 )))
                             }
                         }

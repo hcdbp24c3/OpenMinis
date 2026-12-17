@@ -210,12 +210,13 @@ internal object PreviewTuckRule {
     const val MAX_TAIL_SLACK = 14f
 
     /**
-     * The row that ends the list as drawn. A reply's usage row closes it but
-     * has no height until tapped, and a text row under it was never measured,
-     * so a finished reply never tucked. iOS likewise walks back over empty rows.
+     * The row that ends the list as drawn. A reply's usage row closes it;
+     * with no usage to show it holds only the quick actions, and the text
+     * row above it is the tail that tucks. iOS likewise walks back over
+     * empty rows. The capsule itself is always visible when there is usage.
      */
-    fun tailItem(items: List<FlatChatItem>, usageShown: (String) -> Boolean): FlatChatItem? =
-        items.lastOrNull { it !is FlatChatItem.AssistantUsage || usageShown(it.messageId) }
+    fun tailItem(items: List<FlatChatItem>): FlatChatItem? =
+        items.lastOrNull { it !is FlatChatItem.AssistantUsage || it.usage != null }
 
     /** The widest a tool capsule may be: short of the thumbnail, never unusable. */
     fun capsuleCap(thumbnailLeft: Dp): Dp = (thumbnailLeft - 40.dp).coerceAtLeast(96.dp)
