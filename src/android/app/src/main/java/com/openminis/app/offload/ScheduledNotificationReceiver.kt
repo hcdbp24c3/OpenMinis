@@ -7,7 +7,9 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.openminis.app.MainActivity
 import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.notification.NotificationChannels
 
 /**
  * Fires when an `android-notification schedule` AlarmManager alarm
@@ -89,8 +91,11 @@ class ScheduledNotificationReceiver : BroadcastReceiver() {
             AppLogger.warning(TAG, "remove($id) failed: ${e.message}")
         }
 
+        // Title/body are the agent's own words and stay as written; the
+        // channel wording still follows the app language.
+        NotificationChannels.ensure(context, CHANNEL_ID)
         val notifId = id.hashCode() and 0x7FFFFFFF
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(LocaleWrap.forStrings(context), CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)

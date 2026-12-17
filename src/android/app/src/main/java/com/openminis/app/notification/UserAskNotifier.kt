@@ -1,7 +1,5 @@
 package com.openminis.app.notification
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -10,7 +8,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.openminis.app.R
@@ -20,6 +17,7 @@ import com.openminis.app.agent.userask.UserAskNotificationPlan
 import com.openminis.app.agent.userask.UserAskNotificationPlan.Layout
 import com.openminis.app.agent.userask.UserAskSettings
 import com.openminis.app.agent.userask.UserAskState
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.OffloadPermissionManager
 import kotlinx.coroutines.CoroutineDispatcher
@@ -205,12 +203,13 @@ object UserAskNotifier {
     fun endReply(tag: String) {
         if (!installed.get()) return
         val nm = NotificationManagerCompat.from(app)
+        val strings = LocaleWrap.forStrings(app)
         runCatching {
             nm.notify(
                 tag, NOTIFICATION_ID,
-                NotificationCompat.Builder(app, CHANNEL_ID)
+                NotificationCompat.Builder(strings, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notification_question)
-                    .setContentTitle(app.getString(R.string.user_ask_needs_answer))
+                    .setContentTitle(strings.getString(R.string.user_ask_needs_answer))
                     .setSilent(true)
                     .setTimeoutAfter(1_000)
                     .build(),
@@ -232,15 +231,20 @@ object UserAskNotifier {
             AppLogger.warning(TAG, "[UserAsk] NOTIFY skipped req=${ask.requestId.take(8)}: notifications disabled")
             return false
         }
+        ensureChannel()
+        // Wrap the cached application context at use time (see
+        // FileGuardNotifier): never cache the wrapped context either,
+        // the language can change between questions.
+        val strings = LocaleWrap.forStrings(app)
         val tag = UserAskNotificationPlan.tag(ask.requestId, c.index)
-        val label = app.getString(
+        val label = strings.getString(
             when {
                 c.highRisk -> R.string.user_ask_notif_high_risk
                 c.isApproval -> R.string.user_ask_needs_approval
                 else -> R.string.user_ask_needs_answer
             },
         )
-        val b = NotificationCompat.Builder(app, CHANNEL_ID)
+        val b = NotificationCompat.Builder(strings, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_question)
             .setContentTitle(ask.sessionTitle?.takeIf { it.isNotBlank() } ?: label)
             .setSubText(label)
@@ -252,22 +256,22 @@ object UserAskNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPublicVersion(
-                NotificationCompat.Builder(app, CHANNEL_ID)
+                NotificationCompat.Builder(strings, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notification_question)
                     .setContentTitle(label)
-                    .setContentText(app.getString(R.string.user_ask_notif_hidden_body))
+                    .setContentText(strings.getString(R.string.user_ask_notif_hidden_body))
                     .build(),
             )
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         ask.expiresAtMs?.let { b.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(1_000)) }
         when (c.layout) {
             Layout.CONFIRM -> {
-                b.addAction(button(ask, c.index, UserAskNotificationPlan.ACTION_CANCEL, app.getString(R.string.user_ask_cancel)))
+                b.addAction(button(ask, c.index, UserAskNotificationPlan.ACTION_CANCEL, strings.getString(R.string.user_ask_cancel)))
                 // Allow asks the system to unlock the device first (iOS
                 // .authenticationRequired): no approving from a locked screen.
                 b.addAction(
                     NotificationCompat.Action.Builder(
-                        0, app.getString(R.string.user_ask_allow),
+                        0, strings.getString(R.string.user_ask_allow),
                         broadcast(ask, c.index, UserAskNotificationPlan.ACTION_ALLOW, mutable = false),
                     ).setAuthenticationRequired(true).build(),
                 )
@@ -278,9 +282,9 @@ object UserAskNotifier {
                     b.addAction(button(ask, c.index, UserAskNotificationPlan.optionActionId(j), options[j].label))
                 }
                 if (c.textReply) {
-                    val title = app.getString(if (c.layout == Layout.REPLY_ONLY) R.string.user_ask_your_answer else R.string.user_ask_other)
+                    val title = strings.getString(if (c.layout == Layout.REPLY_ONLY) R.string.user_ask_your_answer else R.string.user_ask_other)
                     val input = RemoteInput.Builder(REMOTE_INPUT_KEY)
-                        .setLabel(app.getString(R.string.user_ask_your_answer))
+                        .setLabel(strings.getString(R.string.user_ask_your_answer))
                         .build()
                     b.addAction(
                         NotificationCompat.Action.Builder(
@@ -289,7 +293,7 @@ object UserAskNotifier {
                     )
                 }
             }
-            Layout.OPEN_ONLY -> b.addAction(0, app.getString(R.string.user_ask_notif_open_app), openChat(ask))
+            Layout.OPEN_ONLY -> b.addAction(0, strings.getString(R.string.user_ask_notif_open_app), openChat(ask))
         }
         // One notification per ask: clear the request's other questions.
         for (t in UserAskNotificationPlan.allTags(ask.requestId, ask.questions.size)) {
@@ -337,19 +341,9 @@ object UserAskNotifier {
         )
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = ContextCompat.getSystemService(app, NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        // High: a question that times out in minutes should pop up, not wait in the shade.
-        val channel = NotificationChannel(
-            CHANNEL_ID, app.getString(R.string.user_ask_notif_channel_name), NotificationManager.IMPORTANCE_HIGH,
-        ).apply {
-            description = app.getString(R.string.user_ask_notif_channel_description)
-            setShowBadge(true)
-        }
-        manager.createNotificationChannel(channel)
-    }
+    // High importance (in the registry): a question that times out in
+    // minutes should pop up, not wait in the shade.
+    private fun ensureChannel() = NotificationChannels.ensure(app, CHANNEL_ID)
 
     private const val NOTIFICATION_ID = 7301
 }

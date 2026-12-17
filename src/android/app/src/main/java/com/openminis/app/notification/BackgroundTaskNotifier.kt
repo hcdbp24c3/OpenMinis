@@ -1,6 +1,5 @@
 package com.openminis.app.notification
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -13,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.openminis.app.R
 import com.openminis.app.data.repository.BackgroundSettingsRepository
 import com.openminis.app.data.repository.ChatRepository
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,16 +102,19 @@ class BackgroundTaskNotifier(
                     )
                     return@launch
                 }
+                // Strings resolve in the app language at post time, not
+                // the (unwrapped) context's device language.
+                val strings = LocaleWrap.forStrings(context)
                 val rawTitle = session?.title?.takeIf { it.isNotBlank() }
-                    ?: context.getString(R.string.notif_task_completed_default_title)
+                    ?: strings.getString(R.string.notif_task_completed_default_title)
                 // [T-bgnotif-outcome] A run that did not finish is not "completed".
                 val (title, body) = when (outcome) {
                     BackgroundTurnOutcome.FAILED ->
-                        "❌ $rawTitle" to context.getString(R.string.notif_task_failed_body)
+                        "❌ $rawTitle" to strings.getString(R.string.notif_task_failed_body)
                     BackgroundTurnOutcome.INTERRUPTED ->
-                        "⏸ $rawTitle" to context.getString(R.string.notif_task_paused_body)
+                        "⏸ $rawTitle" to strings.getString(R.string.notif_task_paused_body)
                     BackgroundTurnOutcome.COMPLETED ->
-                        rawTitle to context.getString(R.string.notif_task_completed_body)
+                        rawTitle to strings.getString(R.string.notif_task_completed_body)
                 }
                 // [T-port-sched-notif-single] A run opened by a scheduled fire
                 // gets one entry per (chat, task) that each run replaces in
@@ -130,6 +133,9 @@ class BackgroundTaskNotifier(
     }
 
     private fun postNotification(sessionId: String, title: String, body: String, tag: String? = null) {
+        // At post time, not only init: re-words the channel if the app
+        // language changed since this notifier was constructed.
+        NotificationChannels.ensure(context, CHANNEL_ID)
         // Pre-Tiramisu: we don't need the runtime permission, just post.
         // Tiramisu+: NotificationManagerCompat.areNotificationsEnabled
         // is the right gate — POST_NOTIFICATIONS is requested at toggle-on
@@ -158,7 +164,7 @@ class BackgroundTaskNotifier(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(LocaleWrap.forStrings(context), CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
@@ -207,21 +213,7 @@ class BackgroundTaskNotifier(
         }
     }
 
-    private fun ensureChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = ContextCompat.getSystemService(context, NotificationManager::class.java)
-            ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.notif_task_completed_channel_name),
-            NotificationManager.IMPORTANCE_DEFAULT,
-        ).apply {
-            description = context.getString(R.string.notif_task_completed_channel_description)
-            setShowBadge(true)
-        }
-        manager.createNotificationChannel(channel)
-    }
+    private fun ensureChannel() = NotificationChannels.ensure(context, CHANNEL_ID)
 
     companion object {
         private const val TAG = "TaskNotifier"

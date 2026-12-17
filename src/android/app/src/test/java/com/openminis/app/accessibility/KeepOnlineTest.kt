@@ -88,7 +88,10 @@ class KeepOnlineTest {
 
     @Test
     fun `the notification is low priority and is not gated on the task preference`() {
-        assertTrue(notifierSrc.contains("NotificationManager.IMPORTANCE_LOW"))
+        // Channel importance lives in the NotificationChannels registry now.
+        val registry = ProductionSources.read("notification/NotificationChannels.kt")
+        val spec = registry.substringAfter("id = \"a11y_keep_online\"").substringBefore("Spec(")
+        assertTrue(spec.contains("NotificationManager.IMPORTANCE_LOW"))
         assertTrue(notifierSrc.contains("NotificationCompat.PRIORITY_LOW"))
         assertFalse(notifierSrc.contains("taskNotificationsEnabled"))
     }

@@ -1,12 +1,9 @@
 package com.openminis.app
 
-import android.app.LocaleManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.os.LocaleList
 import android.provider.Settings
 import androidx.lifecycle.withStarted
 import com.openminis.app.accessibility.AccessibilityRecoveryManager
@@ -48,10 +45,8 @@ import com.openminis.app.ui.navigation.safeNavigate
 import com.openminis.app.ui.NewerDatabaseGuidanceScreen
 import com.openminis.app.ui.settings.KEY_FONT_APP_BASE
 import com.openminis.app.ui.settings.KEY_KEEP_SCREEN_AWAKE
-import com.openminis.app.ui.settings.KEY_LANGUAGE
 import com.openminis.app.ui.settings.KEY_LAUNCH_SESSION
 import com.openminis.app.ui.settings.KEY_THEME_MODE
-import com.openminis.app.ui.settings.PREF_APPEARANCE
 import com.openminis.app.ui.settings.getAppearancePrefs
 import com.openminis.app.ui.settings.fontScaleForLevel
 import com.openminis.app.ui.settings.keepScreenAwakeEnabled
@@ -798,13 +793,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applySavedLanguage() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val code = getSharedPreferences(PREF_APPEARANCE, MODE_PRIVATE).getString(KEY_LANGUAGE, "") ?: ""
-        val localeManager = getSystemService(LocaleManager::class.java) ?: return
-        val desired = if (code.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(code)
-        if (localeManager.applicationLocales.toLanguageTags() != desired.toLanguageTags()) {
-            localeManager.applicationLocales = desired
-        }
+        // Reconcile, don't force: a language picked in Android Settings
+        // (system per-app locale) wins over the saved preference and is
+        // synced into it, instead of the preference being pushed back
+        // over the user's system pick on every open. A preference the
+        // system has never seen (pre-33 pick, old minis-config write)
+        // is pushed up once. Also re-words existing notification
+        // channels in the settled language. See LanguageController.
+        com.openminis.app.i18n.LanguageController.reconcile(this)
     }
 
     override fun onNewIntent(intent: Intent) {

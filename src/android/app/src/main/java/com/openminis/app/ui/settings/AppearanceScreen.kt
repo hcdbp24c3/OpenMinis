@@ -7,9 +7,7 @@ import com.openminis.app.ui.components.MinisTextButton
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.app.LocaleManager
 import android.os.Build
-import android.os.LocaleList
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -958,22 +956,19 @@ fun AppearanceScreen(
                     selected = selectedLanguage == lang.code,
                     onSelect = {
                         selectedLanguage = lang.code
-                        prefs.edit().putString(KEY_LANGUAGE, lang.code).apply()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val lm = context.getSystemService(LocaleManager::class.java)
-                            lm?.applicationLocales = if (lang.code.isEmpty()) {
-                                LocaleList.getEmptyLocaleList()
-                            } else {
-                                LocaleList.forLanguageTags(lang.code)
-                            }
-                        } else {
+                        // One writer for every surface: preference,
+                        // system per-app locale (API 33+), notification
+                        // channel wording and widgets move together.
+                        com.openminis.app.i18n.LanguageController.set(context, lang.code)
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                             // T-n01-andmenu-l10n: pre-Tiramisu has no
                             // LocaleManager. The new language is read
                             // from SharedPreferences by
                             // [LocaleWrap.wrap] on the next
                             // attachBaseContext call, so recreate the
                             // Activity so its base Configuration picks
-                            // up the change immediately.
+                            // up the change immediately. (On 33+ the
+                            // system recreates it for the locale change.)
                             (context as? android.app.Activity)?.recreate()
                         }
                     },

@@ -2,7 +2,6 @@ package com.openminis.app.sandbox.offload
 
 import android.Manifest
 import android.app.AlarmManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -15,9 +14,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
-import com.openminis.app.offload.MinisNotificationListenerService
+import com.openminis.app.notification.NotificationChannels
 import com.openminis.app.notification.NotificationPermissionFlow
+import com.openminis.app.offload.MinisNotificationListenerService
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.offload.ScheduledNotificationReceiver
 import com.openminis.app.offload.ScheduledNotificationStore
@@ -57,15 +58,9 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
 
     init { ensureChannel() }
 
-    private fun ensureChannel() {
-        if (channelCreated) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT)
-            )
-        }
-        channelCreated = true
-    }
+    // No static once-per-process latch: the registry re-words the
+    // channel when the app language has moved since it was created.
+    private fun ensureChannel() = NotificationChannels.ensure(context, CHANNEL_ID)
 
     override fun handle(request: NativeOffloadRequest): NativeOffloadResult {
         val args = OffloadArgs(request.argv.drop(1), booleanFlags = setOf("all"))
@@ -157,9 +152,12 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
         // Immediate path (apple-notification has no equivalent — UN
         // schedules with trigger=nil deliver immediately, which is what
         // our pre-T58 `send` already does).
+        ensureChannel()
         val id = UUID.randomUUID().toString()
         val notifId = id.hashCode() and 0x7FFFFFFF
-        val n = NotificationCompat.Builder(context, CHANNEL_ID)
+        // Title/body are the agent's own words; the builder context
+        // still follows the app language for anything it resolves.
+        val n = NotificationCompat.Builder(LocaleWrap.forStrings(context), CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
@@ -542,8 +540,6 @@ class NotificationOffloadHandler(private val context: Context) : NativeOffloadHa
     companion object {
         private const val TAG = "NotificationOffload"
         private const val CHANNEL_ID = "minis_agent_notifications"
-        private const val CHANNEL_NAME = "Agent Notifications"
-        private var channelCreated = false
 
         private const val HELP = """android-notification — send / schedule / list / cancel notifications
 

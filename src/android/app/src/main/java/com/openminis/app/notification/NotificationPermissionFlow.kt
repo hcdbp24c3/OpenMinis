@@ -8,6 +8,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.OffloadPermissionManager
 import com.openminis.app.offload.OffloadPermissionManager.AndroidPermissionResult
@@ -90,15 +91,19 @@ internal object NotificationPermissionFlow {
         OffloadPermissionManager.requestSettingsGate(gate(context)) { isGranted(context) }
     }
 
-    private fun gate(context: Context) = OffloadPermissionManager.SettingsGateRequest(
-        id = PERMISSION,
-        title = context.getString(R.string.notif_permission_title),
-        message = context.getString(R.string.notif_permission_message),
-        settingsAction = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        requiresPackageUri = true,
-        positiveLabel = context.getString(R.string.mic_permission_open_settings),
-        negativeLabel = context.getString(R.string.mic_permission_cancel),
-    )
+    private fun gate(context: Context): OffloadPermissionManager.SettingsGateRequest {
+        // Callers may hold the unwrapped application context.
+        val strings = LocaleWrap.forStrings(context)
+        return OffloadPermissionManager.SettingsGateRequest(
+            id = PERMISSION,
+            title = strings.getString(R.string.notif_permission_title),
+            message = strings.getString(R.string.notif_permission_message),
+            settingsAction = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            requiresPackageUri = true,
+            positiveLabel = strings.getString(R.string.mic_permission_open_settings),
+            negativeLabel = strings.getString(R.string.mic_permission_cancel),
+        )
+    }
 
     private fun appInForeground(): Boolean =
         ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)

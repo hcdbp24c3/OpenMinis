@@ -5,7 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import com.openminis.app.R
+import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
+import com.openminis.app.notification.NotificationChannels
 
 /**
  * BroadcastReceiver that fires when an alarm or timer triggers.
@@ -43,8 +46,11 @@ class AlarmReceiver : BroadcastReceiver() {
             return
         }
 
+        // A receiver context is unwrapped: strings in the app language.
+        val strings = LocaleWrap.forStrings(context)
         val alarmId = intent.getStringExtra(AlarmOffloadManager.EXTRA_ALARM_ID) ?: "unknown"
-        val label = intent.getStringExtra(AlarmOffloadManager.EXTRA_ALARM_LABEL) ?: "Alarm"
+        val label = intent.getStringExtra(AlarmOffloadManager.EXTRA_ALARM_LABEL)
+            ?: strings.getString(R.string.notif_alarm_default_label)
 
         AppLogger.debug(TAG, "Alarm triggered: id=$alarmId label=$label")
 
@@ -74,9 +80,10 @@ class AlarmReceiver : BroadcastReceiver() {
             null
         }
 
-        val notification = NotificationCompat.Builder(context, AlarmOffloadManager.CHANNEL_ID)
+        NotificationChannels.ensure(context, AlarmOffloadManager.CHANNEL_ID)
+        val notification = NotificationCompat.Builder(strings, AlarmOffloadManager.CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Minis Alarm")
+            .setContentTitle(strings.getString(R.string.notif_alarm_title))
             .setContentText(label)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
