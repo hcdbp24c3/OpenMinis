@@ -13,7 +13,7 @@ import org.junit.Test
  * (32_000). The render path calls it per FlatChatItem, and for an assistant
  * text block that item is a *fragment* produced by
  * `splitMarkdownIntoBlockTexts` + `coalesceMarkdownFragments` — the latter
- * budgeted at 2000 chars. So for ordinary prose the guard can never fire no
+ * budgeted at 900 chars. So for ordinary prose the guard can never fire no
  * matter how large the message is, because nothing that reaches it is ever
  * big enough. These tests pin that behaviour down rather than assuming it.
  */
@@ -42,7 +42,7 @@ class LargeContentGuardThresholdTest {
 
     /**
      * THE BUG: after the flatten split, every fragment the guard actually sees
-     * is <= 2000 chars, so `shouldCollapse` is false for all of them. A 200KB
+     * is <= 900 chars, so `shouldCollapse` is false for all of them. A 200KB
      * message renders in full through the markdown parser with the 32K
      * protection never engaging.
      */
@@ -63,8 +63,9 @@ class LargeContentGuardThresholdTest {
         )
         assertTrue(
             "every fragment sits under the coalesce budget (largest=$largest)",
-            largest <= 2_000,
+            largest <= FROZEN_FRAGMENT_MAX_CHARS,
         )
+        assertEquals(900, FROZEN_FRAGMENT_MAX_CHARS)
     }
 
     /**
