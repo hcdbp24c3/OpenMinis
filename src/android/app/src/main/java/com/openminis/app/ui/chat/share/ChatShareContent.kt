@@ -199,13 +199,12 @@ internal fun ChatShareCellContent(
                 ThinkingBlock(block = block, isStreaming = false, isLast = true)
             }
             ChatShareCell.Kind.TOOL -> ChatShareContent.block(cell, message)?.let { block ->
-                val toolBlocks = message.toolBlocks.filter { it.kind == "tool_use" }
                 when {
                     HelperRunner.isSubAgentToolName(block.toolName) && helperControlSummary(block) != null ->
-                        ToolCallPill(block, allToolBlocks = toolBlocks)
+                        ToolCallPill(block)
                     HelperRunner.isSubAgentToolName(block.toolName) ->
                         HelperToolBlock(block = block, onOpenDetail = {})
-                    else -> ToolCallPill(block, allToolBlocks = toolBlocks)
+                    else -> ToolCallPill(block)
                 }
             }
             // The chat's own error row, without its Retry action.

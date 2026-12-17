@@ -1694,10 +1694,11 @@ internal fun HelperTranscript(
                 )
                 is FlatChatItem.AssistantToolUse ->
                     if (HelperRunner.isSubAgentToolName(item.block.toolName)) HelperToolBlock(item.block, onOpenDetail = { onOpenDetail(item.block.id) })
-                    else ToolCallPill(item.block, allToolBlocks = item.allToolBlocks, onOpenDetail = onOpenDetail)
+                    else ToolCallPill(item.block, onOpenDetail = onOpenDetail)
                 // [T-port-fold-tools] This read-only transcript is never
                 // folded (no ToolFoldController), so no group row reaches it.
                 is FlatChatItem.AssistantToolGroup -> Unit
+                is FlatChatItem.AssistantToolGroupMore -> Unit
                 is FlatChatItem.AssistantInfo -> FallbackInfoBlock(item.block)
                 is FlatChatItem.AssistantTyping -> TypingIndicator()
                 is FlatChatItem.AssistantError -> InlineErrorBanner(item.error)

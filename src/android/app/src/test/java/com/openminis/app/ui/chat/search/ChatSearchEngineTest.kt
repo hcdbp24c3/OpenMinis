@@ -252,7 +252,7 @@ class ChatSearchEngineTest {
             FlatChatItem.AssistantHeader("a1"),
             FlatChatItem.AssistantThinking("a1", AssistantBlock("t", "thinking", content = "secret thought"), isLast = true, messageIsStreaming = false),
             FlatChatItem.AssistantMarkdownBlock("a1", "b1", "reply text", 0, true, false, "reply text"),
-            FlatChatItem.AssistantToolUse("a1", AssistantBlock("k", "tool_use", toolTitle = "List files", toolArgs = "{\"command\":\"ls -la\"}"), emptyList()),
+            FlatChatItem.AssistantToolUse("a1", AssistantBlock("k", "tool_use", toolTitle = "List files", toolArgs = "{\"command\":\"ls -la\"}")),
             FlatChatItem.AssistantInfo("a1", AssistantBlock("i", "info", content = "Compacted 12 messages")),
             FlatChatItem.AssistantError("a1", "Rate limited"),
         )

@@ -516,7 +516,6 @@ internal fun AssistantMessageView(
         // Render blocks in original order — text, thinking, and tool calls interleaved
         // exactly as they arrived in the stream (each assistant turn may contain multiple
         // text ↔ tool_use transitions, which must be preserved for coherent reading).
-        val toolPillBlocks = message.toolBlocks.filter { it.kind == "tool_use" }
         val lastThinkingId = message.toolBlocks.lastOrNull { it.kind == "thinking" }?.id
         // [T-android-thinking-auto-collapse] Mirror the FlatChatItem path's
         // `isLastBlockOverall` so the legacy renderer's ThinkingBlock also
@@ -576,7 +575,7 @@ internal fun AssistantMessageView(
                 }
                 else -> {
                     // tool_use
-                    ToolCallPill(block, allToolBlocks = toolPillBlocks)
+                    ToolCallPill(block)
                 }
             }
         }
@@ -815,7 +814,6 @@ private const val SHIMMER_PERIOD_MS = 2800
 @Composable
 internal fun ToolCallPill(
     block: AssistantBlock,
-    allToolBlocks: List<AssistantBlock> = listOf(block),
     onRetry: (() -> Unit)? = null,
     onStop: (() -> Unit)? = null,
     onOpenTerminalWithCommand: (String) -> Unit = {},

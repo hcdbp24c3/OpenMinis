@@ -97,7 +97,8 @@ internal object ChatSearchUnits {
                     if (!isModelSwitchNotice(row.block)) add(row.key, BODY, row.block.content)
                 is FlatChatItem.AssistantError -> add(row.key, ERROR, row.error)
                 is FlatChatItem.AssistantHeader, is FlatChatItem.AssistantThinking,
-                is FlatChatItem.AssistantToolGroup, is FlatChatItem.AssistantTyping,
+                is FlatChatItem.AssistantToolGroup, is FlatChatItem.AssistantToolGroupMore,
+                is FlatChatItem.AssistantTyping,
                 is FlatChatItem.AssistantUsage, is FlatChatItem.ScheduledTaskCardItem -> Unit
             }
         }

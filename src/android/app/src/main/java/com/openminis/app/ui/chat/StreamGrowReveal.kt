@@ -117,6 +117,7 @@ internal fun FlatChatItem.growOwnerMessageId(): String? = when (this) {
     is FlatChatItem.AssistantThinking -> messageId
     is FlatChatItem.AssistantToolUse -> messageId
     is FlatChatItem.AssistantToolGroup -> messageId
+    is FlatChatItem.AssistantToolGroupMore -> messageId
     is FlatChatItem.AssistantInfo -> messageId
     is FlatChatItem.AssistantTyping -> messageId
     is FlatChatItem.AssistantError -> messageId

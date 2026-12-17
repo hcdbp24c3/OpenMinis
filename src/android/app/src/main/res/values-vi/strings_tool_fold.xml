@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d đã hủy</string>
     <string name="tool_fold_expand_hint">Hiện từng lệnh gọi công cụ</string>
     <string name="tool_fold_collapse_hint">Ẩn các lệnh gọi công cụ</string>
+    <string name="tool_fold_show_remaining">Hiện %1$d công cụ còn lại</string>
+    <string name="tool_fold_failed_hint">Hiện các lệnh gọi công cụ không thành công</string>
 </resources>

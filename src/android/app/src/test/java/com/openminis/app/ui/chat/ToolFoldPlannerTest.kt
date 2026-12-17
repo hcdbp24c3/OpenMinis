@@ -399,7 +399,7 @@ class ToolFoldPlannerTest {
         assertTrue(screen.contains("flatItems = toolFold.fold("))
         assertTrue(screen.contains("toolFold.changes,"))
         // [T-user-ask-resolved-expand] The tap also anchors the row's top first (ToggleAnchorTest).
-        val tap = screen.substringAfter("is FlatChatItem.AssistantToolGroup -> ToolGroupRow(item) {").substringBefore("\n                            }")
+        val tap = screen.substringAfter("is FlatChatItem.AssistantToolGroup -> ToolGroupRow(").substringBefore("\n                            }")
         assertTrue(tap.contains("toolFold.toggle(item.runKey)"))
         assertTrue(screen.contains("snapshotFlow { userScrolledAway }.collect { toolFold.browsing = it }"))
         assertTrue(screen.contains("com.openminis.app.ui.settings.KEY_FOLD_TOOLS, com.openminis.app.ui.settings.FOLD_TOOLS_DEFAULT,"))

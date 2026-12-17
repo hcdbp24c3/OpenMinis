@@ -127,7 +127,7 @@ class ToggleAnchorTest {
 
     @Test fun `the chat list provides the anchor, and a fold row is captured before it toggles`() {
         assertTrue(screen.contains("CompositionLocalProvider(LocalChatToggleAnchor provides toggleAnchor) {\n                                    UserAskBlock(item.block) {"))
-        val tap = screen.substringAfter("is FlatChatItem.AssistantToolGroup -> ToolGroupRow(item) {").substringBefore("\n                            }")
+        val tap = screen.substringAfter("is FlatChatItem.AssistantToolGroup -> ToolGroupRow(").substringBefore("\n                            }")
         assertTrue(tap.indexOf("toggleAnchor.captureRow(item.key, flatItems)") in 0 until tap.indexOf("toolFold.toggle(item.runKey)"))
         val publish = screen.substringAfter("flatItems = toolFold.fold(").take(600)
         assertTrue("requested for the same remeasure that applies the rows", publish.contains("toggleAnchor.restoreRow(flatItems)"))
