@@ -106,19 +106,18 @@ object AntigravityModelsApi {
                 val keys = modelsField.keys()
                 while (keys.hasNext()) {
                     val id = keys.next()
-                    val meta = modelsField.optJSONObject(id)
-                    val displayName = meta?.optString("displayName", id) ?: id
-                    out.add(LLMModel(id = id, displayName = displayName, provider = "Antigravity"))
+                    // Exact-name law: metadata `displayName` is ignored.
+                    out.add(LLMModel(id = id, displayName = id, provider = "Antigravity"))
                 }
             }
             is JSONArray -> {
-                // Array format: each entry has `name` (id) + `displayName`.
+                // Array format: each entry has `name` (the id; `displayName`
+                // is ignored under the exact-name law).
                 for (i in 0 until modelsField.length()) {
                     val obj = modelsField.optJSONObject(i) ?: continue
                     val id = obj.optString("name").ifEmpty { obj.optString("id") }
                     if (id.isEmpty()) continue
-                    val displayName = obj.optString("displayName", id)
-                    out.add(LLMModel(id = id, displayName = displayName, provider = "Antigravity"))
+                    out.add(LLMModel(id = id, displayName = id, provider = "Antigravity"))
                 }
             }
         }

@@ -179,6 +179,10 @@ class ModelOverridesExportImportRoundTripTest {
         val modelId = m.optString("modelId", "")
         val displayName = m.optString("displayName", modelId)
         val isCustom = m.optBoolean("isCustom", false)
+        // Exact-name law, as in production (whose voice-seed exemption needs
+        // the instance's base URL, which this port does not carry): the base
+        // name is forced to the id; a custom typed name is promoted below.
+        val baseDisplayName = modelId
         val isHidden = m.optBoolean("isHidden", false)
         val contextWindow =
             if (m.has("contextWindow")) m.optInt("contextWindow").takeIf { it > 0 } else null
@@ -191,7 +195,7 @@ class ModelOverridesExportImportRoundTripTest {
         val (baseIn, baseOut) = readModalities(m)
         val model = LLMModel(
             id = modelId,
-            displayName = displayName,
+            displayName = baseDisplayName,
             provider = providerType.displayName,
             contextWindow = contextWindow,
             maxOutputTokens = maxOutputTokens,
@@ -236,10 +240,19 @@ class ModelOverridesExportImportRoundTripTest {
         } else {
             ModelOverrides()
         }
+        val promotedName = if (isCustom && overrides.displayName == null) {
+            displayName.takeIf { it.isNotBlank() && it != modelId }
+        } else {
+            null
+        }
         return ModelEntry(
             providerInstanceId = "imported",
             baseModel = model,
-            overrides = overrides,
+            overrides = if (promotedName != null) {
+                overrides.copy(displayName = promotedName)
+            } else {
+                overrides
+            },
             isCustom = isCustom,
             isHidden = isHidden,
         )
@@ -400,6 +413,41 @@ class ModelOverridesExportImportRoundTripTest {
         assertEquals(false, back.overrides.supportsReasoning)
     }
 
+    /** Exact-name law on import: pretty base names never survive as base. */
+    @Test
+    fun `import forces the base name to the id and promotes a custom typed name`() {
+        val nonCustom = importEntry(
+            JSONObject(
+                """{"modelId":"oc2api/hy4-flash-free","displayName":"Hy4 Flash"}""",
+            ),
+            ProviderType.openAI,
+        )
+        assertEquals("oc2api/hy4-flash-free", nonCustom.baseModel.displayName)
+        assertNull(nonCustom.overrides.displayName)
+
+        val custom = importEntry(
+            JSONObject(
+                """{"modelId":"mine","displayName":"My Model","isCustom":true}""",
+            ),
+            ProviderType.openAI,
+        )
+        assertEquals("mine", custom.baseModel.displayName)
+        assertEquals("My Model", custom.overrides.displayName)
+        assertEquals("My Model", custom.model.displayName)
+
+        // An override already present stands; the typed base name does not
+        // replace it.
+        val customWithOverride = importEntry(
+            JSONObject(
+                """{"modelId":"mine","displayName":"My Model","isCustom":true,
+                    "overrides":{"displayName":"Renamed"}}""",
+            ),
+            ProviderType.openAI,
+        )
+        assertEquals("mine", customWithOverride.baseModel.displayName)
+        assertEquals("Renamed", customWithOverride.overrides.displayName)
+    }
+
     /** An empty header map is not written, and comes back as null rather than {}. */
     @Test
     fun `an empty custom header map round-trips to null`() {
@@ -442,6 +490,8 @@ class ModelOverridesExportImportRoundTripTest {
                 "overrides":{"supportsReasoning":true,"modalityOverride":$bits}}""",
         )
         val back = importEntry(iosShaped, ProviderType.anthropic)
+        // Exact-name law: the iOS export's pretty base name does not come back.
+        assertEquals("claude-sonnet-4-6", back.baseModel.displayName)
         assertEquals(listOf("text", "image", "pdf"), back.baseModel.inputModalities)
         assertEquals(listOf("text"), back.baseModel.outputModalities)
         assertEquals(listOf("text", "image", "pdf"), back.overrides.inputModalities)
@@ -655,6 +705,10 @@ class ModelOverridesExportImportRoundTripTest {
         assertTrue(
             "the bitfield fallback must still exist",
             src.contains("readModalitiesWithBitfieldFallback"),
+        )
+        assertTrue(
+            "exact-name import normalization must still exist",
+            src.contains("baseDisplayName") && src.contains("promotedName"),
         )
         assertTrue(
             "absent temperature must stay null rather than 0.0",

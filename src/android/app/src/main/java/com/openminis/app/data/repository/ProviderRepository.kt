@@ -1370,8 +1370,9 @@ class ProviderRepository(private val context: Context) {
         )
         // [FIX-261103-01] The listed/kept/deleted split itself: listed models
         // carry uuid/overrides/isHidden/userModifiedAt/isCustom forward, voice
-        // seeds keep their modality, a bare id does not replace a good
-        // displayName, duplicate listed ids collapse to one entry.
+        // seeds keep their modality and human name, every other base
+        // displayName is forced to the exact model id (a user's name lives in
+        // the override), duplicate listed ids collapse to one entry.
         val merge = ModelListReconcile.merge(instanceId, existing, models, templateVoiceModelById, authority)
         if (merge.keptUnnamed.isNotEmpty()) {
             android.util.Log.i(
@@ -1418,7 +1419,14 @@ class ProviderRepository(private val context: Context) {
             } else {
                 // First miss stamps the clock; later misses keep it, so the
                 // window measures real elapsed absence rather than restarting.
-                keptAbsent.add(entry.copy(absentSince = since))
+                // Exact-name law applies here too: these entries bypass
+                // merge's kept list, so normalize before stamping (an entry
+                // already normalized and stamped is reused as-is).
+                val normalized = ModelListReconcile.normalizeEntry(entry)
+                keptAbsent.add(
+                    if (normalized.absentSince == since) normalized
+                    else normalized.copy(absentSince = since),
+                )
             }
         }
         if (keptAbsent.isNotEmpty()) {
@@ -1439,9 +1447,13 @@ class ProviderRepository(private val context: Context) {
         // twin's absence puts the id in merge.deletedIds, and merge's kept
         // filter drops by id, so the custom entry would go with it. It is the
         // user's model; rescue it explicitly.
-        val rescuedCustom = existing.filter { e ->
-            e.isCustom && e.baseModel.id !in listedIds && e.baseModel.id in merge.deletedIds
-        }
+        val rescuedCustom = existing
+            .filter { e ->
+                e.isCustom && e.baseModel.id !in listedIds && e.baseModel.id in merge.deletedIds
+            }
+            // Same exact-name normalization merge's kept list gets: a typed
+            // base name moves into the override, the base becomes the id.
+            .map { ModelListReconcile.normalizeEntry(it, it.baseModel.id in templateVoiceModelById) }
         if (rescuedCustom.isNotEmpty()) {
             android.util.Log.i(
                 "ProviderRepo",
@@ -2970,7 +2982,8 @@ class ProviderRepository(private val context: Context) {
                                 .map { m ->
                                     LLMModel(
                                         id = m.id,
-                                        displayName = m.displayName,
+                                        // Exact-name law: display = exact id.
+                                        displayName = m.id,
                                         provider = "GitHub Copilot",
                                         contextWindow = m.contextWindow,
                                         maxOutputTokens = m.maxOutputTokens,
@@ -4085,6 +4098,10 @@ class ProviderRepository(private val context: Context) {
         // Import models (replace built-in defaults)
         val models = dict.optJSONArray("models")
         if (models != null && models.length() > 0) {
+            // Exact-name law, voice seeds exempt: this instance's template
+            // voice ids keep their human name in the base.
+            val voiceSeedIds = VoiceProviderTemplate.template(instance.customBaseURL)
+                ?.mockModels?.map { it.id }?.toSet() ?: emptySet()
             val entries = mutableListOf<ModelEntry>()
             for (i in 0 until models.length()) {
                 val m = models.getJSONObject(i)
@@ -4092,6 +4109,14 @@ class ProviderRepository(private val context: Context) {
                 if (modelId.isEmpty()) continue
                 val displayName = m.optString("displayName", modelId)
                 val isCustom = m.optBoolean("isCustom", false)
+                // Exact-name law: a non-custom base name is forced to the id
+                // (an old export's pretty label does not come back); a custom
+                // entry's typed name is promoted into the override below.
+                val baseDisplayName = if (modelId in voiceSeedIds) {
+                    displayName.ifBlank { modelId }
+                } else {
+                    modelId
+                }
                 val isHidden = m.optBoolean("isHidden", false)
                 val contextWindow = if (m.has("contextWindow")) m.optInt("contextWindow").takeIf { it > 0 } else null
                 val maxOutputTokens = if (m.has("maxOutputTokens")) m.optInt("maxOutputTokens").takeIf { it > 0 } else null
@@ -4114,7 +4139,7 @@ class ProviderRepository(private val context: Context) {
                 val (baseIn, baseOut) = readModalitiesWithBitfieldFallback(m)
                 val model = LLMModel(
                     id = modelId,
-                    displayName = displayName,
+                    displayName = baseDisplayName,
                     provider = providerType.displayName,
                     contextWindow = contextWindow,
                     maxOutputTokens = maxOutputTokens,
@@ -4176,10 +4201,21 @@ class ProviderRepository(private val context: Context) {
                 } else {
                     ModelOverrides()
                 }
+                val promotedName = if (isCustom && overrides.displayName == null &&
+                    modelId !in voiceSeedIds
+                ) {
+                    displayName.takeIf { it.isNotBlank() && it != modelId }
+                } else {
+                    null
+                }
                 entries.add(ModelEntry(
                     providerInstanceId = instance.id,
                     baseModel = model,
-                    overrides = overrides,
+                    overrides = if (promotedName != null) {
+                        overrides.copy(displayName = promotedName)
+                    } else {
+                        overrides
+                    },
                     isCustom = isCustom,
                     isHidden = isHidden,
                 ))

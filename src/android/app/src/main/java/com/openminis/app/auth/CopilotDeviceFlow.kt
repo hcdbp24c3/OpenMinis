@@ -388,7 +388,8 @@ object CopilotDeviceFlow {
             out.add(
                 CopilotModel(
                     id = id,
-                    displayName = m.optString("name", "").ifEmpty { id },
+                    // Exact-name law: ignore `name`; display = exact id.
+                    displayName = id,
                     contextWindow = limits?.optInt("max_context_window_tokens", 0)
                         ?.takeIf { it > 0 },
                     maxOutputTokens = limits?.optInt("max_output_tokens", 0)

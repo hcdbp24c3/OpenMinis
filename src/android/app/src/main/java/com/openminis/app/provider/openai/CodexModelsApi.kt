@@ -328,7 +328,8 @@ object CodexModelsApi {
 
         return LLMModel(
             id = id,
-            displayName = obj.optString("display_name").trim().ifEmpty { id },
+            // Exact-name law: ignore `display_name`; display = exact id.
+            displayName = id,
             provider = "OpenAI",
             contextWindow = contextWindow,
             maxOutputTokens = maxOutput,
@@ -472,12 +473,9 @@ object CodexModelsApi {
                     ?: filled.reasoningEffortValues,
                 // [T-ultrafast-catalog-tiers] Only the Codex catalog knows this.
                 serviceTiers = authoritative.serviceTiers ?: filled.serviceTiers,
-                // displayName: see [preferredName]. Compared against our
-                // hand-written label for this id, NOT against `filled` —
-                // models.dev enrichment never touches displayName, so
-                // `filled.displayName` is just the route's own string and
-                // comparing the two would always be a no-op.
-                displayName = preferredName(authoritative.id, authoritative.displayName),
+                // Exact-name law: display = exact id, whatever either
+                // source called it.
+                displayName = authoritative.id,
             )
         }
     }
@@ -505,38 +503,6 @@ object CodexModelsApi {
         fromCatalog == null -> fromRoute
         else -> maxOf(fromRoute, fromCatalog)
     }
-
-    /**
-     * Keep our own display name when the route's differs only in punctuation.
-     *
-     * Also found on-device: a successful discovery renamed "GPT-6 Astra" to
-     * "GPT-6-Astra" and "GPT-5.6 Sol" to "GPT-5.6-Sol". The backend's
-     * `display_name` is slug-derived, so for every model we already ship it is
-     * strictly worse-looking than the hand-written label — and it silently
-     * renamed models the user has been reading for months, in exchange for
-     * nothing.
-     *
-     * The comparison strips separators and case, so this can ONLY suppress a
-     * cosmetic difference. A genuinely different name still comes through, and
-     * a NEW model — the whole point of this feature, and therefore absent from
-     * [builtInNames] — keeps the route's name untouched.
-     */
-    private fun preferredName(id: String, fromRoute: String): String {
-        val builtIn = builtInNames[id] ?: return fromRoute
-        return if (cosmeticKey(fromRoute) == cosmeticKey(builtIn)) builtIn else fromRoute
-    }
-
-    /**
-     * Our hand-written labels, by id. Read from the same list the fallback
-     * tier serves, so the two tiers can never disagree about what a model is
-     * called — a refresh must not rename anything just because it succeeded.
-     */
-    private val builtInNames: Map<String, String> by lazy {
-        OpenAIModelsApi.fetchModelsOAuth().associate { it.id to it.displayName }
-    }
-
-    private fun cosmeticKey(s: String): String =
-        s.lowercase().filter { it.isLetterOrDigit() }
 
     private fun JSONArray.toStringList(): List<String> {
         val out = ArrayList<String>(length())

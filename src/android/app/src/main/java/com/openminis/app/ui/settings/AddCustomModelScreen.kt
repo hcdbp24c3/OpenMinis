@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.openminis.app.data.model.LLMModel
 import com.openminis.app.data.model.ModelEntry
+import com.openminis.app.data.model.ModelOverrides
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.ui.components.RowLabel
 import com.openminis.app.ui.components.SectionTextField
@@ -136,19 +137,24 @@ fun AddCustomModelScreen(
         Spacer(Modifier.height(20.dp))
         MinisButton(
             onClick = {
-                val name = displayName.ifBlank { modelId }
+                // Exact-name law: the base name is the exact id; a typed name
+                // is the user's, so it goes in the override. A custom voice
+                // is exempt — its human name stays on the model itself.
+                val typedName = displayName.trim().takeIf { it.isNotEmpty() && it != trimmedId }
                 val model = if (voiceMode) {
                     CustomVoiceEntry.model(modelId, displayName, instance.providerType.displayName)
                 } else {
                     LLMModel(
-                        id = modelId.trim(),
-                        displayName = name.trim(),
+                        id = trimmedId,
+                        displayName = trimmedId,
                         provider = instance.providerType.displayName,
                     )
                 }
                 val entry = ModelEntry(
                     providerInstanceId = instanceId,
                     baseModel = model,
+                    overrides = if (voiceMode) ModelOverrides()
+                        else ModelOverrides(displayName = typedName),
                     isCustom = true,
                 )
                 providerRepository.addEntry(entry)

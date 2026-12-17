@@ -237,7 +237,7 @@ class CopilotModelFilterTest {
             ]}
         """.trimIndent()
         assertEquals(
-            listOf("keep" to "Keep"),
+            listOf("keep" to "keep"),
             CopilotDeviceFlow.parseModelIds(JSONObject(body)),
         )
     }

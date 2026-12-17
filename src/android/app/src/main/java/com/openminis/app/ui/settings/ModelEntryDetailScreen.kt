@@ -169,7 +169,19 @@ fun ModelEntryDetailScreen(
                         outputModalitiesTouched = outputModalitiesTouched,
                     )
                     val updated = if (entry.isCustom) {
-                        entry.copy(baseModel = baseModel.copy(id = modelId), overrides = newOverrides, isHidden = isHidden)
+                        // Exact-name law: a base name that was the old id
+                        // follows the new one; a different base name (a voice
+                        // handle, a legacy typed name) is left alone, and a
+                        // typed name the user edited sits in the override.
+                        entry.copy(
+                            baseModel = baseModel.copy(
+                                id = modelId,
+                                displayName = if (baseModel.displayName == baseModel.id) modelId
+                                    else baseModel.displayName,
+                            ),
+                            overrides = newOverrides,
+                            isHidden = isHidden,
+                        )
                     } else {
                         entry.copy(overrides = newOverrides, isHidden = isHidden)
                     }

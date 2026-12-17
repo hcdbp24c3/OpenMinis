@@ -5,6 +5,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class LLMModel(
     val id: String,
+    // Exact-name law (fork): the default display name IS the exact model id,
+    // prefix and suffix included ("oc2api/hy4-flash-free" stays whole). A name
+    // the user typed lives in ModelOverrides.displayName, never here. Voice
+    // template / system voice entries are the one exemption: their ids are
+    // opaque voice handles, so their human name stays in this field.
     val displayName: String,
     val provider: String,
     val contextWindow: Int? = null,
@@ -153,18 +158,18 @@ data class LLMModel(
         // (offThinking -> LOW_EFFORT), because it cannot be switched off. The
         // Max ceiling comes from ThinkingLevelCatalog. Anthropic refuses it
         // below claude-cli/2.1.290.
-        val claudeFable52 = LLMModel("claude-fable-5-2", "Claude Fable 5.2", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
-        val claudeFable51 = LLMModel("claude-fable-5-1", "Claude Fable 5.1", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
-        val claudeFable5 = LLMModel("claude-fable-5", "Claude Fable 5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeFable52 = LLMModel("claude-fable-5-2", "claude-fable-5-2", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeFable51 = LLMModel("claude-fable-5-1", "claude-fable-5-1", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeFable5 = LLMModel("claude-fable-5", "claude-fable-5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         // [T-anthropic-opus55-catalog] Claude Opus 5.5 — 5-series, so
         // parseClaudeVersion already routes it to adaptive thinking and away
         // from both `temperature` and the literal `thinking.type="disabled"`
         // (which this model 400s on). Requires claude-cli >= 2.1.280 in the
         // mimicry User-Agent; below that the backend refuses the model in a
         // way that reads like a catalog error rather than a version gate.
-        val claudeOpus55 = LLMModel("claude-opus-5-5", "Claude Opus 5.5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
-        val claudeOpus48 = LLMModel("claude-opus-4-8", "Claude Opus 4.8", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
-        val claudeOpus46 = LLMModel("claude-opus-4-6", "Claude Opus 4.6", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeOpus55 = LLMModel("claude-opus-5-5", "claude-opus-5-5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeOpus48 = LLMModel("claude-opus-4-8", "claude-opus-4-8", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeOpus46 = LLMModel("claude-opus-4-6", "claude-opus-4-6", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         // [T-anthropic-sonnet55] Claude Sonnet 5.5 (CLIProxyAPI registry
         // 9a3b869f, iOS 965ff194d): 1M context, 128K output (not Sonnet 5's
         // 64K), text + image in via the Anthropic provider default, thinking
@@ -175,23 +180,23 @@ data class LLMModel(
         // default high effort (AnthropicProvider.offThinking answers
         // BETWEEN_TOOLS, [T-claude5-thinking-off]). Served under the unchanged
         // claude-cli fingerprint (2.1.280 then; 2.1.321 now).
-        val claudeSonnet55 = LLMModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
+        val claudeSonnet55 = LLMModel("claude-sonnet-5-5", "claude-sonnet-5-5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 128_000, supportsReasoning = true)
         // [T-anthropic-sonnet5-catalog-android] Claude Sonnet 5 — same 5-series
         // adaptive-thinking + no-temperature handling (parseClaudeVersion) and
         // identical modalities/capabilities as the Sonnet 4.6 entry below.
-        val claudeSonnet5 = LLMModel("claude-sonnet-5", "Claude Sonnet 5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 64_000, supportsReasoning = true)
-        val claudeSonnet46 = LLMModel("claude-sonnet-4-6", "Claude Sonnet 4.6", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 64_000, supportsReasoning = true)
-        val claudeHaiku45 = LLMModel("claude-haiku-4-5", "Claude Haiku 4.5", "Anthropic", contextWindow = 200_000, maxOutputTokens = 64_000, supportsReasoning = true)
+        val claudeSonnet5 = LLMModel("claude-sonnet-5", "claude-sonnet-5", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 64_000, supportsReasoning = true)
+        val claudeSonnet46 = LLMModel("claude-sonnet-4-6", "claude-sonnet-4-6", "Anthropic", contextWindow = 1_000_000, maxOutputTokens = 64_000, supportsReasoning = true)
+        val claudeHaiku45 = LLMModel("claude-haiku-4-5", "claude-haiku-4-5", "Anthropic", contextWindow = 200_000, maxOutputTokens = 64_000, supportsReasoning = true)
 
         // Newest first, matching iOS's ordering (LLMTypes.swift `allAnthropic`).
         val allAnthropic = listOf(claudeFable52, claudeFable51, claudeFable5, claudeOpus55, claudeOpus48, claudeOpus46, claudeSonnet55, claudeSonnet5, claudeSonnet46, claudeHaiku45)
 
         // Gemini
-        val gemini3Pro = LLMModel("gemini-3-pro-preview", "Gemini 3 Pro (Preview)", "Google")
-        val gemini3Flash = LLMModel("gemini-3-flash-preview", "Gemini 3 Flash (Preview)", "Google")
-        val gemini25Pro = LLMModel("gemini-2.5-pro", "Gemini 2.5 Pro", "Google")
-        val gemini25Flash = LLMModel("gemini-2.5-flash", "Gemini 2.5 Flash", "Google")
-        val gemini25FlashLite = LLMModel("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite", "Google")
+        val gemini3Pro = LLMModel("gemini-3-pro-preview", "gemini-3-pro-preview", "Google")
+        val gemini3Flash = LLMModel("gemini-3-flash-preview", "gemini-3-flash-preview", "Google")
+        val gemini25Pro = LLMModel("gemini-2.5-pro", "gemini-2.5-pro", "Google")
+        val gemini25Flash = LLMModel("gemini-2.5-flash", "gemini-2.5-flash", "Google")
+        val gemini25FlashLite = LLMModel("gemini-2.5-flash-lite", "gemini-2.5-flash-lite", "Google")
 
         val allGemini = listOf(gemini3Pro, gemini3Flash, gemini25Pro, gemini25Flash, gemini25FlashLite)
 
@@ -205,24 +210,24 @@ data class LLMModel(
         // honours it. Mirrors iOS LLMTypes.swift defaults plus the
         // OpenAIAgentProvider `supportsReasoning ?? true` GPT-5.x
         // assumption (T119).
-        val gpt55 = LLMModel("gpt-5.5", "GPT-5.5", "OpenAI", supportsReasoning = true)
-        val gpt53Codex = LLMModel("gpt-5.3-codex", "GPT-5.3 Codex", "OpenAI", supportsReasoning = true)
-        val gpt52Codex = LLMModel("gpt-5.2-codex", "GPT-5.2 Codex", "OpenAI", supportsReasoning = true)
-        val gpt51CodexMax = LLMModel("gpt-5.1-codex-max", "GPT-5.1 Codex Max", "OpenAI", supportsReasoning = true)
-        val gpt52 = LLMModel("gpt-5.2", "GPT-5.2", "OpenAI", supportsReasoning = true)
-        val gpt4o = LLMModel("gpt-4o", "GPT-4o", "OpenAI")
-        val gpt4oMini = LLMModel("gpt-4o-mini", "GPT-4o Mini", "OpenAI")
+        val gpt55 = LLMModel("gpt-5.5", "gpt-5.5", "OpenAI", supportsReasoning = true)
+        val gpt53Codex = LLMModel("gpt-5.3-codex", "gpt-5.3-codex", "OpenAI", supportsReasoning = true)
+        val gpt52Codex = LLMModel("gpt-5.2-codex", "gpt-5.2-codex", "OpenAI", supportsReasoning = true)
+        val gpt51CodexMax = LLMModel("gpt-5.1-codex-max", "gpt-5.1-codex-max", "OpenAI", supportsReasoning = true)
+        val gpt52 = LLMModel("gpt-5.2", "gpt-5.2", "OpenAI", supportsReasoning = true)
+        val gpt4o = LLMModel("gpt-4o", "gpt-4o", "OpenAI")
+        val gpt4oMini = LLMModel("gpt-4o-mini", "gpt-4o-mini", "OpenAI")
         val o3 = LLMModel("o3", "o3", "OpenAI", supportsReasoning = true)
-        val o4Mini = LLMModel("o4-mini", "o4 Mini", "OpenAI", supportsReasoning = true)
-        val codexMini = LLMModel("codex-mini-latest", "Codex Mini", "OpenAI", supportsReasoning = true)
+        val o4Mini = LLMModel("o4-mini", "o4-mini", "OpenAI", supportsReasoning = true)
+        val codexMini = LLMModel("codex-mini-latest", "codex-mini-latest", "OpenAI", supportsReasoning = true)
 
         val allOpenAI = listOf(gpt55, gpt53Codex, gpt52Codex, gpt51CodexMax, gpt52, gpt4o, gpt4oMini, o3, o4Mini, codexMini)
 
         // OpenRouter (matching iOS built-in set)
-        val orClaudeSonnet4 = LLMModel("anthropic/claude-sonnet-4", "Claude Sonnet 4", "OpenRouter")
-        val orGemini25Flash = LLMModel("google/gemini-2.5-flash", "Gemini 2.5 Flash", "OpenRouter")
-        val orGpt4o = LLMModel("openai/gpt-4o", "GPT-4o", "OpenRouter")
-        val orLlamaMaverick = LLMModel("meta-llama/llama-4-maverick", "Llama 4 Maverick", "OpenRouter")
+        val orClaudeSonnet4 = LLMModel("anthropic/claude-sonnet-4", "anthropic/claude-sonnet-4", "OpenRouter")
+        val orGemini25Flash = LLMModel("google/gemini-2.5-flash", "google/gemini-2.5-flash", "OpenRouter")
+        val orGpt4o = LLMModel("openai/gpt-4o", "openai/gpt-4o", "OpenRouter")
+        val orLlamaMaverick = LLMModel("meta-llama/llama-4-maverick", "meta-llama/llama-4-maverick", "OpenRouter")
 
         val allOpenRouter = listOf(orClaudeSonnet4, orGemini25Flash, orGpt4o, orLlamaMaverick)
 
@@ -242,20 +247,20 @@ data class LLMModel(
         // that fix refreshModels does a real GET /v1/models against api.x.ai,
         // so a model released after this build still shows up. Keeping the
         // list current only improves the pre-network first paint.
-        val grok46 = LLMModel("grok-4.6", "Grok 4.6", "xAI", supportsReasoning = true)
-        val grok45 = LLMModel("grok-4.5", "Grok 4.5", "xAI", supportsReasoning = true)
-        val grok43 = LLMModel("grok-4.3", "Grok 4.3", "xAI", supportsReasoning = true)
-        val grok420Reasoning = LLMModel("grok-4.20-0309-reasoning", "Grok 4.20 Reasoning", "xAI", supportsReasoning = true)
-        val grok420NonReasoning = LLMModel("grok-4.20-0309-non-reasoning", "Grok 4.20", "xAI")
-        val grok420MultiAgent = LLMModel("grok-4.20-multi-agent-0309", "Grok 4.20 Multi-Agent", "xAI", supportsReasoning = true)
-        val grokBuild01 = LLMModel("grok-build-0.1", "Grok Build 0.1", "xAI")
-        val grok3Mini = LLMModel("grok-3-mini", "Grok 3 Mini", "xAI", supportsReasoning = true)
-        val grok3MiniFast = LLMModel("grok-3-mini-fast", "Grok 3 Mini Fast", "xAI", supportsReasoning = true)
-        val grokComposer25Fast = LLMModel("grok-composer-2.5-fast", "Grok Composer 2.5 Fast", "xAI")
+        val grok46 = LLMModel("grok-4.6", "grok-4.6", "xAI", supportsReasoning = true)
+        val grok45 = LLMModel("grok-4.5", "grok-4.5", "xAI", supportsReasoning = true)
+        val grok43 = LLMModel("grok-4.3", "grok-4.3", "xAI", supportsReasoning = true)
+        val grok420Reasoning = LLMModel("grok-4.20-0309-reasoning", "grok-4.20-0309-reasoning", "xAI", supportsReasoning = true)
+        val grok420NonReasoning = LLMModel("grok-4.20-0309-non-reasoning", "grok-4.20-0309-non-reasoning", "xAI")
+        val grok420MultiAgent = LLMModel("grok-4.20-multi-agent-0309", "grok-4.20-multi-agent-0309", "xAI", supportsReasoning = true)
+        val grokBuild01 = LLMModel("grok-build-0.1", "grok-build-0.1", "xAI")
+        val grok3Mini = LLMModel("grok-3-mini", "grok-3-mini", "xAI", supportsReasoning = true)
+        val grok3MiniFast = LLMModel("grok-3-mini-fast", "grok-3-mini-fast", "xAI", supportsReasoning = true)
+        val grokComposer25Fast = LLMModel("grok-composer-2.5-fast", "grok-composer-2.5-fast", "xAI")
         // High-frequency fast / code variants (docs.x.ai/docs/models).
-        val grok4Fast = LLMModel("grok-4-fast", "Grok 4 Fast", "xAI", supportsReasoning = true)
-        val grok4FastNonReasoning = LLMModel("grok-4-fast-non-reasoning", "Grok 4 Fast (Non-Reasoning)", "xAI")
-        val grokCodeFast1 = LLMModel("grok-code-fast-1", "Grok Code Fast 1", "xAI", supportsReasoning = true)
+        val grok4Fast = LLMModel("grok-4-fast", "grok-4-fast", "xAI", supportsReasoning = true)
+        val grok4FastNonReasoning = LLMModel("grok-4-fast-non-reasoning", "grok-4-fast-non-reasoning", "xAI")
+        val grokCodeFast1 = LLMModel("grok-code-fast-1", "grok-code-fast-1", "xAI", supportsReasoning = true)
 
         val allXAI = listOf(
             grok46,
@@ -279,69 +284,12 @@ data class LLMModel(
         // GET /coding/v1/models fetch (2026-07-23). The real catalog replaces
         // this via refreshModels after login — the upstream lineup shifts
         // (K2 → K3 → …), so we never hand-author a "complete" list.
-        val kimiK3 = LLMModel("kimi-k3", "Kimi K3", "Kimi")
-        val kimiK2 = LLMModel("kimi-k2", "Kimi K2", "Kimi")
+        val kimiK3 = LLMModel("kimi-k3", "kimi-k3", "Kimi")
+        val kimiK2 = LLMModel("kimi-k2", "kimi-k2", "Kimi")
 
         val allKimi = listOf(kimiK3, kimiK2)
 
         val allModels = allAnthropic + allGemini + allOpenAI + allOpenRouter + allXAI + allKimi
-
-        /**
-         * Heuristic display-name formatter for API model ids.
-         * Mirrors iOS `modelDisplayName(from:)`: splits on `/` and `-`, preserves a
-         * small set of uppercase acronyms, applies brand-name capitalization for
-         * well-known vendors (OpenAI, DeepSeek, etc.), and title-cases the rest.
-         */
-        fun modelDisplayName(fromId: String): String {
-            if (fromId.isBlank()) return fromId
-            // [T-android-modeldisplayname-ios-parity] Kept byte-identical to
-            // iOS `modelDisplayName(from:)` (LLMTypes.swift) — "xxl" was the
-            // one entry Android was missing.
-            val upperTokens = setOf(
-                "gpt", "glm", "oss", "ai", "xl", "xxl", "vl", "llm", "moe", "api",
-                "hd", "sd", "rp", "sft", "rl", "dpo", "gguf", "fp16", "bf16", "int4", "int8",
-            )
-            val brandRewrites = mapOf(
-                "openai" to "OpenAI",
-                "deepseek" to "DeepSeek",
-                "chatgpt" to "ChatGPT",
-                "llama" to "Llama",
-                "gemma" to "Gemma",
-                "phi" to "Phi",
-                "mistral" to "Mistral",
-                "mixtral" to "Mixtral",
-                "qwen" to "Qwen",
-                "yi" to "Yi",
-            )
-            // [T-android-modeldisplayname-ios-parity] Reflow BOTH separators
-            // into spaces, exactly as iOS does.
-            //
-            // This previously split on '-' and joined back with '-', so the
-            // function only re-cased tokens and left the machine-readable
-            // separators in place. The same DeepSeek model therefore read
-            // "DeepSeek-Flash" on Android and "DeepSeek Flash" on iOS — a
-            // user-visible inconsistency reported from the field. DeepSeek's
-            // official /v1/models sends no `name` field, so every one of its
-            // models lands on this fallback and showed the hyphenated form.
-            //
-            // `filter { it.isNotEmpty() }` stands in for Swift's
-            // `split(separator:)`, which drops empty subsequences — without it
-            // a doubled separator ("org//model") would emit a blank token and
-            // produce a double space.
-            return fromId
-                .replace('/', ' ')
-                .replace('-', ' ')
-                .split(' ')
-                .filter { it.isNotEmpty() }
-                .joinToString(" ") { token ->
-                    val lower = token.lowercase()
-                    when {
-                        brandRewrites.containsKey(lower) -> brandRewrites[lower]!!
-                        upperTokens.contains(lower) -> lower.uppercase()
-                        else -> token.replaceFirstChar { it.titlecase() }
-                    }
-                }
-        }
     }
 
     /**

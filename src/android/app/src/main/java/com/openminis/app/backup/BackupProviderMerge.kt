@@ -6,6 +6,7 @@ import com.openminis.app.data.model.ProviderConfig
 import com.openminis.app.data.model.ProviderInstance
 import com.openminis.app.data.model.SubAgentDefinition
 import com.openminis.app.data.model.SubAgentRoster
+import com.openminis.app.data.model.VoiceProviderTemplate
 import org.json.JSONObject
 
 /**
@@ -155,6 +156,14 @@ object BackupProviderMerge {
         for (li in local.instances) if (placedInstances.add(li.id)) instances += li
 
         // ── entries ──
+        // Exact-name law, voice seeds exempt: a remote-only non-custom entry
+        // lands with its base name forced to the exact id (its override, if
+        // any, is the user's name and stands). Which ids are voice seeds
+        // depends on the instance's template, as in a model-list refresh.
+        val voiceSeedIdsByInstance = instances.associate { inst ->
+            inst.id to (VoiceProviderTemplate.template(inst.customBaseURL)
+                ?.mockModels?.map { it.id }?.toSet() ?: emptySet())
+        }
         val entries = local.modelEntries.toMutableList()
         val indexByKey = HashMap<String, Int>()
         entries.forEachIndexed { i, e -> indexByKey.putIfAbsent(key(e), i) }
@@ -165,7 +174,15 @@ object BackupProviderMerge {
             val i = indexByKey[k]
             if (i == null) {
                 indexByKey[k] = entries.size
-                entries += re.copy(uuid = k)
+                val normalized = if (!re.isCustom &&
+                    re.baseModel.id !in voiceSeedIdsByInstance[re.providerInstanceId].orEmpty() &&
+                    re.baseModel.displayName != re.baseModel.id
+                ) {
+                    re.copy(baseModel = re.baseModel.copy(displayName = re.baseModel.id))
+                } else {
+                    re
+                }
+                entries += normalized.copy(uuid = k)
                 added++
                 if (re.providerInstanceId in localInstances) instancesChanged += re.providerInstanceId
                 continue
@@ -180,13 +197,10 @@ object BackupProviderMerge {
                 )
                 updated++
             }
-            // A local name that is only the raw id gains the backup's readable
-            // one (kept from the previous merge; the API never sent a name).
-            val ln = le.baseModel.displayName
-            val rn = re.baseModel.displayName
-            if ((ln.isBlank() || ln == le.baseModel.id) && rn.isNotBlank() && rn != re.baseModel.id) {
-                next = next.copy(baseModel = next.baseModel.copy(displayName = rn))
-            }
+            // Exact-name law: the backup's pretty base name is never adopted
+            // over the local raw id. The local base stays the device's truth
+            // (a refresh forces it to the id); only the backup's override —
+            // the user's name — wins, above.
             if (next != le) instancesChanged += le.providerInstanceId
             entries[i] = next
         }

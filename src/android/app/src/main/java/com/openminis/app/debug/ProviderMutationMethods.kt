@@ -323,15 +323,11 @@ internal object ProviderMutationMethods {
         val modelId = params.optString("modelId", "").ifEmpty {
             throw RPCException(-32602, "Missing 'modelId' param")
         }
-        val displayName = params.optString("displayName", "").ifEmpty {
-            // Prettify: "deepseek-v4-pro" → "Deepseek V4 Pro" — same heuristic
-            // the iOS doc describes; cheap inline impl matches the result for
-            // typical hyphenated model ids without dragging in iOS-specific
-            // formatting helpers.
-            modelId.split('-', '_', '/').joinToString(" ") { piece ->
-                if (piece.isEmpty()) "" else piece.replaceFirstChar { it.uppercase() }
-            }.trim()
-        }
+        // Exact-name law: no prettified default — the base name is the exact
+        // id, and an explicitly supplied displayName is the user's name, so
+        // it goes in the override like a manual add.
+        val typedName = params.optString("displayName", "")
+            .takeIf { it.isNotEmpty() && it != modelId }
         val contextWindow = if (params.has("contextWindow") && !params.isNull("contextWindow")) params.optInt("contextWindow") else null
         val maxOut = if (params.has("maxOutputTokens") && !params.isNull("maxOutputTokens")) params.optInt("maxOutputTokens") else null
         val supportsReasoning = if (params.has("supportsReasoning") && !params.isNull("supportsReasoning")) params.optBoolean("supportsReasoning") else null
@@ -345,7 +341,7 @@ internal object ProviderMutationMethods {
 
         val model = LLMModel(
             id = modelId,
-            displayName = displayName,
+            displayName = modelId,
             provider = instance.providerType.displayName,
             contextWindow = contextWindow,
             maxOutputTokens = maxOut,
@@ -353,7 +349,12 @@ internal object ProviderMutationMethods {
             inputModalities = inputModalities.takeIf { it.isNotEmpty() },
             outputModalities = outputModalities.takeIf { it.isNotEmpty() },
         )
-        val entry = ModelEntry(providerInstanceId = instanceId, baseModel = model, isCustom = true)
+        val entry = ModelEntry(
+            providerInstanceId = instanceId,
+            baseModel = model,
+            overrides = ModelOverrides(displayName = typedName),
+            isCustom = true,
+        )
         repo.addEntry(entry)
         return entryToJson(entry)
     }
@@ -375,7 +376,13 @@ internal object ProviderMutationMethods {
         }
         val newModel = if (params.has("modelId")) {
             val mid = params.optString("modelId", current.baseModel.id)
-            current.baseModel.copy(id = mid)
+            // Exact-name law: a base name that was the old id follows the new
+            // one; a different base name (a voice handle) is left alone.
+            current.baseModel.copy(
+                id = mid,
+                displayName = if (current.baseModel.displayName == current.baseModel.id) mid
+                    else current.baseModel.displayName,
+            )
         } else current.baseModel
 
         val newOverrides = current.overrides.copy(

@@ -12,7 +12,9 @@ import com.openminis.app.data.model.SubAgentDefinition
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,8 +31,13 @@ class ModelListReconcileTest {
 
     private val inst = "inst"
 
+    // Exact-name law: a listed model's base name is its exact id unless a
+    // test is specifically about a pretty label arriving / being stored.
     private fun model(id: String, context: Int? = null, input: List<String>? = null) =
-        LLMModel(id = id, displayName = "Name $id", provider = "Custom", contextWindow = context, inputModalities = input)
+        LLMModel(id = id, displayName = id, provider = "Custom", contextWindow = context, inputModalities = input)
+
+    private fun pretty(id: String, name: String) =
+        LLMModel(id = id, displayName = name, provider = "Custom")
 
     private fun entry(
         id: String,
@@ -40,6 +47,7 @@ class ModelListReconcileTest {
         modifiedAt: Long? = null,
         base: LLMModel = model(id),
         instance: String = inst,
+        absentSince: Long? = null,
     ) = ModelEntry(
         providerInstanceId = instance,
         baseModel = base,
@@ -48,6 +56,7 @@ class ModelListReconcileTest {
         isHidden = hidden,
         uuid = "$instance/$id",
         userModifiedAt = modifiedAt,
+        absentSince = absentSince,
     )
 
     private fun merge(
@@ -164,10 +173,125 @@ class ModelListReconcileTest {
         assertEquals(1, merge(emptyList(), listOf(model("a"), model("a"))).entries.size)
     }
 
+    // ── exact-name law ──
+
     @Test
-    fun `a bare id does not replace a good name`() {
-        val bare = LLMModel(id = "a", displayName = "a", provider = "Custom")
-        assertEquals("Name a", merge(listOf(entry("a")), listOf(bare)).entries.single().baseModel.displayName)
+    fun `a bare id replaces a stored pretty name`() {
+        // Inverted from the old rule: the exact id IS the display name now.
+        val merged = merge(listOf(entry("a", base = pretty("a", "Name a"))), listOf(model("a")))
+        val e = merged.entries.single()
+        assertEquals("a", e.baseModel.displayName)
+        assertNull(e.overrides.displayName)
+        assertEquals("a", e.model.displayName)
+    }
+
+    @Test
+    fun `a pretty incoming name is forced to the exact id, prefix and suffix whole`() {
+        val id = "oc2api/hy4-flash-free"
+        val merged = merge(
+            listOf(entry(id, base = pretty(id, "Hy4 Flash"))),
+            listOf(pretty(id, "Hy4 Flash (Free)")),
+        )
+        assertEquals(id, merged.entries.single().baseModel.displayName)
+        // And for a model with no prior entry at all.
+        val fresh = merge(emptyList(), listOf(pretty(id, "Hy4 Flash")))
+        assertEquals(id, fresh.entries.single().baseModel.displayName)
+    }
+
+    @Test
+    fun `a user override name is preserved while the base becomes the id`() {
+        val merged = merge(
+            listOf(entry("a", base = pretty("a", "Name a"), overrides = ModelOverrides(displayName = "Mine"))),
+            listOf(pretty("a", "Gateway Name")),
+        )
+        val e = merged.entries.single()
+        assertEquals("a", e.baseModel.displayName)
+        assertEquals("Mine", e.overrides.displayName)
+        assertEquals("Mine", e.model.displayName)
+    }
+
+    @Test
+    fun `a custom typed name is promoted to the override, not lost to the gateway label`() {
+        val merged = merge(
+            listOf(entry("mine", custom = true, base = pretty("mine", "My Model"))),
+            listOf(pretty("mine", "Gateway Name")),
+        )
+        val e = merged.entries.single()
+        assertTrue(e.isCustom)
+        assertEquals("mine", e.baseModel.displayName)
+        assertEquals("My Model", e.overrides.displayName)
+        assertEquals("My Model", e.model.displayName)
+    }
+
+    @Test
+    fun `a custom typed name is promoted when the model is kept unlisted`() {
+        val merged = merge(
+            listOf(entry("mine", custom = true, base = pretty("mine", "My Model")), entry("a")),
+            listOf(model("a")),
+        )
+        val e = merged.entries.single { it.baseModel.id == "mine" }
+        assertEquals("mine", e.baseModel.displayName)
+        assertEquals("My Model", e.overrides.displayName)
+    }
+
+    @Test
+    fun `a kept unlisted non-custom entry is normalized to the id`() {
+        val keptPretty = entry("b", base = pretty("b", "Name b"))
+        val keptExact = entry("c")
+        val merged = merge(
+            listOf(entry("a"), keptPretty, keptExact),
+            listOf(model("a")),
+            ModelListAuthority.PARTIAL,
+        )
+        assertEquals("b", merged.entries.single { it.baseModel.id == "b" }.baseModel.displayName)
+        // Already exact: the stored instance itself comes back.
+        assertSame(keptExact, merged.entries.single { it.baseModel.id == "c" })
+    }
+
+    @Test
+    fun `a voice seed keeps its human name listed and kept`() {
+        val seed = LLMModel(
+            id = "21m00Tcm4TlvDq8ikWAM", displayName = "Rachel (EN, F)", provider = "elevenlabs",
+            outputModalities = listOf("audio"),
+        )
+        val stored = entry(seed.id, base = seed)
+        val listed = merge(listOf(stored), listOf(model(seed.id)), seeds = mapOf(seed.id to seed))
+        assertEquals("Rachel (EN, F)", listed.entries.single().baseModel.displayName)
+        // A seed the provider lists before it was ever stored gets the
+        // template's human name, not the opaque id.
+        val fresh = merge(emptyList(), listOf(model(seed.id)), seeds = mapOf(seed.id to seed))
+        assertEquals("Rachel (EN, F)", fresh.entries.single().baseModel.displayName)
+        // Kept unlisted: untouched, same instance.
+        val kept = merge(listOf(stored, entry("a")), listOf(model("a")), seeds = mapOf(seed.id to seed))
+        assertSame(stored, kept.entries.single { it.baseModel.id == seed.id })
+        // A seed stored under its bare id regains the human name, listed or kept.
+        val bareStored = entry(seed.id, base = seed.copy(displayName = seed.id))
+        val relisted = merge(listOf(bareStored), listOf(model(seed.id)), seeds = mapOf(seed.id to seed))
+        assertEquals("Rachel (EN, F)", relisted.entries.single().baseModel.displayName)
+        val keptBare = merge(
+            listOf(bareStored, entry("a")), listOf(model("a")), seeds = mapOf(seed.id to seed),
+        )
+        assertEquals(
+            "Rachel (EN, F)",
+            keptBare.entries.single { it.baseModel.id == seed.id }.baseModel.displayName,
+        )
+    }
+
+    @Test
+    fun `an unchanged listed entry is the stored instance itself`() {
+        val stored = entry("a", hidden = true, modifiedAt = 7)
+        val merged = merge(listOf(stored), listOf(model("a")))
+        assertSame(stored, merged.entries.single())
+    }
+
+    @Test
+    fun `a listed entry that was absent is a new instance with the stamp cleared`() {
+        val stored = entry("a", absentSince = 123L)
+        val merged = merge(listOf(stored), listOf(model("a")))
+        val e = merged.entries.single()
+        assertNotSame(stored, e)
+        assertNull(e.absentSince)
+        assertEquals(stored.id, e.id)
     }
 
     // ── what counts as a real, whole answer ──

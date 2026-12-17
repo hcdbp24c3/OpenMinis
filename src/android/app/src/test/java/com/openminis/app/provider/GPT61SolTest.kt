@@ -41,7 +41,7 @@ class GPT61SolTest {
         val ids = list.map { it.id }
         assertEquals("listed right after Astra, as on iOS", ids.indexOf("gpt-6-astra") + 1, ids.indexOf("gpt-6.1-sol"))
         assertEquals(1, list.count { it.id == "gpt-6.1-sol" })
-        assertEquals("GPT-6.1 Sol", sol61.displayName)
+        assertEquals("gpt-6.1-sol", sol61.displayName)
         assertEquals("OpenAI", sol61.provider)
         assertEquals(272_000, sol61.contextWindow)
         assertEquals(272_000, sol61.contextWindowTokens)

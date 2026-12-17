@@ -147,7 +147,8 @@ class CopilotDeviceFlowTest {
         )
         val ids = CopilotDeviceFlow.parseModelIds(json)
         assertEquals(
-            listOf("gpt-4o" to "GPT-4o", "internal-x" to "Internal"),
+            // Exact-name law: the pair's name is the exact id, not `name`.
+            listOf("gpt-4o" to "gpt-4o", "internal-x" to "internal-x"),
             ids,
         )
     }
@@ -289,7 +290,7 @@ class CopilotDeviceFlowTest {
         )
         val m = CopilotDeviceFlow.parseModels(json).single()
         assertEquals("gpt-5", m.id)
-        assertEquals("GPT-5", m.displayName)
+        assertEquals("gpt-5", m.displayName)
         assertEquals(128000, m.contextWindow)
         assertEquals(16384, m.maxOutputTokens)
         assertTrue(m.supportsVision)

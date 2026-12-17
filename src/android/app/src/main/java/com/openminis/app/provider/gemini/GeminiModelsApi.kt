@@ -112,7 +112,8 @@ object GeminiModelsApi {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val name = obj.getString("name").removePrefix("models/")
-                val displayName = obj.optString("displayName", "").ifBlank { LLMModel.modelDisplayName(name) }
+                // Exact-name law: `name` (minus "models/") is the id and the
+                // display name; the payload's `displayName` label is ignored.
                 // Filter to chat-capable models (matching iOS).
                 val supportsGen = obj.optJSONArray("supportedGenerationMethods")
                     ?.let { methods ->
@@ -121,7 +122,7 @@ object GeminiModelsApi {
                         }
                     } == true
                 if (supportsGen) {
-                    result.add(LLMModel(name, displayName, "Google"))
+                    result.add(LLMModel(name, name, "Google"))
                 }
             }
             if (result.isEmpty()) {

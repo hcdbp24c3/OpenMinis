@@ -127,15 +127,17 @@ class ModelsCollection(
                 "Model '$modelIdStr' already exists on provider '$instanceId' (entry id ${duplicate.id})."
             )
         }
-        val displayName = (obj["display_name"] as? ConfigValue.Str)?.value?.takeIf { it.isNotEmpty() }
-            ?: modelIdStr
+        // Exact-name law: the base name is the exact id; a supplied
+        // display_name is the user's name and lives in the override.
+        val typedName = (obj["display_name"] as? ConfigValue.Str)?.value
+            ?.takeIf { it.isNotEmpty() && it != modelIdStr }
         val contextWindow = (obj["context_window"] as? ConfigValue.Int)?.value?.takeIf { it > 0 }
         val maxOut = (obj["max_output_tokens"] as? ConfigValue.Int)?.value?.takeIf { it > 0 }
         val supportsReasoning = (obj["supports_reasoning"] as? ConfigValue.Bool)?.value
 
         val model = LLMModel(
             id = modelIdStr,
-            displayName = displayName,
+            displayName = modelIdStr,
             provider = instanceId,
             contextWindow = contextWindow,
             maxOutputTokens = maxOut,
@@ -144,6 +146,7 @@ class ModelsCollection(
         val entry = ModelEntry(
             providerInstanceId = instanceId,
             baseModel = model,
+            overrides = ModelOverrides(displayName = typedName),
             isCustom = true,
             isHidden = false,
             userModifiedAt = System.currentTimeMillis(),
@@ -251,7 +254,7 @@ class ModelsCollection(
         ClosureField(
             path = "models.$id.displayName",
             displayName = "Display name",
-            description = "User-visible label override. Empty restores the API default.",
+            description = "User-visible label override. Empty restores the exact model id.",
             valueSchema = ConfigSchema.Str(maxLength = 200),
             risk = ConfigRisk.NORMAL,
             revertable = true,
