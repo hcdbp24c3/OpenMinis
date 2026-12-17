@@ -205,7 +205,11 @@ class SupportsReasoningDefaultsTest {
             // inlines the call. Either form is the same stamp: endpoint first,
             // then true for known families, null otherwise, never false.
             "the prefill must stamp true for known families and null otherwise, never false",
-            src.contains("supportsReasoning = apiReasoning ?: if (knownReasoning) true else null") ||
+            // [T-thinking-efforts-from-api] (fork) Declared effort tiers
+            // join the true-stamping branch: endpoint bool first, then
+            // true for known families or declared tiers, null otherwise.
+            src.contains("supportsReasoning = apiReasoning ?: if (knownReasoning || apiEfforts != null) true else null") ||
+                src.contains("supportsReasoning = apiReasoning ?: if (knownReasoning) true else null") ||
                 src.contains("supportsReasoning = reportedReasoning(obj) ?: if (knownReasoning) true else null"),
         )
     }
