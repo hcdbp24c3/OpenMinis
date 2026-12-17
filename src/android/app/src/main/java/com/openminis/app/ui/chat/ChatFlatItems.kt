@@ -759,6 +759,9 @@ internal fun streamingOverlaySubset(
  */
 internal fun ChatMessage.rendersAsUserBubble(): Boolean {
     if (role != "user") return false
+    // A hidden user nudge (internal bridge) is system-written too: no bubble,
+    // and no progress-rail marker for it either - markers are per user bubble.
+    if (isInternalBridge) return false
     if (com.openminis.app.scheduled.ScheduledTaskMarker.parse(content) != null) return false
     if (com.openminis.app.agent.jobs.AgentCallback.isCallbackText(content)) return false
     return true

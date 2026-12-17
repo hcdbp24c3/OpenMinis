@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">الملغاة: %1$d</string>
     <string name="tool_fold_expand_hint">يعرض كل استدعاء أداة</string>
     <string name="tool_fold_collapse_hint">يخفي استدعاءات الأدوات</string>
+    <string name="tool_fold_show_remaining">إظهار الأدوات المتبقية: %1$d</string>
+    <string name="tool_fold_failed_hint">يعرض استدعاءات الأدوات الفاشلة</string>
 </resources>

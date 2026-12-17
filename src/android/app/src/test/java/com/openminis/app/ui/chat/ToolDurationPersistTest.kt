@@ -56,6 +56,18 @@ class ToolDurationPersistTest {
         assertEquals("9s", formatToolDuration(run.durationMs!!))
     }
 
+    @Test fun `the fold header duration keeps a dot decimal in a comma locale`() {
+        val before = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY)
+            assertEquals("0.1s", formatToolDuration(100))
+            assertEquals("45s", formatToolDuration(45_000))
+            assertEquals("2m 10s", formatToolDuration(130_000))
+        } finally {
+            java.util.Locale.setDefault(before)
+        }
+    }
+
     @Test fun `old and unrecorded rows give 0 - no badge, no crash, nothing invented`() {
         assertEquals("", ToolDurationWire.snapshotField(null))
         assertEquals("", ToolDurationWire.snapshotField(0))

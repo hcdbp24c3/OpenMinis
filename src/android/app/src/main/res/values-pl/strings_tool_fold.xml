@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">anulowane: %1$d</string>
     <string name="tool_fold_expand_hint">Pokazuje każde wywołanie narzędzia</string>
     <string name="tool_fold_collapse_hint">Ukrywa wywołania narzędzi</string>
+    <string name="tool_fold_show_remaining">Pokaż pozostałe narzędzia: %1$d</string>
+    <string name="tool_fold_failed_hint">Pokazuje nieudane wywołania narzędzi</string>
 </resources>

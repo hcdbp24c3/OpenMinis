@@ -203,12 +203,14 @@ internal fun toolTitleLabel(toolName: String): String = when (toolName) {
     else -> "Minis is using ${toolDisplayName(toolName)}"
 }
 
-// Helper: format duration (iOS: < 1s → "0.1s", < 60s → "45s", >= 60s → "2m 10s")
+// Helper: format duration (iOS: < 1s → "0.1s", < 60s → "45s", >= 60s → "2m 10s").
+// Locale.US pinned: a comma-decimal locale must not turn "0.1s" into "0,1s"
+// in the fold header (the units are not localized either).
 internal fun formatToolDuration(ms: Long): String {
     val seconds = ms / 1000.0
     return when {
-        seconds < 1 -> String.format("%.1fs", seconds)
-        seconds < 60 -> String.format("%.0fs", seconds)
+        seconds < 1 -> String.format(java.util.Locale.US, "%.1fs", seconds)
+        seconds < 60 -> String.format(java.util.Locale.US, "%.0fs", seconds)
         else -> {
             val m = (seconds / 60).toInt()
             val s = (seconds % 60).toInt()

@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d لغوشده</string>
     <string name="tool_fold_expand_hint">هر فراخوانی ابزار را نشان می‌دهد</string>
     <string name="tool_fold_collapse_hint">فراخوانی‌های ابزار را پنهان می‌کند</string>
+    <string name="tool_fold_show_remaining">نمایش %1$d ابزار باقی‌مانده</string>
+    <string name="tool_fold_failed_hint">فراخوانی‌های ناموفق ابزار را نشان می‌دهد</string>
 </resources>

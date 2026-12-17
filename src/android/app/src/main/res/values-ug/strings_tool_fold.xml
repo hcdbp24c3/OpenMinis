@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d بىكار قىلىندى</string>
     <string name="tool_fold_expand_hint">ھەر بىر قورال چاقىرىقىنى كۆرسىتىدۇ</string>
     <string name="tool_fold_collapse_hint">قورال چاقىرىقلىرىنى يوشۇرىدۇ</string>
+    <string name="tool_fold_show_remaining">قالغان %1$d قورالنى كۆرسىتىش</string>
+    <string name="tool_fold_failed_hint">مەغلۇپ بولغان قورال چاقىرىقلىرىنى كۆرسىتىدۇ</string>
 </resources>

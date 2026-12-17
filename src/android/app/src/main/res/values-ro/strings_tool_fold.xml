@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">anulate: %1$d</string>
     <string name="tool_fold_expand_hint">Afișează fiecare apel de instrument</string>
     <string name="tool_fold_collapse_hint">Ascunde apelurile de instrumente</string>
+    <string name="tool_fold_show_remaining">Afișează instrumentele rămase: %1$d</string>
+    <string name="tool_fold_failed_hint">Afișează apelurile de instrument eșuate</string>
 </resources>

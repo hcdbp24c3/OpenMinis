@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d annullati</string>
     <string name="tool_fold_expand_hint">Mostra ogni chiamata a strumento</string>
     <string name="tool_fold_collapse_hint">Nasconde le chiamate a strumenti</string>
+    <string name="tool_fold_show_remaining">Mostra i restanti %1$d strumenti</string>
+    <string name="tool_fold_failed_hint">Mostra le chiamate a strumento non riuscite</string>
 </resources>

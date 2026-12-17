@@ -94,6 +94,26 @@ class ToolGroupChunkTest {
     }
 
     @Test
+    fun `thinking before a beyond-limit failure shows with it`() {
+        val think = AssistantBlock(id = "k24", kind = "thinking", content = "hm")
+        val blocks = ArrayList<AssistantBlock>()
+        for (i in 0 until 30) {
+            if (i == 25) blocks.add(think)
+            blocks.add(tool(i, if (i == 25) ToolBlockStatus.FAILED else ToolBlockStatus.SUCCESS))
+        }
+        val rows = folded(
+            ChatMessage(id = "m", role = "assistant", content = "", toolBlocks = blocks + reply()),
+            expanded = true,
+        )
+        val keys = rows.map { it.key }
+        assertTrue(keys.toString(), "thinking:m:k24" in keys)
+        assertEquals((0 until 20).map { "tu$it" } + "tu25", visibleToolIds(rows))
+        // Thinking right before the failure, and the hidden count is tools.
+        assertEquals(keys.indexOf("tool:m:tu25") - 1, keys.indexOf("thinking:m:k24"))
+        assertEquals(9, rows.filterIsInstance<FlatChatItem.AssistantToolGroupMore>().single().hiddenCount)
+    }
+
+    @Test
     fun `controller - reveal resets on collapse, failed tap opens chunked, search opens whole`() {
         val tools = (0 until 30).map { tool(it, if (it == 25) ToolBlockStatus.FAILED else ToolBlockStatus.SUCCESS) }
         val m = message(tools)

@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">%1$d 個已取消</string>
     <string name="tool_fold_expand_hint">顯示每次工具呼叫</string>
     <string name="tool_fold_collapse_hint">收合工具呼叫</string>
+    <string name="tool_fold_show_remaining">顯示其餘 %1$d 個工具</string>
+    <string name="tool_fold_failed_hint">顯示失敗的工具呼叫</string>
 </resources>

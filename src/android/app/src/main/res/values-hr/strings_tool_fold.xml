@@ -9,4 +9,6 @@
     <string name="tool_fold_n_cancelled">otkazano: %1$d</string>
     <string name="tool_fold_expand_hint">Prikazuje svaki poziv alata</string>
     <string name="tool_fold_collapse_hint">Skriva pozive alata</string>
+    <string name="tool_fold_show_remaining">Prikaži preostalih alata: %1$d</string>
+    <string name="tool_fold_failed_hint">Prikazuje neuspjele pozive alata</string>
 </resources>
