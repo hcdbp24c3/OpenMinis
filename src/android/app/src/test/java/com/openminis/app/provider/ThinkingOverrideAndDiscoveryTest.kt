@@ -134,7 +134,11 @@ class ThinkingOverrideAndDiscoveryTest {
 
     @Test fun `the parser stamps the endpoint's answer before the id guess`() {
         val src = ProductionSources.read("provider/openai/OpenAIModelsApi.kt")
-        assertTrue(src.contains("supportsReasoning = apiReasoning ?: if (knownReasoning) true else null,"))
+        // [T-thinking-efforts-from-api] (fork) Declared effort tiers are
+        // also an endpoint answer and stamp true when the bool is absent.
+        assertTrue(src.contains(
+            "supportsReasoning = apiReasoning ?: if (knownReasoning || apiEfforts != null) true else null,",
+        ))
     }
 
     // ── Cause 4: models.dev merge ────────────────────────────────────────
