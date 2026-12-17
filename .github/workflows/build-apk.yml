@@ -9,8 +9,14 @@ name: Build Signed APK
 # binaries are needed.
 #
 # The APK is published to ONE rolling GitHub prerelease (tag android-latest,
-# asset openminis.apk), updated in place on every default-branch build,
-# instead of a workflow artifact:
+# asset openminis.apk plus the in-app updater's protocol asset
+# MinisApp-<version>-build<N>-arm64-v8a.apk), updated in place on every
+# default-branch build, instead of a workflow artifact. The app checks this
+# fork's releases for OTA updates (RELEASE_REPO in build.gradle.kts), so
+# every CI build gets a strictly increasing versionCode:
+#   VERSION_CODE = baseVersionCode * 1000 + github.run_number
+# (base 48, run ~86 -> build 48086). run_number only grows and a base bump
+# on the next upstream sync adds another 1000, so the counter is monotonic:
 #   push to feat/model-list-search-from-api / manual run on it
 #       -> build, test, publish the release
 #   any other branch (manual run)
@@ -46,6 +52,22 @@ jobs:
           # the checkout is empty and the APK would ship without libproot.so
           # (terminal then throws "PRoot binary not found at .../lib/arm64/...").
           submodules: recursive
+
+      - name: Compute fork build counter (versionCode)
+        # VERSION_CODE = baseVersionCode * 1000 + run_number, exported for
+        # the Gradle build (MINIS_VERSION_CODE, see build.gradle.kts) and
+        # reused by the publish step for the protocol asset name and notes.
+        run: |
+          BASE_VERSION_CODE="$(sed -n 's/.*val baseVersionCode = \([0-9]*\).*/\1/p' src/android/app/build.gradle.kts | head -1)"
+          VERSION_NAME="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' src/android/app/build.gradle.kts | head -1)"
+          test -n "$BASE_VERSION_CODE" && test -n "$VERSION_NAME"
+          VERSION_CODE=$((BASE_VERSION_CODE * 1000 + ${{ github.run_number }}))
+          {
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "VERSION_CODE=$VERSION_CODE"
+            echo "MINIS_VERSION_CODE=$VERSION_CODE"
+          } >> "$GITHUB_ENV"
+          echo "Fork build: $VERSION_NAME build $VERSION_CODE (base $BASE_VERSION_CODE, run ${{ github.run_number }})"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -137,8 +159,11 @@ jobs:
           if-no-files-found: ignore
 
       # Only a default-branch push or a manual run on the default branch
-      # publishes, and only after the unit tests above pass. The asset name
-      # is stable (openminis.apk) so the release download link never changes.
+      # publishes, and only after the unit tests above pass. Two assets of
+      # the same APK bytes: openminis.apk (stable name, the manual download
+      # link never changes) and the in-app updater's protocol name
+      # MinisApp-<version>-build<VERSION_CODE>-arm64-v8a.apk, which is how
+      # the app reads the offered version/build (UpdatePolicy).
       - name: Publish APK to the rolling android-latest prerelease
         if: >-
           github.ref == 'refs/heads/feat/model-list-search-from-api' &&
@@ -150,7 +175,6 @@ jobs:
           APK="src/android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
           cp "$APK" "$RUNNER_TEMP/openminis.apk"
-          VERSION_NAME="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' src/android/app/build.gradle.kts | head -1)"
-          VERSION_CODE="$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' src/android/app/build.gradle.kts | head -1)"
-          export VERSION_NAME VERSION_CODE
-          bash .github/scripts/publish-android-release.sh "$RUNNER_TEMP/openminis.apk"
+          PROTOCOL_APK="$RUNNER_TEMP/MinisApp-$VERSION_NAME-build$VERSION_CODE-arm64-v8a.apk"
+          cp "$APK" "$PROTOCOL_APK"
+          bash .github/scripts/publish-android-release.sh "$RUNNER_TEMP/openminis.apk" "$PROTOCOL_APK"
