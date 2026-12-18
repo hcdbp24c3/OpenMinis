@@ -11,4 +11,5 @@
     <string name="tool_fold_collapse_hint">Elrejti az eszközhívásokat</string>
     <string name="tool_fold_show_remaining">A fennmaradó %1$d eszköz megjelenítése</string>
     <string name="tool_fold_failed_hint">Megjeleníti a sikertelen eszközhívásokat</string>
+    <string name="tool_fold_ran_one_tool">Ran 1 tool</string>
 </resources>

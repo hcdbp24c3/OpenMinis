@@ -529,6 +529,8 @@ internal sealed class FlatChatItem {
         val failedCount: Int,
         val durationMs: Long?,
         val expanded: Boolean,
+        /** Thinking blocks folded into the run; the header names them. */
+        val thinkingCount: Int = 0,
     ) : FlatChatItem() {
         override val key = "toolgroup:$messageId:$runKey"
         override val contentType = "toolgroup"

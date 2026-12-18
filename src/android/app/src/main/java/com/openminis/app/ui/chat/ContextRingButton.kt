@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -35,10 +34,11 @@ import com.openminis.app.R
  * [fork: context ring] Round current-context indicator in the composer,
  * left of Voice/Send. The ring itself is the button — no filled disc and
  * border around it (that double circle read as a grey donut on device).
- * Colour comes from the fill band ([contextRingBand]): mint → teal → blue
- * → violet → amber as the window fills, as a sweep gradient along the arc.
- * No breathing red glow — that alarm effect was removed at the user's
- * request; the colour lives on the ring only. Tap opens the token-usage
+ * Colour is exactly three bands ([contextRingBand]), at the user's
+ * request: green below the offload threshold, yellow from there to the
+ * compaction threshold, red at/above it. No breathing red glow — that
+ * alarm effect was removed earlier; the colour lives on the ring (and the
+ * percent figure) only. Tap opens the token-usage
  * sheet (exact used/window, cap labelling, in/out/cache, compaction).
  *
  * A leaf composable taking only the measured usage, so usage updates (per
@@ -47,24 +47,24 @@ import com.openminis.app.R
  * mic/send cluster never shifts when usage first arrives.
  */
 
-/** Fill bands for the ring colour. Pure so tests can pin the boundaries. */
-internal enum class ContextRingBand { LOW, MID, HIGH, VERY_HIGH, FULL }
+/**
+ * Fill bands for the ring colour: green / yellow / red, thresholds aligned
+ * with ContextPolicy - offload starts at 70% of the window, compaction at
+ * 85% (forUserCap and the large-window tier). Pure so tests pin boundaries.
+ */
+internal enum class ContextRingBand { GREEN, YELLOW, RED }
 
 internal fun contextRingBand(fraction: Double): ContextRingBand = when {
-    fraction >= 0.95 -> ContextRingBand.FULL
-    fraction >= 0.85 -> ContextRingBand.VERY_HIGH
-    fraction >= 0.70 -> ContextRingBand.HIGH
-    fraction >= 0.45 -> ContextRingBand.MID
-    else -> ContextRingBand.LOW
+    fraction >= 0.85 -> ContextRingBand.RED
+    fraction >= 0.70 -> ContextRingBand.YELLOW
+    else -> ContextRingBand.GREEN
 }
 
-/** Gradient stops (start → end along the arc) per band. */
-internal fun contextRingBandColors(band: ContextRingBand): List<Color> = when (band) {
-    ContextRingBand.LOW -> listOf(Color(0xFF2EE6A8), Color(0xFF17C3B2))
-    ContextRingBand.MID -> listOf(Color(0xFF17C3B2), Color(0xFF2D9CDB))
-    ContextRingBand.HIGH -> listOf(Color(0xFF2D9CDB), Color(0xFF7B61FF))
-    ContextRingBand.VERY_HIGH -> listOf(Color(0xFF7B61FF), Color(0xFFFF7AC6))
-    ContextRingBand.FULL -> listOf(Color(0xFFFF7AC6), Color(0xFFFF9F43))
+/** The one colour per band, shared by the composer ring and the stats dial. */
+internal fun contextRingBandColor(band: ContextRingBand): Color = when (band) {
+    ContextRingBand.GREEN -> Color(0xFF34D399)
+    ContextRingBand.YELLOW -> Color(0xFFFBBF24)
+    ContextRingBand.RED -> Color(0xFFF87171)
 }
 
 @Composable
@@ -85,7 +85,7 @@ internal fun ContextRingButton(
         stringResource(R.string.context_ring_unknown)
     }
     val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val colors = contextRingBandColors(contextRingBand(usage?.fraction ?: 0.0))
+    val bandColor = contextRingBandColor(contextRingBand(usage?.fraction ?: 0.0))
     Box(
         modifier = Modifier
             .size(38.dp)
@@ -109,7 +109,7 @@ internal fun ContextRingButton(
             )
             if (fraction > 0f) {
                 drawArc(
-                    brush = Brush.sweepGradient(colors + colors.first()),
+                    color = bandColor,
                     startAngle = -90f,
                     sweepAngle = 360f * fraction,
                     useCenter = false,
@@ -131,7 +131,7 @@ internal fun ContextRingButton(
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (percent != null) {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
+                bandColor
             } else {
                 MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
             },

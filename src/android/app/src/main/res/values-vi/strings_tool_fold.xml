@@ -11,4 +11,5 @@
     <string name="tool_fold_collapse_hint">Ẩn các lệnh gọi công cụ</string>
     <string name="tool_fold_show_remaining">Hiện %1$d công cụ còn lại</string>
     <string name="tool_fold_failed_hint">Hiện các lệnh gọi công cụ không thành công</string>
+    <string name="tool_fold_ran_one_tool">Đã chạy 1 công cụ</string>
 </resources>

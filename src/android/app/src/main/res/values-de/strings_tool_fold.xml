@@ -11,4 +11,5 @@
     <string name="tool_fold_collapse_hint">Blendet die Tool-Aufrufe aus</string>
     <string name="tool_fold_show_remaining">Die übrigen %1$d Tools anzeigen</string>
     <string name="tool_fold_failed_hint">Zeigt die fehlgeschlagenen Tool-Aufrufe</string>
+    <string name="tool_fold_ran_one_tool">Ran 1 tool</string>
 </resources>
