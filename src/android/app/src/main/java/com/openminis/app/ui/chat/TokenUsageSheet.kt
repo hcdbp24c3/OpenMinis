@@ -1,15 +1,22 @@
 package com.openminis.app.ui.chat
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -23,29 +30,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openminis.app.R
-import com.openminis.app.i18n.uppercaseForDisplay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * Session Token Usage bottom sheet — mirrors iOS `TokenUsageSheet` and uses
- * the standardized chat sheet shell so its header/dismiss behavior matches
- * every other "⋯" menu sheet.
- *
- * Sections (top to bottom):
- *   - Context: Context Used / Context Window / Max Output
- *   - Thinking (only when the model supports reasoning): On/Off / Level / Supported
- *   - Tokens (Session Total): Input (incl. cache) / Output
- *   - Cache (Session Total): Cache Read / Cache Write
- *   - Agent Loop: Total Loops
- *
- * Data loads asynchronously via [ChatViewModel.loadSessionTokenStats] when the
- * sheet appears; we intentionally don't hold a live subscription — token
- * counters change per API call, not per keystroke, so pull-on-open is enough.
+ * [fork: stats] Context & usage sheet, restructured after AndroidHarness's
+ * ContextPanel: dial card (percent, used/window, free chip, provenance),
+ * "What fills the context" stacked breakdown against the whole window,
+ * session token tiles, then compaction with its threshold. Numbers come
+ * from the same live figure as the composer ring; session tiles sum every
+ * persisted per-call usage row. No cost card: OpenMinis has no honest
+ * per-model pricing to compute one from.
  */
 @Composable
 fun TokenUsageSheet(
@@ -53,213 +61,409 @@ fun TokenUsageSheet(
     onDismiss: () -> Unit,
 ) {
     var stats by remember { mutableStateOf<ChatViewModel.SessionTokenStats?>(null) }
-    // [fork: context ring] Same live figure the ring shows, so sheet and
-    // ring can never disagree on used/window/percent or its source.
+    var breakdown by remember { mutableStateOf<ContextBreakdown.Result?>(null) }
     val liveUsage by viewModel.contextUsage.collectAsState()
-    val contextWindow = remember { viewModel.currentModelContextWindow }
+    val compacting by viewModel.isCompacting.collectAsState()
+    val streaming by viewModel.isStreaming.collectAsState()
     val maxOutput = remember { viewModel.currentModelMaxOutputTokens }
     val thinking = remember { viewModel.thinkingInfo() }
+    val compactThreshold = remember { viewModel.contextCompactThreshold() }
 
     LaunchedEffect(Unit) {
         stats = viewModel.loadSessionTokenStats()
+        breakdown = withContext(Dispatchers.Default) { viewModel.contextBreakdown() }
     }
 
     StandardChatSheet(
         title = stringResource(R.string.token_usage_sheet_title),
         onDismiss = onDismiss,
-        // T148: iOS uses .presentationDetents([.medium]) for the same sheet
-        // (AIChatView.swift:508). Match that proportion on Android so the
-        // half-screen feel is consistent — the token-usage view holds maybe
-        // a screenful of stat rows max and looked overgrown at 90%.
-        heightFraction = 0.5f,
+        heightFraction = 0.85f,
         grouped = true,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
         ) {
             val s = stats
-            val onText = stringResource(R.string.common_on)
-            val offText = stringResource(R.string.common_off)
-            val yesText = stringResource(R.string.common_yes)
-            val noText = stringResource(R.string.common_no)
             val usage = liveUsage
-            val usedExact = usage?.usedTokens ?: (s?.context ?: 0)
-            StatSection(
-                stringResource(R.string.token_usage_section_context),
-                listOfNotNull(
-                    stringResource(R.string.token_usage_context_used) to
-                        "${formatExactTokens(usedExact)} (${formatTokens(usedExact)})",
-                    usage?.let {
-                        stringResource(R.string.token_usage_context_percent) to "${it.displayPercent}%"
-                    },
-                    // Denominator, labelled for what it is: a binding group
-                    // cap is not the model's window, and both are shown.
-                    if (usage?.isUserCap == true) {
-                        stringResource(R.string.token_usage_context_cap) to
-                            "${formatExactTokens(usage.windowTokens)} (${formatTokens(usage.windowTokens)})"
-                    } else {
-                        (usage?.windowTokens ?: contextWindow)?.let {
-                            stringResource(R.string.token_usage_context_window) to
-                                "${formatExactTokens(it)} (${formatTokens(it)})"
-                        }
-                    },
-                    if (usage?.isUserCap == true) {
-                        stringResource(R.string.token_usage_model_window) to
-                            "${formatExactTokens(usage.modelWindowTokens)} (${formatTokens(usage.modelWindowTokens)})"
-                    } else {
-                        null
-                    },
-                    usage?.let {
-                        stringResource(R.string.token_usage_context_source) to stringResource(
-                            if (it.usedIsEstimate) {
-                                R.string.token_usage_source_estimate
-                            } else {
-                                R.string.token_usage_source_provider
-                            },
-                        )
-                    },
-                    maxOutput?.let { stringResource(R.string.token_usage_max_output) to formatTokens(it) },
-                ),
-            )
+            val window = usage?.windowTokens?.toLong() ?: 0L
+            val used = usage?.usedTokens?.toLong() ?: (s?.context?.toLong() ?: 0L)
+            val free = (window - used).coerceAtLeast(0)
 
-            thinking?.let { t ->
-                StatSection(
-                    stringResource(R.string.token_usage_section_thinking),
-                    listOfNotNull(
-                        stringResource(R.string.token_usage_thinking_label) to (if (t.enabled) onText else offText),
-                        if (t.enabled) stringResource(R.string.token_usage_thinking_level) to t.level else null,
-                        stringResource(R.string.token_usage_thinking_supported) to (if (t.supported) yesText else noText),
-                    ),
-                )
+            // ── Dial card ────────────────────────────────────────────────
+            Card {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Canvas(modifier = Modifier.size(96.dp)) {
+                            val stroke = 7.dp.toPx()
+                            val inset = stroke / 2f
+                            val arcSize = Size(size.width - stroke, size.height - stroke)
+                            drawArc(
+                                color = Color.White.copy(alpha = 0.10f),
+                                startAngle = -90f, sweepAngle = 360f, useCenter = false,
+                                topLeft = Offset(inset, inset), size = arcSize,
+                                style = Stroke(width = stroke, cap = StrokeCap.Round),
+                            )
+                            val fraction = (usage?.fraction ?: 0.0).coerceIn(0.0, 1.0).toFloat()
+                            if (fraction > 0f) {
+                                val colors = contextRingBandColors(contextRingBand(usage?.fraction ?: 0.0))
+                                drawArc(
+                                    brush = Brush.sweepGradient(colors + colors.first()),
+                                    startAngle = -90f, sweepAngle = 360f * fraction, useCenter = false,
+                                    topLeft = Offset(inset, inset), size = arcSize,
+                                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = usage?.let { "${it.displayPercent}%" } ?: "–",
+                                fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = stringResource(R.string.token_usage_context_used),
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (usage != null) {
+                                stringResource(
+                                    R.string.token_usage_used_of,
+                                    TokenCountFormatter.short(used),
+                                    TokenCountFormatter.short(window),
+                                )
+                            } else {
+                                stringResource(R.string.token_usage_provenance_pending)
+                            },
+                            fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (usage != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.token_usage_free_chip, TokenCountFormatter.short(free)),
+                                fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(
+                                    if (usage.usedIsEstimate) {
+                                        R.string.token_usage_provenance_estimate
+                                    } else {
+                                        R.string.token_usage_provenance_provider
+                                    },
+                                ),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${formatExactTokens(used)} / ${formatExactTokens(window)}",
+                                fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (usage.isUserCap) {
+                                Text(
+                                    text = stringResource(R.string.token_usage_context_cap) +
+                                        " · " + stringResource(R.string.token_usage_model_window) +
+                                        " ${TokenCountFormatter.short(usage.modelWindowTokens.toLong())}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            maxOutput?.let {
+                                Text(
+                                    text = stringResource(R.string.token_usage_max_output) +
+                                        " ${TokenCountFormatter.short(it.toLong())}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            val inputTotal = (s?.input ?: 0L) + (s?.cacheRead ?: 0L) + (s?.cacheWrite ?: 0L)
-            StatSection(
-                stringResource(R.string.token_usage_section_tokens),
-                listOf(
-                    stringResource(R.string.token_usage_input_with_cache) to formatTokens(inputTotal),
-                    stringResource(R.string.token_usage_output) to formatTokens(s?.output ?: 0L),
-                ),
-            )
+            // ── Breakdown ────────────────────────────────────────────────
+            breakdown?.takeIf { it.slices.isNotEmpty() && window > 0 }?.let { bd ->
+                Spacer(Modifier.height(12.dp))
+                Card {
+                    Text(
+                        text = stringResource(R.string.token_usage_what_fills),
+                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color.White.copy(alpha = 0.08f)),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        for (slice in bd.slices) {
+                            val f = slice.fractionOfWindow(window).toFloat()
+                            if (f <= 0f) continue
+                            Box(
+                                modifier = Modifier
+                                    .weight(f)
+                                    .fillMaxSize()
+                                    .background(sliceColor(slice.kind)),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    for (slice in bd.slices) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(10.dp).clip(CircleShape)
+                                    .background(sliceColor(slice.kind)),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(sliceLabel(slice.kind)),
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = TokenCountFormatter.short(slice.tokens),
+                                fontSize = 13.sp, fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = String.format(
+                                    java.util.Locale.US, "%.1f%%",
+                                    slice.fractionOfWindow(window) * 100,
+                                ),
+                                fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(52.dp),
+                            )
+                        }
+                    }
+                    if (bd.largestToolResults.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(R.string.token_usage_largest_tool_results),
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        for ((name, tokens) in bd.largestToolResults) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                Text(
+                                    text = name, fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = TokenCountFormatter.short(tokens),
+                                    fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.token_usage_breakdown_footnote),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
 
-            // [T-android-token-usage-cache-hit-rate] iOS parity. Hidden
-            // rather than shown as 0.0% when nothing was cached, so a
-            // provider that does no caching does not look like a cache
-            // miss — see SessionTokenStats.cacheHitRate.
-            StatSection(
-                stringResource(R.string.token_usage_section_cache),
-                listOfNotNull(
-                    stringResource(R.string.token_usage_cache_read) to formatTokens(s?.cacheRead ?: 0L),
-                    stringResource(R.string.token_usage_cache_write) to formatTokens(s?.cacheWrite ?: 0L),
-                    s?.cacheHitRate?.let {
-                        stringResource(R.string.token_usage_cache_hit_rate) to String.format(java.util.Locale.US, "%.1f%%", it)
-                    },
-                ),
+            // ── Session tiles ────────────────────────────────────────────
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(R.string.token_usage_session_tiles),
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
-
-            // [T-android-token-usage-output-speed] iOS parity. Always shown,
-            // with "—" until a turn has streamed measurably — the row's
-            // absence would otherwise read as "this build has no speed".
-            val speed = s?.outputTokensPerSecond
-            StatSection(
-                stringResource(R.string.token_usage_section_speed),
-                listOf(
+            val tiles = buildList {
+                add(stringResource(R.string.token_usage_fresh_input) to TokenCountFormatter.short(s?.input ?: 0L))
+                add(stringResource(R.string.token_usage_cache_read) to TokenCountFormatter.short(s?.cacheRead ?: 0L))
+                if ((s?.cacheWrite ?: 0L) > 0) {
+                    add(stringResource(R.string.token_usage_cache_write) to TokenCountFormatter.short(s?.cacheWrite ?: 0L))
+                }
+                add(stringResource(R.string.token_usage_output) to TokenCountFormatter.short(s?.output ?: 0L))
+                add(stringResource(R.string.token_usage_requests) to (s?.requests ?: 0).toString())
+                add(
+                    stringResource(R.string.token_usage_cache_hit_rate) to
+                        (s?.cacheHitRate?.let { String.format(java.util.Locale.US, "%.1f%%", it) }
+                            ?: stringResource(R.string.token_usage_unavailable)),
+                )
+                add(
                     stringResource(R.string.token_usage_output_speed) to
-                        (if (speed != null) String.format(java.util.Locale.US, "%.1f tok/s", speed) else "—"),
-                ),
-            )
-
-            // [fork: context ring] Compaction action from the ring's sheet,
-            // through the same guards as /compact (refuses while streaming
-            // or already compacting inside compactAll).
-            val compacting by viewModel.isCompacting.collectAsState()
-            com.openminis.app.ui.settings.SettingsSection(
-                header = stringResource(R.string.chat_menu_auto_compact),
-                topGap = 16.dp,
-            ) {
+                        (s?.outputTokensPerSecond?.let { String.format(java.util.Locale.US, "%.1f tok/s", it) } ?: "—"),
+                )
+            }
+            tiles.chunked(2).forEach { rowTiles ->
                 Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for ((label, value) in rowTiles) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .padding(14.dp),
+                        ) {
+                            Text(
+                                text = value, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = label, fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+
+            // ── Compaction ───────────────────────────────────────────────
+            Spacer(Modifier.height(4.dp))
+            Card {
+                Text(
+                    text = stringResource(R.string.chat_menu_auto_compact),
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (compactThreshold > 0 && usage != null) {
+                        stringResource(
+                            R.string.token_usage_compact_at,
+                            TokenCountFormatter.short(compactThreshold.toLong()),
+                            TokenCountFormatter.short((compactThreshold - used).coerceAtLeast(0)),
+                        )
+                    } else {
+                        stringResource(R.string.token_usage_compact_none)
+                    },
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                val enabled = !compacting && !streaming
+                Text(
+                    text = when {
+                        streaming -> stringResource(R.string.token_usage_compact_streaming)
+                        else -> stringResource(R.string.chat_compact_above_confirm)
+                    },
+                    fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    color = if (enabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                    },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !compacting) {
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = enabled) {
                             viewModel.runCompactNow()
                             onDismiss()
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                )
+                Text(
+                    text = stringResource(R.string.slash_compact_subtitle),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            // ── Thinking (compact, last) ─────────────────────────────────
+            thinking?.let { t ->
+                Spacer(Modifier.height(12.dp))
+                Card {
+                    Row(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = stringResource(R.string.chat_compact_above_confirm),
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(
-                                alpha = if (compacting) 0.4f else 1f,
-                            ),
+                            text = stringResource(R.string.token_usage_section_thinking),
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = stringResource(R.string.slash_compact_subtitle),
+                            text = buildString {
+                                append(
+                                    if (t.enabled) {
+                                        stringResource(R.string.common_on)
+                                    } else {
+                                        stringResource(R.string.common_off)
+                                    },
+                                )
+                                if (t.enabled) append(" · ").append(t.level)
+                            },
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
-
-            StatSection(
-                stringResource(R.string.token_usage_section_agent_loop),
-                listOf(stringResource(R.string.token_usage_total_loops) to (s?.loopCount ?: 0).toString()),
-            )
         }
     }
 }
 
-/**
- * [UI-261113-20] A settings-style card per group, on the grouped sheet colour.
- * The rows were bare lines on the chat colour, each with a divider under it,
- * the last one included, so the groups ran into each other.
- */
 @Composable
-private fun StatSection(title: String, rows: List<Pair<String, String>>) {
-    com.openminis.app.ui.settings.SettingsSection(header = title, topGap = 16.dp) {
-        rows.forEachIndexed { index, (label, value) ->
-            if (index > 0) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(text = label, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
-                Spacer(modifier = Modifier.width(12.dp))
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = value,
-                    fontSize = 14.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
+private fun Card(content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(16.dp),
+    ) { content() }
 }
 
-// iOS formatting: "%.1fM" >= 1M, "%.1fK" >= 1k, raw otherwise.
-private fun formatTokens(n: Long): String = when {
-    n >= 1_000_000L -> String.format("%.1fM", n / 1_000_000.0)
-    n >= 1_000L -> String.format("%.1fK", n / 1_000.0)
-    else -> n.toString()
+private fun sliceColor(kind: ContextBreakdown.Kind): Color = when (kind) {
+    ContextBreakdown.Kind.SYSTEM -> Color(0xFF7B61FF)
+    ContextBreakdown.Kind.TOOLS -> Color(0xFFFF9F43)
+    ContextBreakdown.Kind.USER -> Color(0xFF2D9CDB)
+    ContextBreakdown.Kind.ASSISTANT -> Color(0xFF2EE6A8)
+    ContextBreakdown.Kind.TOOL_CALLS -> Color(0xFF17C3B2)
+    ContextBreakdown.Kind.TOOL_RESULTS -> Color(0xFFFF7AC6)
+    ContextBreakdown.Kind.IMAGES -> Color(0xFFFFD166)
+    ContextBreakdown.Kind.REASONING -> Color(0xFF9B8CFF)
+    ContextBreakdown.Kind.FREE -> Color.White.copy(alpha = 0.08f)
 }
 
-private fun formatTokens(n: Int): String = formatTokens(n.toLong())
+private fun sliceLabel(kind: ContextBreakdown.Kind): Int = when (kind) {
+    ContextBreakdown.Kind.SYSTEM -> R.string.token_usage_slice_system
+    ContextBreakdown.Kind.TOOLS -> R.string.token_usage_slice_tools
+    ContextBreakdown.Kind.USER -> R.string.token_usage_slice_user
+    ContextBreakdown.Kind.ASSISTANT -> R.string.token_usage_slice_assistant
+    ContextBreakdown.Kind.TOOL_CALLS -> R.string.token_usage_slice_tool_calls
+    ContextBreakdown.Kind.TOOL_RESULTS -> R.string.token_usage_slice_tool_results
+    ContextBreakdown.Kind.IMAGES -> R.string.token_usage_slice_images
+    ContextBreakdown.Kind.REASONING -> R.string.token_usage_slice_reasoning
+    ContextBreakdown.Kind.FREE -> R.string.token_usage_slice_free
+}
 
-/** Exact count with thousands separators: 615600 -> "615,600". */
-private fun formatExactTokens(n: Int): String =
+private fun formatExactTokens(n: Long): String =
     String.format(java.util.Locale.US, "%,d", n)
