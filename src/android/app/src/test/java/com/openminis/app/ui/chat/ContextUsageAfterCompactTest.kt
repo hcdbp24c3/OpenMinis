@@ -39,7 +39,8 @@ class ContextUsageAfterCompactTest {
 
     @Test
     fun `the announcement is a new generation built from the measured size`() {
-        assertTrue(announceBody.contains("usedTokens = _lastTurnContextTokens.value"))
+        assertTrue(announceBody.contains("val usage = currentContextUsage() ?: return"))
+        assertTrue(vm.contains("usedTokens = _lastTurnContextTokens.value"))
         assertTrue(announceBody.contains("contextHintGeneration += 1"))
         assertTrue(announceBody.contains("_contextUsageHint.value = ContextUsageHint("))
     }
