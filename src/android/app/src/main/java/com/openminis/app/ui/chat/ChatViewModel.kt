@@ -1930,6 +1930,16 @@ class ChatViewModel(
     val lastTurnContextTokens: StateFlow<Int> = _lastTurnContextTokens.asStateFlow()
 
     /**
+     * [fork: context ring] Whether [_lastTurnContextTokens] currently holds
+     * our calibrated estimate (set by [publishMeasuredContextUsage] after a
+     * compaction/revert) rather than the provider's reported count. The ring
+     * and Token Usage sheet label the estimate; on session load the provider's
+     * persisted count seeds the figure instead (see loadSession), so reopening
+     * a chat cannot silently swap 615.6k reported for a ~99%-of-window estimate.
+     */
+    private val _contextUsedIsEstimate = MutableStateFlow(false)
+
+    /**
      * [T-ctx-measure-outbound] Calibration state for [ContextSizeMeter].
      *
      * Replaces `lastTurnContextTokensStale`, a one-shot "do not compact on this
@@ -2337,7 +2347,22 @@ class ChatViewModel(
     private fun publishMeasuredContextUsage() {
         ensureContextFixedTokens()
         val measured = measureOutboundContextTokens()
-        if (measured > 0) _lastTurnContextTokens.value = measured
+        if (measured > 0) {
+            _contextUsedIsEstimate.value = true
+            _lastTurnContextTokens.value = measured
+        }
+    }
+
+    /** [fork: context ring] The one construction site for ring/hint/sheet figures. */
+    private fun currentContextUsage(): ContextUsage? {
+        val resolved = resolvedContextWindow() ?: return null
+        return ContextUsage.from(
+            usedTokens = _lastTurnContextTokens.value,
+            windowTokens = resolved.window,
+            isUserCap = resolved.isUserCap,
+            modelWindowTokens = resolved.modelWindow,
+            usedIsEstimate = _contextUsedIsEstimate.value,
+        )
     }
 
     /**
@@ -2397,13 +2422,12 @@ class ChatViewModel(
      * or typing), which is why the two are separate flows.
      */
     internal val contextUsage: StateFlow<ContextUsage?> =
-        _lastTurnContextTokens
-            .map { tokens ->
-                // Re-resolve the window on every emission: switching model or
-                // editing a group's contextLimitTokens changes the denominator
-                // without changing the token count, and the glow must follow.
-                ContextUsage.from(tokens, effectiveContextWindowTokens())
-            }
+        combine(_lastTurnContextTokens, _contextUsedIsEstimate) { _, _ ->
+            // Re-resolve the window on every emission: switching model or
+            // editing a group's contextLimitTokens changes the denominator
+            // without changing the token count, and the ring must follow.
+            currentContextUsage()
+        }
             .stateIn(
                 viewModelScope,
                 kotlinx.coroutines.flow.SharingStarted.Eagerly,
@@ -2449,10 +2473,7 @@ class ChatViewModel(
      */
     private fun publishContextUsage(crossingOnly: Boolean) {
         if (isHelper) return
-        val usage = ContextUsage.from(
-            usedTokens = _lastTurnContextTokens.value,
-            windowTokens = effectiveContextWindowTokens(),
-        )
+        val usage = currentContextUsage()
         // The glow is derived from [contextUsage] and needs no assignment
         // here — see its KDoc. This function now decides only whether the
         // discrete placeholder LINE should appear.
@@ -2561,10 +2582,7 @@ class ChatViewModel(
 
     private fun announceContextUsageAfterCompaction() {
         if (isHelper) return
-        val usage = ContextUsage.from(
-            usedTokens = _lastTurnContextTokens.value,
-            windowTokens = effectiveContextWindowTokens(),
-        ) ?: return
+        val usage = currentContextUsage() ?: return
         contextTierTracker.observe(usage.tier, System.currentTimeMillis())
         contextHintGeneration += 1
         _contextUsageHint.value = ContextUsageHint(
@@ -4202,7 +4220,7 @@ class ChatViewModel(
      *      on Android — persisted by the group editor but never consulted at
      *      runtime.
      */
-    private fun effectiveContextWindowTokens(): Int? = resolvedContextWindow()?.first
+    private fun effectiveContextWindowTokens(): Int? = resolvedContextWindow()?.window
 
     /**
      * [T-ctx-user-cap] The effective window plus whether it came from a
@@ -4210,7 +4228,14 @@ class ChatViewModel(
      * model's native window). [ContextPolicy] needs the flag to pick
      * proportional thresholds instead of the native-window tier table.
      */
-    private fun resolvedContextWindow(forModel: LLMModel? = null): Pair<Int, Boolean>? {
+    /** [fork: context ring] Effective window, whether a group cap binds, and the model window. */
+    private data class ResolvedContextWindow(
+        val window: Int,
+        val isUserCap: Boolean,
+        val modelWindow: Int,
+    )
+
+    private fun resolvedContextWindow(forModel: LLMModel? = null): ResolvedContextWindow? {
         val config = providerRepository.config.value
         val liveModel = forModel ?: _activeEntryId.value
             ?.let { id -> config.modelEntries.find { it.id == id }?.model }
@@ -4219,15 +4244,21 @@ class ChatViewModel(
         val groupLimit = _selectedGroupId.value
             ?.let { gid -> config.modelGroups.find { it.id == gid }?.contextLimitTokens }
             ?.takeIf { it > 0 }
-            ?: return window to false
+            ?: return ResolvedContextWindow(window, false, window)
         // A cap above the model's own window is not a licence to overflow the
         // model — it just means "no practical limit".
-        return if (groupLimit < window) groupLimit to true else window to false
+        return if (groupLimit < window) {
+            ResolvedContextWindow(groupLimit, true, window)
+        } else {
+            ResolvedContextWindow(window, false, window)
+        }
     }
 
     /** [T-ctx-user-cap] Policy for the current window, honouring a user cap. */
     private fun currentContextPolicy(): Pair<ContextPolicy, Int>? {
-        val (window, isUserCap) = resolvedContextWindow() ?: return null
+        val resolved = resolvedContextWindow() ?: return null
+        val window = resolved.window
+        val isUserCap = resolved.isUserCap
         val policy = if (isUserCap) {
             ContextPolicy.forUserCap(window)
         } else {
@@ -7653,8 +7684,15 @@ class ChatViewModel(
             // next decision judging a context that no longer exists. revertCompact
             // reloads through here, which is what lets the restored history be
             // measured at its full size.
-            runCatching {
-                seedContextCalibration(chatRepository.sessionTokenUsages(realSessionId.ifEmpty { sessionId }))
+            val persistedUsageJsons = runCatching {
+                chatRepository.sessionTokenUsages(realSessionId.ifEmpty { sessionId })
+            }.getOrDefault(emptyList())
+            runCatching { seedContextCalibration(persistedUsageJsons) }
+            // [fork: context ring] The provider's last reported context size,
+            // persisted per turn — the same figure the usage capsule shows.
+            val reportedContextTokens = persistedUsageJsons.asReversed().firstNotNullOfOrNull { json ->
+                runCatching { org.json.JSONObject(json).optInt("latestContextTokens", 0) }
+                    .getOrNull()?.takeIf { it > 0 }
             }
             // [T-android-context-usage-hint] Adopt this session's pressure
             // WITHOUT announcing it. Opening an already-long conversation must
@@ -7664,10 +7702,18 @@ class ChatViewModel(
             // looks heavy on open — it just does not interrupt.
             withContext(Dispatchers.Main) {
                 _contextUsageHint.value = null
-                // [T-ctx-measure-outbound] The glow's source was never reset on
-                // load, so it could show the previous state's number (or, after
-                // a revert, the compacted context's). Show the measurement.
-                runCatching { publishMeasuredContextUsage() }
+                // [fork: context ring] Seed from the provider's reported
+                // count when no compaction has invalidated it — that is the
+                // figure the usage capsule shows, and the estimate that used
+                // to replace it here read 99% on a 615.6k/1M chat. After a
+                // compaction (marker present) the reported count describes a
+                // context that no longer exists, so measure instead.
+                if (marker == null && reportedContextTokens != null) {
+                    _contextUsedIsEstimate.value = false
+                    _lastTurnContextTokens.value = reportedContextTokens
+                } else {
+                    runCatching { publishMeasuredContextUsage() }
+                }
                 pendingRevertLogMarker?.let { marker ->
                     pendingRevertLogMarker = null
                     AppLogger.info(TAG, "[CtxMeter] reverted marker=$marker measured=${runCatching { measureOutboundContextTokens() }.getOrDefault(-1)}")
@@ -7675,10 +7721,7 @@ class ChatViewModel(
                 // The glow re-derives itself from _lastTurnContextTokens; only
                 // the crossing tracker needs seeding, so an already-heavy
                 // session shows its glow on open without announcing a line.
-                val restored = ContextUsage.from(
-                    usedTokens = _lastTurnContextTokens.value,
-                    windowTokens = effectiveContextWindowTokens(),
-                )
+                val restored = currentContextUsage()
                 contextTierTracker.reset(restored?.tier ?: ContextUsage.Tier.NORMAL)
             }
             val tHangDiagAfterAgentHistory = System.currentTimeMillis()
@@ -7723,10 +7766,7 @@ class ChatViewModel(
             if (marker != null && _cachedLatestMarker !== marker) {
                 withContext(Dispatchers.Main) {
                     runCatching { publishMeasuredContextUsage() }
-                    val healed = ContextUsage.from(
-                        usedTokens = _lastTurnContextTokens.value,
-                        windowTokens = effectiveContextWindowTokens(),
-                    )
+                    val healed = currentContextUsage()
                     contextTierTracker.reset(healed?.tier ?: ContextUsage.Tier.NORMAL)
                 }
             }
@@ -13611,6 +13651,7 @@ class ChatViewModel(
                                 (chunk.usage.cacheCreationInputTokens ?: 0)
                         }
                         if (lastContextTokens > 0) {
+                            _contextUsedIsEstimate.value = false
                             _lastTurnContextTokens.value = lastContextTokens
                             // [T-ctx-measure-outbound] Pair the report with our
                             // estimate of the same request; the pair (persisted

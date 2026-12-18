@@ -3,4 +3,10 @@
 <resources>
     <string name="context_ring_content_description">Context đã dùng: %1$s. Chạm để xem chi tiết</string>
     <string name="context_ring_unknown">Chưa rõ mức dùng context. Chạm để xem chi tiết</string>
+    <string name="token_usage_context_percent">Context đã dùng %</string>
+    <string name="token_usage_context_cap">Giới hạn context (nhóm)</string>
+    <string name="token_usage_model_window">Cửa sổ của model</string>
+    <string name="token_usage_context_source">Đo bởi</string>
+    <string name="token_usage_source_provider">Provider</string>
+    <string name="token_usage_source_estimate">Ước lượng</string>
 </resources>

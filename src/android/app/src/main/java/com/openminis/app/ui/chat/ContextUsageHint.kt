@@ -24,12 +24,35 @@ package com.openminis.app.ui.chat
 internal data class ContextUsage(
     val usedTokens: Int,
     val windowTokens: Int,
+    /** True when [windowTokens] is a user group cap below the model window. */
+    val isUserCap: Boolean = false,
+    /** The model's own window when [isUserCap]; equals [windowTokens] otherwise. */
+    val modelWindowTokens: Int = windowTokens,
+    /**
+     * True when [usedTokens] is our calibrated estimate (after compaction /
+     * revert, before the next provider report) rather than the provider's
+     * own count. The ring and sheet label it so the figure never silently
+     * switches source — on reopen it previously replaced the provider's
+     * 615.6k with an estimate and showed 99% against a 1M window.
+     */
+    val usedIsEstimate: Boolean = false,
 ) {
     val fraction: Double
         get() = if (windowTokens > 0) usedTokens.toDouble() / windowTokens.toDouble() else 0.0
 
     val percent: Int
         get() = Math.round(fraction * 100).toInt()
+
+    /**
+     * Percent for display: 100 only when truly at/over the window, never a
+     * rounded-up 100 at 99.6%; a non-empty context never reads 0.
+     */
+    val displayPercent: Int
+        get() = when {
+            usedTokens <= 0 -> 0
+            fraction >= 1.0 -> 100
+            else -> percent.coerceIn(1, 99)
+        }
 
     val tier: Tier
         get() = when {
@@ -67,10 +90,22 @@ internal data class ContextUsage(
          * 0". A missing measurement must look like no measurement, never like
          * an empty context.
          */
-        fun from(usedTokens: Int, windowTokens: Int?): ContextUsage? {
+        fun from(
+            usedTokens: Int,
+            windowTokens: Int?,
+            isUserCap: Boolean = false,
+            modelWindowTokens: Int? = null,
+            usedIsEstimate: Boolean = false,
+        ): ContextUsage? {
             if (usedTokens <= 0) return null
             if (windowTokens == null || windowTokens <= 0) return null
-            return ContextUsage(usedTokens, windowTokens)
+            return ContextUsage(
+                usedTokens = usedTokens,
+                windowTokens = windowTokens,
+                isUserCap = isUserCap,
+                modelWindowTokens = modelWindowTokens?.takeIf { it > 0 } ?: windowTokens,
+                usedIsEstimate = usedIsEstimate,
+            )
         }
     }
 }
