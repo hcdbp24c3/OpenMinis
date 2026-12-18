@@ -141,7 +141,7 @@ class ContextReviewFollowupParityTest {
     fun `source - dispatch records the model and window, overflow prefers them, a new session clears them`() {
         val record = vm.substringAfter("private fun recordContextDispatch(").substringBefore("private fun calibrateContextSize(")
         assertTrue(record.contains("lastDispatchModel = model"))
-        assertTrue(record.contains("lastDispatchWindow = resolvedContextWindow(model)?.first ?: 0"))
+        assertTrue(record.contains("lastDispatchWindow = resolvedContextWindow(model)?.window ?: 0"))
         assertTrue("the loop records the model that serves the request",
             vm.contains("recordContextDispatch(outboundHistory, currentProvider.model)"))
         val overflow = vm.substringAfter("private fun noteContextOverflow(").substringBefore("private fun seedContextCalibration(")

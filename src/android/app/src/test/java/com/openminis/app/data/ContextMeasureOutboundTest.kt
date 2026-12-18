@@ -354,7 +354,8 @@ class ContextMeasureOutboundTest {
         assertTrue("model id travels with the pair", vm.contains("\"calibrationModelId\":"))
         assertEquals("both usage-row writers carry the pair",
             2, vm.split("\${calibrationJsonFields()}}\"\"\"").size - 1)
-        assertTrue(vm.contains("seedContextCalibration(chatRepository.sessionTokenUsages(realSessionId.ifEmpty { sessionId }))"))
+        assertTrue(vm.contains("chatRepository.sessionTokenUsages(realSessionId.ifEmpty { sessionId })"))
+        assertTrue(vm.contains("seedContextCalibration(persistedUsageJsons)"))
         // Seeding replays the rows through the smoothing in order, so they must
         // come back in conversation order, not storage order.
         val dao = ProductionSources.read("data/db/ChatDao.kt")
