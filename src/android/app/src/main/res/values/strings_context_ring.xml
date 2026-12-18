@@ -3,4 +3,10 @@
 <resources>
     <string name="context_ring_content_description">Context used: %1$s. Tap for details</string>
     <string name="context_ring_unknown">Context usage unknown. Tap for details</string>
+    <string name="token_usage_context_percent">Context Used %</string>
+    <string name="token_usage_context_cap">Context Cap (Group)</string>
+    <string name="token_usage_model_window">Model Window</string>
+    <string name="token_usage_context_source">Measured By</string>
+    <string name="token_usage_source_provider">Provider</string>
+    <string name="token_usage_source_estimate">Estimate</string>
 </resources>

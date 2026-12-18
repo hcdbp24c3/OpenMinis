@@ -6,7 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** [fork: context ring] No red/amber alarm glow; neutral ring by Send/Voice. */
+/** [fork: context ring] No alarm glow; coloured ring by Send/Voice, provider figure on reopen. */
 class ContextRingTest {
 
     private fun mainFile(path: String): String = ProductionSources.read(path)
@@ -37,5 +37,66 @@ class ContextRingTest {
         assertTrue(over.fraction > 1.0)
         assertEquals(null, ContextUsage.from(0, 200_000))
         assertEquals(null, ContextUsage.from(1000, null))
+    }
+
+    @Test
+    fun `device case 615_6k of a 1M window reads 59 not 99`() {
+        // Screenshot 2026-12-18: ctx:615.6k on gemini-4-hydrogen (catalog
+        // window 1,048,576) showed 99 because reopening replaced the
+        // provider count with an estimate. The figure itself is 59%.
+        val usage = ContextUsage(usedTokens = 615_600, windowTokens = 1_048_576)
+        assertEquals(59, usage.displayPercent)
+        assertEquals(ContextRingBand.MID, contextRingBand(usage.fraction))
+    }
+
+    @Test
+    fun `display percent never rounds up to 100 or down to 0`() {
+        assertEquals(99, ContextUsage(996, 1000).displayPercent)
+        assertEquals(100, ContextUsage(1000, 1000).displayPercent)
+        assertEquals(100, ContextUsage(1250, 1000).displayPercent)
+        assertEquals(1, ContextUsage(1, 100_000).displayPercent)
+        assertEquals(0, ContextUsage(0, 1000).displayPercent)
+    }
+
+    @Test
+    fun `cap denominator keeps the model window for labelling`() {
+        val usage = ContextUsage.from(
+            usedTokens = 615_600,
+            windowTokens = 622_208,
+            isUserCap = true,
+            modelWindowTokens = 1_048_576,
+        )!!
+        assertTrue(usage.isUserCap)
+        assertEquals(622_208, usage.windowTokens)
+        assertEquals(1_048_576, usage.modelWindowTokens)
+        assertEquals(99, usage.displayPercent)
+    }
+
+    @Test
+    fun `colour bands follow fill`() {
+        assertEquals(ContextRingBand.LOW, contextRingBand(0.0))
+        assertEquals(ContextRingBand.LOW, contextRingBand(0.44))
+        assertEquals(ContextRingBand.MID, contextRingBand(0.45))
+        assertEquals(ContextRingBand.HIGH, contextRingBand(0.70))
+        assertEquals(ContextRingBand.VERY_HIGH, contextRingBand(0.85))
+        assertEquals(ContextRingBand.FULL, contextRingBand(0.95))
+        assertEquals(ContextRingBand.FULL, contextRingBand(1.25))
+    }
+
+    @Test
+    fun `ring is coloured gradient without the double circle`() {
+        val ring = mainFile("ui/chat/ContextRingButton.kt")
+        assertTrue(ring.contains("Brush.sweepGradient"))
+        assertTrue(ring.contains("animateFloatAsState"))
+        assertFalse(ring.contains("inputIconBg"))
+        assertFalse(ring.contains("inputIconBorder"))
+    }
+
+    @Test
+    fun `load seeds provider count instead of estimate when uncompacted`() {
+        val vm = mainFile("ui/chat/ChatViewModel.kt")
+        assertTrue(vm.contains("marker == null && reportedContextTokens != null"))
+        assertTrue(vm.contains("_contextUsedIsEstimate.value = false"))
+        assertTrue(vm.contains("private fun currentContextUsage()"))
     }
 }

@@ -53,6 +53,9 @@ fun TokenUsageSheet(
     onDismiss: () -> Unit,
 ) {
     var stats by remember { mutableStateOf<ChatViewModel.SessionTokenStats?>(null) }
+    // [fork: context ring] Same live figure the ring shows, so sheet and
+    // ring can never disagree on used/window/percent or its source.
+    val liveUsage by viewModel.contextUsage.collectAsState()
     val contextWindow = remember { viewModel.currentModelContextWindow }
     val maxOutput = remember { viewModel.currentModelMaxOutputTokens }
     val thinking = remember { viewModel.thinkingInfo() }
@@ -82,11 +85,42 @@ fun TokenUsageSheet(
             val offText = stringResource(R.string.common_off)
             val yesText = stringResource(R.string.common_yes)
             val noText = stringResource(R.string.common_no)
+            val usage = liveUsage
+            val usedExact = usage?.usedTokens ?: (s?.context ?: 0)
             StatSection(
                 stringResource(R.string.token_usage_section_context),
                 listOfNotNull(
-                    stringResource(R.string.token_usage_context_used) to formatTokens(s?.context ?: 0),
-                    contextWindow?.let { stringResource(R.string.token_usage_context_window) to formatTokens(it) },
+                    stringResource(R.string.token_usage_context_used) to
+                        "${formatExactTokens(usedExact)} (${formatTokens(usedExact)})",
+                    usage?.let {
+                        stringResource(R.string.token_usage_context_percent) to "${it.displayPercent}%"
+                    },
+                    // Denominator, labelled for what it is: a binding group
+                    // cap is not the model's window, and both are shown.
+                    if (usage?.isUserCap == true) {
+                        stringResource(R.string.token_usage_context_cap) to
+                            "${formatExactTokens(usage.windowTokens)} (${formatTokens(usage.windowTokens)})"
+                    } else {
+                        (usage?.windowTokens ?: contextWindow)?.let {
+                            stringResource(R.string.token_usage_context_window) to
+                                "${formatExactTokens(it)} (${formatTokens(it)})"
+                        }
+                    },
+                    if (usage?.isUserCap == true) {
+                        stringResource(R.string.token_usage_model_window) to
+                            "${formatExactTokens(usage.modelWindowTokens)} (${formatTokens(usage.modelWindowTokens)})"
+                    } else {
+                        null
+                    },
+                    usage?.let {
+                        stringResource(R.string.token_usage_context_source) to stringResource(
+                            if (it.usedIsEstimate) {
+                                R.string.token_usage_source_estimate
+                            } else {
+                                R.string.token_usage_source_provider
+                            },
+                        )
+                    },
                     maxOutput?.let { stringResource(R.string.token_usage_max_output) to formatTokens(it) },
                 ),
             )
@@ -225,3 +259,7 @@ private fun formatTokens(n: Long): String = when {
 }
 
 private fun formatTokens(n: Int): String = formatTokens(n.toLong())
+
+/** Exact count with thousands separators: 615600 -> "615,600". */
+private fun formatExactTokens(n: Int): String =
+    String.format(java.util.Locale.US, "%,d", n)
