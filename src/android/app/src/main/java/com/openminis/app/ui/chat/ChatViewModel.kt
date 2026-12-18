@@ -2374,7 +2374,7 @@ class ChatViewModel(
      * Computed on sheet open only; history parts are priced by the same
      * meter the capacity guards use.
      */
-    fun contextBreakdown(): ContextBreakdown.Result {
+    internal fun contextBreakdown(): ContextBreakdown.Result {
         ensureContextFixedTokens()
         val system = ContextSizeMeter.estimateFixedTokens(buildSystemPrompt(), emptyList())
         val tools = ContextSizeMeter.estimateFixedTokens(null, agentTools)
