@@ -59,7 +59,7 @@ internal fun contextRingBand(fraction: Double): ContextRingBand = when {
 }
 
 /** Gradient stops (start → end along the arc) per band. */
-private fun bandColors(band: ContextRingBand): List<Color> = when (band) {
+internal fun contextRingBandColors(band: ContextRingBand): List<Color> = when (band) {
     ContextRingBand.LOW -> listOf(Color(0xFF2EE6A8), Color(0xFF17C3B2))
     ContextRingBand.MID -> listOf(Color(0xFF17C3B2), Color(0xFF2D9CDB))
     ContextRingBand.HIGH -> listOf(Color(0xFF2D9CDB), Color(0xFF7B61FF))
@@ -85,7 +85,7 @@ internal fun ContextRingButton(
         stringResource(R.string.context_ring_unknown)
     }
     val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val colors = bandColors(contextRingBand(usage?.fraction ?: 0.0))
+    val colors = contextRingBandColors(contextRingBand(usage?.fraction ?: 0.0))
     Box(
         modifier = Modifier
             .size(38.dp)

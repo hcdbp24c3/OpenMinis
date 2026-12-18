@@ -33,6 +33,7 @@ class TokenUsageSheetFieldsTest {
         cacheWrite: Long = 0,
         streamMs: Long = 0,
         streamOutput: Long = 0,
+        cacheReported: Boolean = false,
     ) = ChatViewModel.SessionTokenStats(
         input = input,
         output = output,
@@ -42,6 +43,7 @@ class TokenUsageSheetFieldsTest {
         loopCount = 0,
         streamMs = streamMs,
         streamOutput = streamOutput,
+        cacheReported = cacheReported,
     )
 
     // ── Cache Hit Rate ─────────────────────────────────────────────────────
@@ -65,6 +67,14 @@ class TokenUsageSheetFieldsTest {
         assertNull("no cache read → hidden", stats(input = 10_000).cacheHitRate)
         assertNull("write-only (first turn) → hidden", stats(input = 10_000, cacheWrite = 2_000).cacheHitRate)
         assertNull("an empty session → hidden", stats().cacheHitRate)
+    }
+
+    @Test
+    fun `reported zero cache shows zero percent, unreported stays unknown`() {
+        // [fork: stats] cacheReported distinguishes "provider said 0" from
+        // "provider never said" (AndroidHarness cacheReported rule).
+        assertEquals(0.0, stats(input = 10_000, cacheReported = true).cacheHitRate!!, 0.001)
+        assertNull(stats(input = 10_000, cacheReported = false).cacheHitRate)
     }
 
     @Test
@@ -154,11 +164,10 @@ class TokenUsageSheetFieldsTest {
     @Test
     fun `both rows are wired into the sheet`() {
         assertTrue("cache hit rate row", sheetSrc.contains("R.string.token_usage_cache_hit_rate"))
-        assertTrue("speed section", sheetSrc.contains("R.string.token_usage_section_speed"))
-        assertTrue("output speed row", sheetSrc.contains("R.string.token_usage_output_speed"))
-        // Hit rate hides itself; speed shows "—". The two must not be swapped.
-        assertTrue("hit rate is conditional", sheetSrc.contains("s?.cacheHitRate?.let {"))
-        assertTrue("speed falls back to a dash", sheetSrc.contains("""else "—""""))
+        assertTrue("output speed tile", sheetSrc.contains("R.string.token_usage_output_speed"))
+        // [fork: stats] Tiles: hit rate falls back to Unavailable, speed to a dash.
+        assertTrue("hit rate tile", sheetSrc.contains("s?.cacheHitRate?.let"))
+        assertTrue("speed falls back to a dash", sheetSrc.contains("""?: "—""""))
     }
 
     @Test

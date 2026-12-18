@@ -149,8 +149,16 @@ internal data class ContextUsageHint(
  * the same number.
  */
 internal object TokenCountFormatter {
-    fun short(count: Int): String {
+    fun short(count: Int): String = short(count.toLong())
+
+    /** [fork: stats] One formatter everywhere: 615600 -> "615.6k", 1048576 -> "1M". */
+    fun short(count: Long): String {
         if (count < 1000) return count.toString()
+        if (count >= 1_000_000) {
+            val m = count / 1_000_000.0
+            return if (m % 1.0 == 0.0) "${m.toInt()}M"
+            else String.format(java.util.Locale.US, "%.1fM", m).replace(".0M", "M")
+        }
         val k = count / 1000.0
         return if (k % 1.0 == 0.0) "${k.toInt()}k"
         else String.format(java.util.Locale.US, "%.1fk", k)

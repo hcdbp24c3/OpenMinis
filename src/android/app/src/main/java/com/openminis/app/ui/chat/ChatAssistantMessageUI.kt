@@ -491,11 +491,7 @@ internal fun UsageCapsule(usage: ChatTokenUsage?, completedAt: Long?) {
  * 1234 -> "1.2k", 57000 -> "57k". Mirrors iOS `formatTokenCount`: a whole
  * multiple of 1000 drops the decimal, anything else keeps one place.
  */
-private fun formatTokenCount(count: Int): String {
-    if (count < 1000) return count.toString()
-    val k = count / 1000.0
-    return if (k % 1.0 == 0.0) "${k.toInt()}k" else String.format(java.util.Locale.US, "%.1fk", k)
-}
+private fun formatTokenCount(count: Int): String = TokenCountFormatter.short(count)
 
 @Composable
 internal fun AssistantMessageView(

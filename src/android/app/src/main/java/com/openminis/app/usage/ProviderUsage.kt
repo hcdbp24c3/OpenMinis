@@ -50,7 +50,7 @@ private fun Long.toIntSaturated(): Int = coerceIn(0L, Int.MAX_VALUE.toLong()).to
  */
 object ProviderUsageParser {
 
-    /** Anthropic Messages: input_tokens already excludes the cache. */
+    /** Anthropic Messages: input_tokens excludes cache; context is the sum. */
     fun anthropic(u: JSONObject): UsageChunk {
         val cacheWrite = UsageNumbers.provider(u, "cache_creation_input_tokens")
         val cacheRead = UsageNumbers.provider(u, "cache_read_input_tokens")
@@ -62,7 +62,10 @@ object ProviderUsageParser {
             output = UsageNumbers.provider(u, "output_tokens"),
             reasoning = null,
             cacheKeyPresent = cacheRead != null || cacheWrite != null,
-            contextTokens = input,
+            // [fork: stats] Full prompt = fresh + cache read + cache write.
+            // Reporting fresh alone under-stated ctx exactly when cache hits
+            // were large (ring/sheet/capsule all read this field).
+            contextTokens = input?.let { it + (cacheRead ?: 0) + (cacheWrite ?: 0) },
         )
     }
 
@@ -190,12 +193,12 @@ object UsageChunkMerger {
             output = maxField(state.output, c.output),
             reasoning = maxField(state.reasoning, c.reasoning),
             cacheKeyPresent = state.cacheKeyPresent || c.cacheKeyPresent,
-            // Deliberately the LATEST block's value, as before the merge existed:
-            // Anthropic's context is input_tokens alone (cache excluded), and
-            // carrying message_start's value past a delta-only block would start
-            // persisting it, where ContextPolicy.calibrationSample reads it as a
-            // context-size sample. That convention is a separate fix (design D7).
-            contextTokens = c.contextTokens,
+            // [fork: stats] Keep the largest context seen in this request:
+            // Anthropic message_delta blocks carry output only, and taking the
+            // latest block zeroed the persisted context (capsule lost ctx:,
+            // reopen fell back to estimate). Context now includes cache, so it
+            // is a valid calibration sample too.
+            contextTokens = maxField(state.contextTokens, c.contextTokens),
         )
     }
 

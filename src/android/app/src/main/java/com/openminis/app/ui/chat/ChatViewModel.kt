@@ -2365,6 +2365,68 @@ class ChatViewModel(
         )
     }
 
+    /** [fork: stats] Auto-compact line for the current window/cap, 0 = none. */
+    fun contextCompactThreshold(): Int = currentContextPolicy()?.first?.compactThreshold ?: 0
+
+    /**
+     * [fork: stats] Estimated split of what fills the context, scaled to the
+     * provider-measured used figure when one exists (see ContextBreakdown).
+     * Computed on sheet open only; history parts are priced by the same
+     * meter the capacity guards use.
+     */
+    fun contextBreakdown(): ContextBreakdown.Result {
+        ensureContextFixedTokens()
+        val system = ContextSizeMeter.estimateFixedTokens(buildSystemPrompt(), emptyList())
+        val tools = ContextSizeMeter.estimateFixedTokens(null, agentTools)
+        var user = 0L; var assistant = 0L; var toolCalls = 0L
+        var toolResults = 0L; var images = 0L; var reasoning = 0L
+        val toolNames = mutableMapOf<String, String>()
+        val results = mutableListOf<Pair<String, Long>>()
+        val history = effectiveAgentHistoryUncounted()
+        for (msg in history) for (part in msg.contentParts) {
+            if (part is AgentContentPart.ToolUse) toolNames[part.id] = part.name
+        }
+        for (msg in history) {
+            if (msg.contentParts.isEmpty()) {
+                val est = ContextSizeMeter.estimateTokens(msg).toLong()
+                if (msg.role == LLMMessage.Role.USER) user += est else assistant += est
+            }
+            for (part in msg.contentParts) {
+                val est = ContextSizeMeter.estimateTokens(part).toLong()
+                when (part) {
+                    is AgentContentPart.Text ->
+                        if (msg.role == LLMMessage.Role.USER) user += est else assistant += est
+                    is AgentContentPart.ToolUse -> toolCalls += est
+                    is AgentContentPart.ToolResult -> {
+                        toolResults += est
+                        results += (toolNames[part.id] ?: "tool") to est
+                    }
+                    is AgentContentPart.ImageData -> images += est
+                }
+            }
+            images += msg.imageParts.sumOf { ContextSizeMeter.estimateTokens(AgentContentPart.ImageData(it.data, it.mimeType)).toLong() }
+            if (reasoningEchoed() && msg.role == LLMMessage.Role.ASSISTANT) {
+                msg.reasoningContent?.let { reasoning += ContextSizeMeter.estimateWireTokens(it).toLong() }
+            }
+        }
+        val usage = currentContextUsage()
+        return ContextBreakdown.build(
+            raw = listOf(
+                ContextBreakdown.Slice(ContextBreakdown.Kind.SYSTEM, system.toLong()),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.TOOLS, tools.toLong()),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.USER, user),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.ASSISTANT, assistant),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.TOOL_CALLS, toolCalls),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.TOOL_RESULTS, toolResults),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.IMAGES, images),
+                ContextBreakdown.Slice(ContextBreakdown.Kind.REASONING, reasoning),
+            ),
+            windowTokens = (usage?.windowTokens ?: effectiveContextWindowTokens() ?: 0).toLong(),
+            measuredUsed = (usage?.usedTokens ?: 0).toLong(),
+            largestToolResults = results.sortedByDescending { it.second }.take(5),
+        )
+    }
+
     /**
      * [T-ctx-warmup-fit] The raw-estimate budget a compaction's warm-up is
      * trimmed against ([RequestContextBuilder.trimWarmUpToFit]), or null when
@@ -2493,7 +2555,7 @@ class ChatViewModel(
             generation = contextHintGeneration,
             text = "",  // resolved at render time — see composerContextUsageText
             highlights = listOf(
-                "${usage.percent}%",
+                "${usage.displayPercent}%",
                 TokenCountFormatter.sizePair(usage),
             ),
             tier = usage.tier,
@@ -2502,7 +2564,7 @@ class ChatViewModel(
         AppLogger.info(
             TAG,
             "[ContextUsage] hint gen=$contextHintGeneration tier=${usage.tier} " +
-                "${usage.percent}% (${usage.usedTokens}/${usage.windowTokens}) " +
+                "${usage.displayPercent}% (${usage.usedTokens}/${usage.windowTokens}) " +
                 "crossingOnly=$crossingOnly crossed=$crossed",
         )
     }
@@ -2589,7 +2651,7 @@ class ChatViewModel(
             generation = contextHintGeneration,
             text = "",  // resolved at render time — see composerContextUsageText
             highlights = listOf(
-                "${usage.percent}%",
+                "${usage.displayPercent}%",
                 TokenCountFormatter.sizePair(usage),
             ),
             tier = usage.tier,
@@ -2597,7 +2659,7 @@ class ChatViewModel(
         AppLogger.info(
             TAG,
             "[ContextUsage] post-compact hint gen=$contextHintGeneration tier=${usage.tier} " +
-                "${usage.percent}% (${usage.usedTokens}/${usage.windowTokens})",
+                "${usage.displayPercent}% (${usage.usedTokens}/${usage.windowTokens})",
         )
     }
 
@@ -4297,6 +4359,10 @@ class ChatViewModel(
          */
         val streamMs: Long = 0L,
         val streamOutput: Long = 0L,
+        /** [fork: stats] Persisted usage rows = API calls that reported usage. */
+        val requests: Int = 0,
+        /** [fork: stats] Any row carried a cache field (reported 0 != not reported). */
+        val cacheReported: Boolean = false,
     ) {
         /**
          * Average output tokens per second, or null when nothing measurable
@@ -4323,7 +4389,9 @@ class ChatViewModel(
         val cacheHitRate: Double?
             get() {
                 val totalInput = input + cacheRead + cacheWrite
-                return if (totalInput > 0 && cacheRead > 0) {
+                // [fork: stats] Show 0.0% when cache was reported but never
+                // hit; null only when no provider ever reported cache.
+                return if (totalInput > 0 && (cacheRead > 0 || cacheReported)) {
                     cacheRead.toDouble() / totalInput.toDouble() * 100.0
                 } else {
                     null
@@ -4364,9 +4432,13 @@ class ChatViewModel(
         var context = 0
         var streamMs = 0L
         var streamOutput = 0L
+        var requests = 0
+        var cacheReported = false
         for (json in usages) {
             try {
                 val obj = org.json.JSONObject(json)
+                requests++
+                if (obj.opt("cacheReported") == true) cacheReported = true
                 input += obj.optLong("inputTokens", 0L)
                 val turnOutput = obj.optLong("outputTokens", 0L)
                 output += turnOutput
@@ -4391,7 +4463,7 @@ class ChatViewModel(
         val toolCalls = snapshot.filter { it.role == "assistant" }
             .sumOf { msg -> msg.toolBlocks.count { it.kind != "text" && it.kind != "info" } }
         val loops = maxOf(toolCalls, assistantCount)
-        return SessionTokenStats(input, output, cacheRead, cacheWrite, context, loops, streamMs, streamOutput)
+        return SessionTokenStats(input, output, cacheRead, cacheWrite, context, loops, streamMs, streamOutput, requests, cacheReported)
     }
 
     // [T-android-split-chat] toggleMemorySheet / dismissMemorySheet moved to ChatViewModelUiStateExt.kt.
@@ -12990,6 +13062,15 @@ class ChatViewModel(
             // other figure in the Token Usage sheet — unlike iOS, which keeps
             // its equivalent in memory and loses it when the VM goes away.
             var turnStreamMs = 0L
+            // [fork: stats] Each persisted iteration row carries only ITS OWN
+            // stream time; writing the cumulative turn total on every row
+            // double-counted the denominator of Output Speed in tool loops.
+            var persistedStreamMs = 0L
+            fun streamMsDelta(): Long {
+                val d = (turnStreamMs - persistedStreamMs).coerceAtLeast(0)
+                persistedStreamMs = turnStreamMs
+                return d
+            }
             // [T-android-maxtokens-stale-log] max_tokens is sized per request
             // from THAT request's predicted input (dynamicMaxTokens(…,
             // dispatchInputTokens) at the dispatch below), like iOS. A second,
@@ -14449,7 +14530,7 @@ class ChatViewModel(
                             }
                             val leakParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
                             val leakMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-                            persistAssistantTurn(leakParts, lastUsage, null, leakMeta, uiAssistantId = assistantId, streamMs = turnStreamMs)
+                            persistAssistantTurn(leakParts, lastUsage, null, leakMeta, uiAssistantId = assistantId, streamMs = streamMsDelta())
                             withContext(Dispatchers.Main) {
                                 setInlineError(context.getString(R.string.chat_error_dsml_tool_call_leak))
                             }
@@ -14467,7 +14548,7 @@ class ChatViewModel(
                 }
                 val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
                 val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-                val noToolDbId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, uiAssistantId = assistantId, streamMs = turnStreamMs)
+                val noToolDbId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, uiAssistantId = assistantId, streamMs = streamMsDelta())
                 // [T-android-responses-reasoning-echo] Stash the echo by DB id so
                 // a later toLLMMessage() rebuild (loadSession / reload paths)
                 // re-attaches it for the next request's replay.
@@ -15557,7 +15638,7 @@ class ChatViewModel(
             // assistant entry — compact-marker boundary resolution depends on it.
             val turnParts = buildTurnParts(allToolBlocks, turnStartBlockIndex, toolInputMap)
             val blockMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
-            val assistantDbId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, uiAssistantId = assistantId, streamMs = turnStreamMs)
+            val assistantDbId = persistAssistantTurn(turnParts, lastUsage, turnReasoningContent, blockMeta, uiAssistantId = assistantId, streamMs = streamMsDelta())
             if (assistantDbId != null) {
                 val lastIdx = agentHistory.indexOfLast { it.role == LLMMessage.Role.ASSISTANT && it.dbMessageId == null }
                 if (lastIdx >= 0) {
