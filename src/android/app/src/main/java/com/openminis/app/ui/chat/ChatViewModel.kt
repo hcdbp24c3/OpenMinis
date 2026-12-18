@@ -2039,7 +2039,7 @@ class ChatViewModel(
     /** Record our estimate of the request being sent; returns its calibrated size. */
     private fun recordContextDispatch(history: List<LLMMessage>, model: LLMModel? = currentModel): Int {
         lastDispatchModel = model
-        lastDispatchWindow = resolvedContextWindow(model)?.first ?: 0
+        lastDispatchWindow = resolvedContextWindow(model)?.window ?: 0
         lastDispatchEstimate = ContextSizeMeter.estimateTokens(history, reasoningEchoed()) + contextFixedTokens
         lastDispatchRatio = contextCalibrationRatio(model?.id)
         lastDispatchPredicted = ContextSizeMeter.calibrated(lastDispatchEstimate, lastDispatchRatio)
