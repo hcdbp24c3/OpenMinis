@@ -113,6 +113,10 @@ class ToolFoldPlannerTest {
         // same strength - the range now covers the thinking, counts same.
         "trailingThink" to "0-3:3/0/0",
         "endTrailingThink" to "0-2:2/0/0",
+        // [fork: single-tool thinking fold] One tool wrapped in thinking
+        // folds once the turn ended; a lone tool still does not.
+        "oneThink" to "0-2:1/0/0",
+        "leadThinkOneTool" to "0-1:1/0/0",
     )
 
     @Test
@@ -149,12 +153,73 @@ class ToolFoldPlannerTest {
         // thinking still folds with that run.
         assertEquals("0-2:2/0/0,4-6:2/0/0", show("TTKtKTTt", ended = true))
         assertEquals("0-2:2/0/0,4-6:2/0/0", show("TTKBKTTt", ended = true))
-        // One tool is still no run, thinking or not.
-        assertEquals("none", show("KTt", ended = true))
+        // One tool with thinking folds after the turn (next test); while
+        // it runs, and a lone tool always, stay unfolded.
+        assertEquals("0-1:1/0/0", show("KTt", ended = true))
         assertEquals("none", show("KTt"))
+        assertEquals("none", show("Tt", ended = true))
         // While the turn runs the trailing thinking stays out (unchanged).
         assertEquals("0-1:2/0/0", show("TTKt"))
         assertEquals("none", show("TTK"))
+    }
+
+    @Test
+    fun `single tool wrapped in thinking folds once the turn ended`() {
+        // Device screenshot 2026-12-19: Deep Thinking, one fetch pill, Deep
+        // Thinking, reply - three rows standing because the run needs two
+        // tools. Ended, it is one group; expansion restores the order.
+        assertEquals("0-2:1/0/0", show("KTKt", ended = true))
+        assertEquals("0-2:1/0/0", show("KTK", ended = true))
+        assertEquals("0-2:1/0/0", show("KTKBt", ended = true))
+        assertEquals("0-1:1/0/0", show("TKt", ended = true))
+        assertEquals("0-2:1/0/0", show("KKTt", ended = true))
+        assertEquals("0-3:1/0/0", show("KTKKt", ended = true))
+        // Failed single tool folds too, failure counted for tap-to-failed.
+        assertEquals("0-2:1/1/0", show("KFKt", ended = true))
+        // Live / still running: thinking and the call stay visible.
+        assertEquals("none", show("KTKt"))
+        assertEquals("none", show("KTK"))
+        val live = ToolFoldPlanner.planLive(
+            ToolFoldPlanner.markingNotes(parse("KTKt")) { false }, enabled = true,
+        )
+        assertEquals(emptyList<Any>(), live)
+        // Thinking alone and a lone tool never fold; setting off wins.
+        assertEquals("none", show("KKt", ended = true))
+        assertEquals("none", show("Tt", ended = true))
+        assertEquals("none", show("KTKt", enabled = false, ended = true))
+        // A separator still breaks it: thinking before the reply does not
+        // reach across into the next run.
+        assertEquals("0-2:1/0/0,4-5:1/0/0", show("KTKtKTt", ended = true))
+        assertEquals("none", show("KTtKT", ended = false))
+        // The group carries its thinking count for the header.
+        val g = ToolFoldPlanner.plan(
+            ToolFoldPlanner.markingNotes(parse("KTKt")) { false },
+            enabled = true, turnEnded = true,
+        ).single()
+        assertEquals(1, g.toolCount)
+        assertEquals(2, g.thinkingCount)
+    }
+
+    @Test
+    fun `single tool thinking group row carries counts, expansion restores order`() {
+        val k1 = think(); val a = tool(ms = 300); val k2 = think()
+        val reply = text("Done.\nAll good.")
+        val m = ChatMessage(id = "m", role = "assistant", content = "", toolBlocks = listOf(k1, a, k2, reply))
+        val rows = rowsFor(m)
+        val runs = mapOf("m" to ToolFoldPlanner.foldedRuns(m.toolBlocks, turnEnded = true))
+        assertEquals(listOf(k1.id, a.id, k2.id), runs.getValue("m").single().memberIds)
+        val folded = applyToolFolds(rows, runs, emptySet())
+        val g = folded.filterIsInstance<FlatChatItem.AssistantToolGroup>().single()
+        assertEquals(1, g.toolCount)
+        assertEquals(2, g.thinkingCount)
+        assertEquals(300L, g.durationMs)
+        assertTrue(folded.none { it is FlatChatItem.AssistantThinking })
+        val open = applyToolFolds(rows, runs, setOf(runs.getValue("m").single().key)).map { it.key }
+        val gi = open.indexOfFirst { it.startsWith("toolgroup:") }
+        assertEquals(
+            listOf("thinking:m:${k1.id}", "tool:m:${a.id}", "thinking:m:${k2.id}"),
+            open.subList(gi + 1, gi + 4),
+        )
     }
 
     @Test
@@ -483,6 +548,7 @@ class ToolFoldPlannerTest {
         assertTrue("locale scan found only $locales", locales.size >= 25)
         assertTrue("values" in locales && "values-vi" in locales)
         val keys = listOf("tool_fold_setting_title", "tool_fold_section", "tool_fold_setting_footer", "tool_fold_ran_n_tools",
+            "tool_fold_ran_one_tool",
             "tool_fold_n_failed", "tool_fold_n_cancelled", "tool_fold_expand_hint", "tool_fold_collapse_hint",
             "tool_fold_show_remaining", "tool_fold_failed_hint")
         for (l in locales) {

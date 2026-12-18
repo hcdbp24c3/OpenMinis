@@ -33,7 +33,7 @@ import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.util.expandToggleClickable
 
 /**
- * [T-port-fold-tools] The "› Ran N tools · 38s · 1 failed" row a folded run
+ * [T-port-fold-tools] The "› Ran N tools · Deep Thinking ×2 · 38s · 1 failed" row a folded run
  * of tool calls shows as (iOS ToolGroupRowView): 13 sp secondary text, a
  * 28 dp row, the chevron turned down while open, "failed" in red. Tapping
  * toggles the run open or closed in place; tapping the "N failed" segment
@@ -47,19 +47,36 @@ internal fun ToolGroupRow(
     onFailedTap: (() -> Unit)? = null,
     onToggle: () -> Unit,
 ) {
-    val title = stringResource(R.string.tool_fold_ran_n_tools, item.toolCount)
+    val title = if (item.toolCount == 1) {
+        stringResource(R.string.tool_fold_ran_one_tool)
+    } else {
+        stringResource(R.string.tool_fold_ran_n_tools, item.toolCount)
+    }
+    // [fork: single-tool thinking fold] The thinking folded into the run is
+    // named in the header, so a one-tool group still says what it holds.
+    val thinking = if (item.thinkingCount > 0) {
+        stringResource(R.string.chat_thinking_block_title) +
+            if (item.thinkingCount > 1) " \u00d7${item.thinkingCount}" else ""
+    } else {
+        null
+    }
     val failed = stringResource(R.string.tool_fold_n_failed, item.failedCount)
     val failedHint = stringResource(R.string.tool_fold_failed_hint)
     val duration = item.durationMs?.let(::formatToolDuration)
     val hint = stringResource(if (item.expanded) R.string.tool_fold_collapse_hint else R.string.tool_fold_expand_hint)
     val spoken = buildList {
         add(title)
+        thinking?.let(::add)
         duration?.let(::add)
         if (item.failedCount > 0) add(failed)
     }.joinToString(", ")
     val chevronAngle = animateFloatAsState(if (item.expanded) 90f else 0f, label = "toolGroupChevron")
     val text = buildAnnotatedString {
         append(title)
+        if (thinking != null) {
+            append(" \u00b7 ")
+            append(thinking)
+        }
         if (duration != null) {
             append(" · ")
             withStyle(SpanStyle(fontFeatureSettings = "tnum")) { append(duration) }

@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -109,9 +108,8 @@ fun TokenUsageSheet(
                             )
                             val fraction = (usage?.fraction ?: 0.0).coerceIn(0.0, 1.0).toFloat()
                             if (fraction > 0f) {
-                                val colors = contextRingBandColors(contextRingBand(usage?.fraction ?: 0.0))
                                 drawArc(
-                                    brush = Brush.sweepGradient(colors + colors.first()),
+                                    color = contextRingBandColor(contextRingBand(usage?.fraction ?: 0.0)),
                                     startAngle = -90f, sweepAngle = 360f * fraction, useCenter = false,
                                     topLeft = Offset(inset, inset), size = arcSize,
                                     style = Stroke(width = stroke, cap = StrokeCap.Round),
@@ -122,7 +120,11 @@ fun TokenUsageSheet(
                             Text(
                                 text = usage?.let { "${it.displayPercent}%" } ?: "–",
                                 fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = if (usage != null) {
+                                    contextRingBandColor(contextRingBand(usage.fraction))
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                             Text(
                                 text = stringResource(R.string.token_usage_context_used),

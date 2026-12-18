@@ -138,6 +138,7 @@ internal fun applyToolFolds(
                     failedCount = run.group.failedCount,
                     durationMs = run.durationMs,
                     expanded = isExpanded,
+                    thinkingCount = run.group.thinkingCount,
                 ),
             )
         }

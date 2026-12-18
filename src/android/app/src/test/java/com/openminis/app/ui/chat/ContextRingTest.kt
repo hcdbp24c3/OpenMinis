@@ -46,7 +46,7 @@ class ContextRingTest {
         // provider count with an estimate. The figure itself is 59%.
         val usage = ContextUsage(usedTokens = 615_600, windowTokens = 1_048_576)
         assertEquals(59, usage.displayPercent)
-        assertEquals(ContextRingBand.MID, contextRingBand(usage.fraction))
+        assertEquals(ContextRingBand.GREEN, contextRingBand(usage.fraction))
     }
 
     @Test
@@ -73,23 +73,36 @@ class ContextRingTest {
     }
 
     @Test
-    fun `colour bands follow fill`() {
-        assertEquals(ContextRingBand.LOW, contextRingBand(0.0))
-        assertEquals(ContextRingBand.LOW, contextRingBand(0.44))
-        assertEquals(ContextRingBand.MID, contextRingBand(0.45))
-        assertEquals(ContextRingBand.HIGH, contextRingBand(0.70))
-        assertEquals(ContextRingBand.VERY_HIGH, contextRingBand(0.85))
-        assertEquals(ContextRingBand.FULL, contextRingBand(0.95))
-        assertEquals(ContextRingBand.FULL, contextRingBand(1.25))
+    fun `colour bands are green yellow red at the policy thresholds`() {
+        // Green below offload (70%), yellow to compaction (85%), red above.
+        assertEquals(ContextRingBand.GREEN, contextRingBand(0.0))
+        assertEquals(ContextRingBand.GREEN, contextRingBand(0.03))
+        assertEquals(ContextRingBand.GREEN, contextRingBand(0.699))
+        assertEquals(ContextRingBand.YELLOW, contextRingBand(0.70))
+        assertEquals(ContextRingBand.YELLOW, contextRingBand(0.849))
+        assertEquals(ContextRingBand.RED, contextRingBand(0.85))
+        assertEquals(ContextRingBand.RED, contextRingBand(1.0))
+        assertEquals(ContextRingBand.RED, contextRingBand(1.25))
+        // Exactly three colours, green/yellow/red in that order.
+        val colours = ContextRingBand.entries.map(::contextRingBandColor)
+        assertEquals(3, colours.toSet().size)
+        assertTrue(colours[0].green > colours[0].red)
+        assertTrue(colours[1].red > 0.9f && colours[1].green > 0.6f && colours[1].blue < 0.3f)
+        assertTrue(colours[2].red > colours[2].green && colours[2].red > colours[2].blue)
     }
 
     @Test
-    fun `ring is coloured gradient without the double circle`() {
+    fun `ring is one solid band colour without the double circle or glow`() {
         val ring = mainFile("ui/chat/ContextRingButton.kt")
-        assertTrue(ring.contains("Brush.sweepGradient"))
+        assertFalse(ring.contains("sweepGradient"))
+        assertTrue(ring.contains("contextRingBandColor"))
         assertTrue(ring.contains("animateFloatAsState"))
         assertFalse(ring.contains("inputIconBg"))
         assertFalse(ring.contains("inputIconBorder"))
+        // The stats dial shares the same three colours.
+        val sheet = mainFile("ui/chat/TokenUsageSheet.kt")
+        assertTrue(sheet.contains("contextRingBandColor"))
+        assertFalse(sheet.contains("sweepGradient"))
     }
 
     @Test

@@ -37,6 +37,15 @@ package com.openminis.app.ui.chat
  * text, a barrier (sub agent, user_ask, info), an unfinished or cancelled
  * call, or the end of the message (iOS FEAT-261105-06).
  *
+ * [fork: single-tool thinking fold] A finished turn whose whole stretch of
+ * work is ONE tool wrapped in thinking (Deep Thinking, one fetch pill, Deep
+ * Thinking, reply) folds too: three rows for one call is exactly the clutter
+ * the fold exists to remove, and the >=2 rule left it standing. The exception
+ * needs the thinking - a lone tool pill is already one compact row - and it
+ * applies only once the turn ended, so live/streaming thinking and a running
+ * call are never hidden. Thinking with no tool at all does not fold here;
+ * the thinking block is its own collapsed row.
+ *
  * [PAR-261117-01] The message its task is still writing into is planned by
  * [planLive] instead: runs fold as the task goes (iOS FEAT-261116-12).
  */
@@ -76,6 +85,8 @@ object ToolFoldPlanner {
         val toolCount: Int,
         val failedCount: Int,
         val cancelledCount: Int,
+        /** Thinking blocks folded along (lead, interleaved, trailing). */
+        val thinkingCount: Int = 0,
     )
 
     /** [turnEnded]: the message is not the one the running turn writes into. */
@@ -84,6 +95,8 @@ object ToolFoldPlanner {
         val groups = mutableListOf<Group>()
         var start: Int? = null
         var leadThinking: Int? = null
+        var leadThinkingCount = 0
+        var thinking = 0
         var lastMember = 0
         // Thinking after the last tool/note, absorbed when the run closes
         // for good (turnEnded only - see the class doc).
@@ -95,27 +108,33 @@ object ToolFoldPlanner {
 
         fun reset() {
             start = null
-            tools = 0; failed = 0; cancelled = 0
+            tools = 0; failed = 0; cancelled = 0; thinking = 0
             softEnd = null
             pendingThinkingEnd = null
         }
+        // [fork: single-tool thinking fold] Two tools always qualify; one
+        // tool qualifies only with thinking folded along, and only once the
+        // turn ended (see the class doc).
+        fun qualifies(toolCount: Int, thinkingCount: Int): Boolean =
+            toolCount >= MINIMUM_TOOL_COUNT ||
+                (turnEnded && toolCount == 1 && thinkingCount >= 1)
         fun absorbedEnd(): Int =
             if (turnEnded) maxOf(lastMember, pendingThinkingEnd ?: lastMember) else lastMember
         fun closeAtSoftEnd() {
-            softEnd?.let { if (it.toolCount >= MINIMUM_TOOL_COUNT) groups.add(it) }
+            softEnd?.let { if (qualifies(it.toolCount, it.thinkingCount)) groups.add(it) }
         }
         // The run was cut without a reply: after the turn the whole run
         // folds; while it runs, only up to the soft end.
         fun closeCut() {
             val s = start
-            if (!turnEnded || s == null || tools < MINIMUM_TOOL_COUNT) return closeAtSoftEnd()
-            groups.add(Group(s..absorbedEnd(), tools, failed, cancelled))
+            if (!turnEnded || s == null || !qualifies(tools, thinking)) return closeAtSoftEnd()
+            groups.add(Group(s..absorbedEnd(), tools, failed, cancelled, thinking))
         }
 
         for ((i, block) in blocks.withIndex()) {
             when (block) {
                 is Input.Barrier -> {
-                    closeCut(); reset(); leadThinking = null
+                    closeCut(); reset(); leadThinking = null; leadThinkingCount = 0
                 }
                 is Input.Tool -> {
                     // [PAR-261101-04] A cancelled call is not a member either:
@@ -124,11 +143,15 @@ object ToolFoldPlanner {
                     // ran. It ends the run the way an unfinished one does, and
                     // stays visible (iOS a2c36a657).
                     if (block.outcome == ToolOutcome.UNFINISHED || block.outcome == ToolOutcome.CANCELLED) {
-                        closeCut(); reset(); leadThinking = null
+                        closeCut(); reset(); leadThinking = null; leadThinkingCount = 0
                         continue
                     }
-                    if (start == null) start = leadThinking ?: i
+                    if (start == null) {
+                        start = leadThinking ?: i
+                        thinking = leadThinkingCount
+                    }
                     leadThinking = null
+                    leadThinkingCount = 0
                     pendingThinkingEnd = null
                     lastMember = i
                     tools += 1
@@ -141,28 +164,32 @@ object ToolFoldPlanner {
                     val s = start
                     if (s == null) {
                         leadThinking = null
+                        leadThinkingCount = 0
                         continue
                     }
                     pendingThinkingEnd = null
                     lastMember = i
-                    softEnd = Group(s..i, tools, failed, cancelled)
+                    softEnd = Group(s..i, tools, failed, cancelled, thinking)
                 }
                 is Input.Thinking -> {
                     if (start == null) {
                         if (leadThinking == null) leadThinking = i
+                        leadThinkingCount += 1
                     } else {
                         pendingThinkingEnd = i
+                        thinking += 1
                     }
                 }
                 // Only a live plan has remarks; here it is what it was, text.
                 is Input.Remark, is Input.Text -> {
                     if (block is Input.Text && block.isEmpty) continue
                     val s = start
-                    if (s != null && tools >= MINIMUM_TOOL_COUNT) {
-                        groups.add(Group(s..absorbedEnd(), tools, failed, cancelled))
+                    if (s != null && qualifies(tools, thinking)) {
+                        groups.add(Group(s..absorbedEnd(), tools, failed, cancelled, thinking))
                     }
                     reset()
                     leadThinking = null
+                    leadThinkingCount = 0
                 }
             }
         }
