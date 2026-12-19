@@ -3,11 +3,13 @@ package com.openminis.app.ui.chat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -136,9 +138,20 @@ internal fun ToolGroupRow(
                     modifier = if (onFailedTap != null) {
                         // Its own tap target inside the row's: opening at the
                         // failures, not toggling. No ripple, like the row.
+                        // [T-fold-row-failed-align] The target takes the row's
+                        // full height and centres the text in it, instead of
+                        // vertical padding around the text: padding(top = 6.dp)
+                        // inside the fixed 28 dp row pushed the glyphs below
+                        // the centred main text (the row caps the padded box
+                        // at 28 dp, so the text could not centre back), and
+                        // "N failed" sat visibly lower than the rest of the
+                        // header. Centred in the same 28 dp at the same
+                        // 13 sp, its baseline is the main text's baseline.
                         Modifier
+                            .fillMaxHeight()
                             .expandToggleClickable(onClick = onFailedTap)
-                            .padding(horizontal = 2.dp, vertical = 6.dp)
+                            .wrapContentHeight(Alignment.CenterVertically)
+                            .padding(horizontal = 2.dp)
                     } else {
                         Modifier
                     },
