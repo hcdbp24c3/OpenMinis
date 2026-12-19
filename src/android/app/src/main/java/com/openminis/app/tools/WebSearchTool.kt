@@ -57,11 +57,14 @@ object WebSearchTool {
         description = "Search the public web and return titles, URLs, and snippets. " +
             "Use this for facts, docs, news, and package versions instead of opening a browser. " +
             "Follow up with browser_use only when you need to interact with a specific page. " +
-            "Uses Settings → Web search. First-class backends: Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG. " +
-            "Falls back to DuckDuckGo, then suggest browser_use for a specific URL. " +
-            // [T-coding-m13-websearch]
-            "Several providers can be enabled: they are tried in order, or (parallel mode) asked together and merged — " +
-            "then each result ends with the providers that returned it, e.g. [brave+ddg]. " +
+            "Uses Settings → Web search. Default Auto mode picks from the free no-key pool " +
+            "(Parallel, Firecrawl, TinyFish, AnySearch, Keenable, Exa, Tavily free tiers, Bing/DuckDuckGo HTML) " +
+            "by query language, recency and observed health, merges the first wave, and only spends configured " +
+            "API keys when the free results are thin. Fallback/parallel modes use the enabled provider list " +
+            "(Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG and more) in order or merged. " +
+            "Each result may end with the providers that returned it, e.g. [parallel+bing_local]. " +
+            "Cite the result URLs in your answer. Query tips: be specific, add a year/version for fresh facts, " +
+            "use recency for news, site: or include_domains to scope to docs. " +
             "Optional filters: include_domains / exclude_domains, recency, max_per_domain. " +
             "Set fetch_top to also get a short main-content excerpt of the first results in the same call; " +
             "read a result fully with web_fetch.",
@@ -131,6 +134,9 @@ object WebSearchTool {
 
     private val cooldown = EngineCooldown()
 
+    /** Observed per-provider latency/success for Auto ordering (in memory, see [WebSearchAuto.Health]). */
+    private val health = WebSearchAuto.Health()
+
     /**
      * [T-coding-m13-websearch] Forget cached searches. Called when a web-search
      * setting changes, so a new endpoint or key is not answered from memory.
@@ -150,7 +156,8 @@ object WebSearchTool {
 
     /**
      * [T-coding-m13-websearch] One small query against [engine] with the stored
-     * credentials. Blocking — call it off the main thread. The message is
+     * credentials (or its free tier when it has one and no key is stored, so
+     * Test works before any key exists). Blocking — call it off the main thread. The message is
      * result count + latency, or the backend's error with every credential
      * blanked out.
      */
@@ -185,6 +192,7 @@ object WebSearchTool {
     internal fun resetState() {
         searchCache.clear()
         cooldown.reset()
+        health.reset()
     }
 
     internal fun searchCacheKey(
@@ -222,9 +230,19 @@ object WebSearchTool {
         val lastResort: Boolean,
         /** Parallel mode: deadline per provider. */
         val timeoutSeconds: Int,
+        /** [WebSearchMulti.MODE_AUTO] / MODE_FALLBACK / MODE_PARALLEL. */
+        val mode: String = if (parallel) WebSearchMulti.MODE_PARALLEL else WebSearchMulti.MODE_FALLBACK,
+        /** Auto pool: free-capable providers, promoted keyed, and keyed second wave. */
+        val autoPool: WebSearchAuto.Pool = WebSearchAuto.Pool(emptyList(), emptyList(), emptyList()),
+        /** Whether fetch_top excerpts may use the reader fallback. */
+        val readerFallback: Boolean = true,
     )
 
-    /** With no context (unit tests) this is the old default: DuckDuckGo, then Bing HTML. */
+    /**
+     * With no context (unit tests) this is Auto over the free pool — the
+     * fresh-install behaviour. With a context, an explicitly stored
+     * fallback/parallel mode is honoured exactly; no stored mode is Auto.
+     */
     internal fun resolveSetup(context: Context?): SearchSetup {
         val plan = if (context != null) {
             WebSearchSettings.providers(context)
@@ -232,14 +250,36 @@ object WebSearchTool {
             WebSearchMulti.migrate(null, false, true, emptyList(), WebSearchSettings.allEngineIds())
         }
         val enabled = WebSearchMulti.enabledIds(plan).ifEmpty { listOf(WebSearchSettings.Engine.DDG.id) }
-        val wantsParallel = context != null && WebSearchSettings.mode(context) == WebSearchMulti.MODE_PARALLEL
+        val mode = if (context != null) WebSearchSettings.mode(context) else WebSearchMulti.MODE_AUTO
+        val freeCapable: List<String>
+        val keyedOnly: List<String>
+        if (context != null) {
+            freeCapable = WebSearchSettings.Engine.entries
+                .filter { WebSearchSettings.isFreeCapable(context, it) }
+                .map { it.id }
+            keyedOnly = WebSearchSettings.Engine.entries
+                .filter {
+                    (it.needsKey && !it.keylessTier && WebSearchSettings.keys(context, it).isNotEmpty()) ||
+                        (it == WebSearchSettings.Engine.CUSTOM && WebSearchSettings.customUrl(context).isNotBlank())
+                }
+                .map { it.id }
+        } else {
+            freeCapable = WebSearchSettings.Engine.entries
+                .filter { it.keylessTier || !it.needsKey }
+                .filter { it != WebSearchSettings.Engine.SEARXNG && it != WebSearchSettings.Engine.CUSTOM }
+                .map { it.id }
+            keyedOnly = emptyList()
+        }
         return SearchSetup(
             enabled = enabled,
             // One enabled provider has nothing to fuse with: that is plain fallback mode.
-            parallel = wantsParallel && enabled.size > 1,
+            parallel = mode == WebSearchMulti.MODE_PARALLEL && enabled.size > 1,
             lastResort = context?.let { WebSearchSettings.lastResortEnabled(it) } ?: true,
             timeoutSeconds = context?.let { WebSearchSettings.parallelTimeoutSeconds(it) }
                 ?: WebSearchMulti.DEFAULT_TIMEOUT_SECONDS,
+            mode = mode,
+            autoPool = WebSearchAuto.buildPool(freeCapable, keyedOnly, enabled),
+            readerFallback = context?.let { WebSearchSettings.readerFallbackEnabled(it) } ?: true,
         )
     }
 
@@ -294,18 +334,34 @@ object WebSearchTool {
             val enabled = setup.enabled.ifEmpty { listOf(WebSearchSettings.Engine.DDG.id) }
             val preferredId = enabled.first()
             val lastResort = setup.lastResort
-            val parallel = setup.parallel && enabled.size > 1
-            val mode = if (parallel) WebSearchMulti.MODE_PARALLEL else WebSearchMulti.MODE_FALLBACK
-            val ask: (WebSearchSettings.Engine) -> Attempt = { engine ->
+            val mode = WebSearchMulti.normalizeMode(setup.mode)
+            val parallel = mode == WebSearchMulti.MODE_PARALLEL && enabled.size > 1
+            val auto = mode == WebSearchMulti.MODE_AUTO
+            val ask: (WebSearchSettings.Engine, WebSearchAuto.Access) -> Attempt = { engine, access ->
                 if (searcher != null) {
                     val answer = searcher(engine.id, query, want)
                     Attempt(answer.first, answer.second)
                 } else {
-                    search(engine, query, want, context, options)
+                    search(engine, query, want, context, options, access)
                 }
             }
+            // One place records what a provider did: health for Auto ordering,
+            // and a class-aware cooldown (quota/bot-wall/auth rest at once,
+            // transient needs repeats, empty never rests).
+            val recordOutcome: (String, Boolean, Long, String?, Int?, Long?) -> Unit =
+                { id, ok, latencyMs, error, httpCode, retryAfterMs ->
+                    health.record(id, ok, latencyMs)
+                    if (ok) {
+                        cooldown.recordSuccess(id)
+                    } else {
+                        cooldown.recordFailureClass(
+                            id, WebSearchAuto.classify(httpCode, error), retryAfterMs,
+                        )
+                    }
+                }
+            val cacheScopeIds = if (auto) setup.autoPool.all + enabled else enabled
             val cacheKey = searchCacheKey(
-                WebSearchMulti.cacheScope(mode, enabled), lastResort, max, maxPerDomain, options, query,
+                WebSearchMulti.cacheScope(mode, cacheScopeIds), lastResort, max, maxPerDomain, options, query,
             )
 
             var results: List<Result> = emptyList()
@@ -326,7 +382,105 @@ object WebSearchTool {
                 val tried = ArrayList<String>()
                 var filteredAway = 0
                 var used: WebSearchSettings.Engine? = null
-                if (parallel) {
+                if (auto) {
+                    // Auto: order the free pool for this query, fan out to the
+                    // first few at once (free tier first, keys only as a retry
+                    // on quota/auth/bot-wall), merge, and walk the rest of the
+                    // pool — keyed providers last — only while the merged list
+                    // is thin and the total budget lasts.
+                    val pool = setup.autoPool
+                    val candidates = WebSearchAuto.orderCandidates(
+                        pool.free + pool.promoted, query, recency,
+                        enabled.toSet(), cooldown.cooling(), health,
+                    )
+                    val waveOne = candidates.take(WebSearchAuto.WAVE_ONE_SIZE)
+                    val rest = candidates.drop(WebSearchAuto.WAVE_ONE_SIZE) +
+                        pool.keyed.filter { it !in candidates }
+                    val autoStarted = System.currentTimeMillis()
+                    tried.addAll(waveOne)
+                    val outcomes = ArrayList<WebSearchMulti.ProviderOutcome>()
+                    outcomes += WebSearchMulti.runParallel(waveOne, WebSearchAuto.WAVE_ONE_DEADLINE_MS) { id ->
+                        val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == id }
+                        if (engine == null) {
+                            Pair(emptyList<Result>(), "unknown provider")
+                        } else {
+                            try {
+                                requestTimeoutMs.set(WebSearchAuto.WAVE_ONE_DEADLINE_MS.toInt())
+                                val attempt = ask(engine, WebSearchAuto.Access.FREE_FIRST)
+                                Pair(attempt.results, attempt.error)
+                            } finally {
+                                requestTimeoutMs.remove()
+                            }
+                        }
+                    }
+                    val lists = ArrayList<WebSearchMulti.ProviderResults>()
+                    val unfiltered = ArrayList<String>()
+                    fun absorb(id: String, rows: List<Result>, error: String?, latencyMs: Long, timedOut: Boolean) {
+                        if (rows.isEmpty()) {
+                            val reason = if (timedOut) {
+                                "timed out after ${WebSearchAuto.WAVE_ONE_DEADLINE_MS / 1000}s"
+                            } else {
+                                error ?: "no results"
+                            }
+                            failures += "$id: $reason"
+                            recordOutcome(id, false, latencyMs, reason, null, null)
+                            return
+                        }
+                        recordOutcome(id, true, latencyMs, null, null, null)
+                        val allowed = rows.filter { WebSearchPolicy.allowedByDomains(it.url, include, exclude) }
+                        if (allowed.isEmpty()) {
+                            filteredAway += rows.size
+                            failures += "$id: ${rows.size} results, none matched the domain filters"
+                            return
+                        }
+                        lists += WebSearchMulti.ProviderResults(id, allowed)
+                        if (recency != null && WebSearchPolicy.recencyToken(id, recency) == null) unfiltered += id
+                    }
+                    for (o in outcomes) absorb(o.id, o.results, o.error, o.latencyMs, o.timedOut)
+                    var fused = WebSearchMulti.fuse(lists)
+                    var restIndex = 0
+                    while (fused.size < WebSearchAuto.minWaveResults(max) && restIndex < rest.size) {
+                        val remainingMs = WebSearchAuto.TOTAL_BUDGET_MS -
+                            (System.currentTimeMillis() - autoStarted)
+                        if (remainingMs < 1_500L) break
+                        val id = rest[restIndex++]
+                        if (id in cooldown.cooling()) continue
+                        val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == id } ?: continue
+                        tried += id
+                        val started = System.currentTimeMillis()
+                        val attempt = try {
+                            requestTimeoutMs.set(minOf(8_000L, remainingMs).toInt())
+                            ask(
+                                engine,
+                                if (id in pool.keyed) {
+                                    WebSearchAuto.Access.KEY_OR_FREE
+                                } else {
+                                    WebSearchAuto.Access.FREE_FIRST
+                                },
+                            )
+                        } finally {
+                            requestTimeoutMs.remove()
+                        }
+                        val latency = System.currentTimeMillis() - started
+                        outcomes += WebSearchMulti.ProviderOutcome(id, attempt.results, attempt.error, latency)
+                        absorb(id, attempt.results, attempt.error, latency, false)
+                        fused = WebSearchMulti.fuse(lists)
+                    }
+                    if (fused.isNotEmpty()) {
+                        val tagByUrl = HashMap<String, String>()
+                        for (f in fused) tagByUrl[f.result.url] = WebSearchMulti.provenanceTag(f.providers)
+                        results = WebSearchPolicy.capPerDomain(fused.map { it.result }, maxPerDomain, max)
+                        tags = results.map { tagByUrl[it.url].orEmpty() }
+                        usedLabel = WebSearchMulti.MODE_AUTO
+                        notes += "providers: " + WebSearchMulti.outcomeSummary(
+                            outcomes, (WebSearchAuto.WAVE_ONE_DEADLINE_MS / 1000L).toInt(),
+                        ) + "."
+                        if (unfiltered.isNotEmpty()) {
+                            notes += "recency=$recency is not supported by ${unfiltered.joinToString(", ")}; " +
+                                "their results are not time-filtered."
+                        }
+                    }
+                } else if (parallel) {
                     // [T-coding-m13-websearch] Ask every enabled provider at once, each
                     // with its own deadline, and fuse what came back. A provider that
                     // fails or is late is left out and named in the output.
@@ -340,7 +494,7 @@ object WebSearchTool {
                         } else {
                             try {
                                 requestTimeoutMs.set(timeoutSeconds * 1000)
-                                val attempt = ask(engine)
+                                val attempt = ask(engine, WebSearchAuto.Access.KEY_OR_FREE)
                                 Pair(attempt.results, attempt.error)
                             } finally {
                                 requestTimeoutMs.remove()
@@ -353,10 +507,10 @@ object WebSearchTool {
                         if (o.results.isEmpty()) {
                             val reason = if (o.timedOut) "timed out after ${timeoutSeconds}s" else (o.error ?: "no results")
                             failures += "${o.id}: $reason"
-                            if (!reason.contains("not configured")) cooldown.recordFailure(o.id)
+                            recordOutcome(o.id, false, o.latencyMs, reason, null, null)
                             continue
                         }
-                        cooldown.recordSuccess(o.id)
+                        recordOutcome(o.id, true, o.latencyMs, null, null, null)
                         val allowed = o.results.filter { WebSearchPolicy.allowedByDomains(it.url, include, exclude) }
                         if (allowed.isEmpty()) {
                             filteredAway += o.results.size
@@ -388,14 +542,16 @@ object WebSearchTool {
                     tried.addAll(order)
                     for (engineId in order) {
                         val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == engineId } ?: continue
-                        val attempt = ask(engine)
+                        val started = System.currentTimeMillis()
+                        val attempt = ask(engine, WebSearchAuto.Access.KEY_OR_FREE)
+                        val latency = System.currentTimeMillis() - started
                         if (attempt.results.isEmpty()) {
                             val reason = attempt.error ?: "no results"
                             failures += "${engine.id}: $reason"
-                            if (!reason.contains("not configured")) cooldown.recordFailure(engine.id)
+                            recordOutcome(engine.id, false, latency, reason, attempt.httpCode, attempt.retryAfterMs)
                             continue
                         }
-                        cooldown.recordSuccess(engine.id)
+                        recordOutcome(engine.id, true, latency, null, null, null)
                         val refined = WebSearchPolicy.refine(attempt.results, include, exclude, maxPerDomain, max)
                         if (refined.isEmpty()) {
                             filteredAway += attempt.results.size
@@ -408,10 +564,9 @@ object WebSearchTool {
                     }
                 }
                 if (results.isEmpty()) {
-                    val skipBing = WebSearchSettings.Engine.BING_LOCAL.id in tried
                     val fallback = if (lastResort) {
                         WebSearchPolicy.refine(
-                            searchNoKeyFallback(query, want, context, options, skipBing),
+                            searchNoKeyFallback(query, want, context, options, tried.toSet()),
                             include, exclude, maxPerDomain, max,
                         )
                     } else {
@@ -424,7 +579,7 @@ object WebSearchTool {
                             ""
                         }
                         val lastResortText = if (lastResort) {
-                            "DuckDuckGo HTML returned no cards, and the no-key Wikipedia/Bing/Mojeek fallback was also empty. "
+                            "The no-key Wikipedia/Bing/Mojeek fallback was also empty. "
                         } else {
                             "The last-resort public engines are switched off in Settings → Web search. "
                         }
@@ -440,7 +595,7 @@ object WebSearchTool {
                     results = fallback
                     tags = emptyList()
                     usedLabel = "no-key-fallback"
-                    if (parallel && failures.isNotEmpty()) {
+                    if ((parallel || auto) && failures.isNotEmpty()) {
                         notes += "no enabled provider answered (${failures.joinToString("; ").take(400)}); these results are from the last-resort public engines."
                     }
                     if (recency != null) notes += "recency=$recency could not be applied by the fallback engines; results are not time-filtered."
@@ -456,7 +611,7 @@ object WebSearchTool {
                 }
                 // [T-coding-m13-websearch] A parallel answer that is missing a provider
                 // is not pinned for ten minutes: the next call asks everyone again.
-                if (!(parallel && failures.isNotEmpty())) {
+                if (!((parallel || auto) && failures.isNotEmpty())) {
                     searchCache.put(cacheKey, CachedSearch(results, usedLabel, notes.toList(), tags))
                 }
             }
@@ -467,7 +622,7 @@ object WebSearchTool {
                 output.appendLine()
                 for (note in notes) output.appendLine("Note: $note")
             }
-            if (fetchTop > 0) output.append(excerptsSection(results, fetchTop))
+            if (fetchTop > 0) output.append(excerptsSection(results, fetchTop, setup.readerFallback))
             ToolExecutionResult(output.toString(), success = true, toolTitle = toolTitle)
         } catch (e: Exception) {
             // [T-coding-m13-websearch] An exception message can quote a URL or a body
@@ -479,12 +634,13 @@ object WebSearchTool {
 
     /**
      * [T-web-m5] `fetch_top`: read the first [count] results in parallel through
-     * [WebFetchTool.excerpt] — the same SSRF-guarded client as `web_fetch`, never
-     * a third-party reader service — and append a main-content excerpt of each.
+     * [WebFetchTool.excerpt] — the same SSRF-guarded client as `web_fetch`
+     * (plus its reader fallback for shell/bot-walled pages, when enabled) —
+     * and append a main-content excerpt of each.
      * The total is budgeted ([EXCERPT_BUDGET_CHARS] shared between the pages) and
      * the whole step has one deadline; a page that fails or is late is skipped.
      */
-    private fun excerptsSection(results: List<Result>, count: Int): String {
+    private fun excerptsSection(results: List<Result>, count: Int, readerFallback: Boolean = true): String {
         val targets = results.take(count)
         if (targets.isEmpty()) return ""
         val share = WebPaging.shareBudget(EXCERPT_BUDGET_CHARS, targets.size)
@@ -494,7 +650,7 @@ object WebSearchTool {
             val tasks = targets.map { r ->
                 java.util.concurrent.Callable<WebPaging.Window?> {
                     try {
-                        WebFetchTool.excerpt(r.url, share, EXCERPT_TIMEOUT_SECONDS)
+                        WebFetchTool.excerpt(r.url, share, EXCERPT_TIMEOUT_SECONDS, readerFallback)
                     } catch (_: Throwable) {
                         null
                     }
@@ -535,10 +691,19 @@ object WebSearchTool {
         }
     }
 
-    private data class Attempt(val results: List<Result>, val error: String?)
+    private data class Attempt(
+        val results: List<Result>,
+        val error: String?,
+        val httpCode: Int? = null,
+        val retryAfterMs: Long? = null,
+    )
 
     /** A non-2xx answer from a search backend, kept typed so key rotation can react to it. */
-    internal class SearchHttpException(val code: Int, message: String) : Exception(message)
+    internal class SearchHttpException(
+        val code: Int,
+        message: String,
+        val retryAfterMs: Long? = null,
+    ) : Exception(message)
 
     private fun scrapeHeaders(options: SearchOptions): Map<String, String> =
         mapOf("Accept-Language" to WebSearchPolicy.acceptLanguage(options.language))
@@ -554,10 +719,13 @@ object WebSearchTool {
         max: Int,
         context: Context?,
         options: SearchOptions = SearchOptions(),
+        access: WebSearchAuto.Access = WebSearchAuto.Access.KEY_OR_FREE,
     ): Attempt {
-        val attempt = searchUnredacted(engine, rawQuery, max, context, options)
+        val attempt = searchUnredacted(engine, rawQuery, max, context, options, access)
         val error = attempt.error ?: return attempt
-        return Attempt(attempt.results, WebSearchMulti.redact(error, WebSearchSettings.secrets(context, engine)))
+        return attempt.copy(
+            error = WebSearchMulti.redact(error, WebSearchSettings.secrets(context, engine)),
+        )
     }
 
     private fun searchUnredacted(
@@ -566,6 +734,7 @@ object WebSearchTool {
         max: Int,
         context: Context?,
         options: SearchOptions = SearchOptions(),
+        access: WebSearchAuto.Access = WebSearchAuto.Access.KEY_OR_FREE,
     ): Attempt {
         // Engines that understand `site:` get the domain filters as operators;
         // the rest see the plain query and are post-filtered.
@@ -588,6 +757,31 @@ object WebSearchTool {
                     val parsed = parseBingHtml(html, max)
                     Attempt(parsed, if (parsed.isEmpty()) "Bing HTML returned no results" else null)
                 }
+
+                WebSearchSettings.Engine.MOJEEK -> {
+                    if (max <= 0) return Attempt(emptyList(), null)
+                    val html = fetchUrl(
+                        "https://www.mojeek.com/search?q=${enc(query)}",
+                        scrapeHeaders(options),
+                        context = context,
+                    ) ?: return Attempt(emptyList(), "empty response from Mojeek")
+                    val parsed = parseMojeekHtml(html, max)
+                    Attempt(parsed, if (parsed.isEmpty()) "Mojeek returned no results" else null)
+                }
+
+                WebSearchSettings.Engine.WIKIPEDIA -> {
+                    val parsed = searchWikipedia(query, max, context, options.language)
+                    Attempt(parsed, if (parsed.isEmpty()) "Wikipedia returned no results" else null)
+                }
+
+                WebSearchSettings.Engine.KEENABLE -> mcpSearch(
+                    engine, context,
+                    url = "https://api.keenable.ai/mcp",
+                    tool = "search_web_pages",
+                    arguments = JSONObject().put("query", query),
+                    max = max,
+                    parseText = { text, n -> WebSearchAuto.parseTextBlocks(text, n) },
+                )
 
                 WebSearchSettings.Engine.SEARXNG -> {
                     val base = context?.let { WebSearchSettings.searxngUrl(it) }.orEmpty().trimEnd('/')
@@ -640,20 +834,29 @@ object WebSearchTool {
                     Attempt(parsed, if (parsed.isEmpty()) "Custom search returned no results" else null)
                 }
 
-                WebSearchSettings.Engine.TAVILY -> keyedPost(
-                    engine, context,
-                    url = engine.resolvedUrl(context),
-                    body = JSONObject()
-                        .put("query", query)
-                        .put("max_results", max)
-                        .put("search_depth", "basic")
-                        .also { b ->
-                            if (recency != null) b.put("time_range", recency)
-                            if (options.include.isNotEmpty()) b.put("include_domains", JSONArray(options.include))
-                            if (options.exclude.isNotEmpty()) b.put("exclude_domains", JSONArray(options.exclude))
-                        },
-                    keyField = "api_key",
-                    max = max,
+                WebSearchSettings.Engine.TAVILY -> dual(
+                    engine, context, access,
+                    keyed = {
+                        // Bearer is Tavily's current auth; the body field stays
+                        // for gateways that still expect the older spelling.
+                        keyedPost(
+                            engine, context,
+                            url = engine.resolvedUrl(context),
+                            body = tavilyBody(query, max, recency, options),
+                            keyField = "api_key",
+                            bearer = true,
+                            max = max,
+                        )
+                    },
+                    free = {
+                        freePost(
+                            engine, context,
+                            url = "https://api.tavily.com/search",
+                            body = tavilyBody(query, max, recency, options),
+                            max = max,
+                            extraHeaders = mapOf("X-Tavily-Access-Mode" to "keyless"),
+                        )
+                    },
                 )
 
                 WebSearchSettings.Engine.BING -> keyedGet(
@@ -674,7 +877,9 @@ object WebSearchTool {
                     parse = { json, n -> parseGenericSearchJson(json, n) },
                 )
 
-                WebSearchSettings.Engine.EXA -> keyedPost(
+                WebSearchSettings.Engine.EXA -> dual(
+                    engine, context, access,
+                    keyed = { keyedPost(
                     engine, context,
                     url = engine.resolvedUrl(context),
                     body = JSONObject()
@@ -695,6 +900,17 @@ object WebSearchTool {
                         },
                     headerName = "x-api-key",
                     max = max,
+                    ) },
+                    free = {
+                        mcpSearch(
+                            engine, context,
+                            url = "https://mcp.exa.ai/mcp",
+                            tool = "web_search_exa",
+                            arguments = JSONObject().put("query", query).put("numResults", max),
+                            max = max,
+                            parseText = { text, n -> WebSearchAuto.parseTextBlocks(text, n) },
+                        )
+                    },
                 )
 
                 WebSearchSettings.Engine.JINA -> keyedGet(
@@ -747,7 +963,7 @@ object WebSearchTool {
                         .put("q", query)
                         .put("depth", "standard")
                         .put("outputType", "sourcedAnswer")
-                        .put("includeImages", "false"),
+                        .put("includeImages", false),
                     bearer = true,
                     max = max,
                 )
@@ -772,15 +988,31 @@ object WebSearchTool {
                     max = max,
                 )
 
-                WebSearchSettings.Engine.PARALLEL -> keyedPost(
-                    engine, context,
-                    url = engine.resolvedUrl(context),
-                    body = JSONObject()
-                        .put("objective", query)
-                        .put("search_queries", JSONArray().put(query))
-                        .put("mode", "basic"),
-                    headerName = "x-api-key",
-                    max = max,
+                WebSearchSettings.Engine.PARALLEL -> dual(
+                    engine, context, access,
+                    keyed = {
+                        keyedPost(
+                            engine, context,
+                            url = engine.resolvedUrl(context),
+                            body = JSONObject()
+                                .put("objective", query)
+                                .put("search_queries", JSONArray().put(query))
+                                .put("mode", "basic"),
+                            headerName = "x-api-key",
+                            max = max,
+                        )
+                    },
+                    free = {
+                        mcpSearch(
+                            engine, context,
+                            url = "https://search.parallel.ai/mcp",
+                            tool = "web_search",
+                            arguments = JSONObject()
+                                .put("objective", query)
+                                .put("search_queries", JSONArray().put(query)),
+                            max = max,
+                        )
+                    },
                 )
 
                 WebSearchSettings.Engine.PERPLEXITY -> keyedPost(
@@ -811,17 +1043,32 @@ object WebSearchTool {
                 WebSearchSettings.Engine.STEPFUN -> keyedPost(
                     engine, context,
                     url = engine.resolvedUrl(context),
-                    body = JSONObject().put("query", query),
+                    body = JSONObject().put("query", query).put("count", max),
                     bearer = true,
                     max = max,
                 )
 
-                WebSearchSettings.Engine.TINYFISH -> keyedGet(
-                    engine, context,
-                    url = "${engine.resolvedUrl(context).trimEnd('/')}?query=${enc(query)}&num=$max",
-                    headerName = "X-API-Key",
-                    max = max,
-                    parse = { json, n -> parseGenericSearchJson(json, n) },
+                WebSearchSettings.Engine.TINYFISH -> dual(
+                    engine, context, access,
+                    keyed = {
+                        keyedGet(
+                            engine, context,
+                            url = "${engine.resolvedUrl(context).trimEnd('/')}?query=${enc(query)}&num=$max",
+                            headerName = "X-API-Key",
+                            max = max,
+                            parse = { json, n -> parseGenericSearchJson(json, n) },
+                        )
+                    },
+                    free = {
+                        mcpSearch(
+                            engine, context,
+                            url = "https://agent.tinyfish.ai/mcp",
+                            tool = "search",
+                            arguments = JSONObject().put("query", query),
+                            max = max,
+                            extraHeaders = mapOf("X-TinyFish-Access-Mode" to "keyless"),
+                        )
+                    },
                 )
 
                 WebSearchSettings.Engine.YOU -> keyedPost(
@@ -832,26 +1079,55 @@ object WebSearchTool {
                     max = max,
                 )
 
-                WebSearchSettings.Engine.FIRECRAWL -> keyedPost(
-                    engine, context,
-                    url = engine.resolvedUrl(context),
-                    body = JSONObject()
-                        .put("query", query)
-                        .put("limit", max.coerceIn(1, 100))
-                        .put("sources", JSONArray().put("web").put("news")),
-                    bearer = true,
-                    max = max,
+                WebSearchSettings.Engine.FIRECRAWL -> dual(
+                    engine, context, access,
+                    keyed = {
+                        keyedPost(
+                            engine, context,
+                            url = engine.resolvedUrl(context),
+                            body = firecrawlBody(query, max, recency, sources = true),
+                            bearer = true,
+                            max = max,
+                        )
+                    },
+                    free = {
+                        // The same search REST answers unauthenticated on the
+                        // metered free tier; no key header is sent at all.
+                        freePost(
+                            engine, context,
+                            url = "https://api.firecrawl.dev/v2/search",
+                            body = firecrawlBody(query, max, recency, sources = false),
+                            max = max,
+                        )
+                    },
                 )
 
-                WebSearchSettings.Engine.ANYSEARCH -> keyedPost(
-                    engine, context,
-                    url = engine.resolvedUrl(context),
-                    body = JSONObject()
-                        .put("query", query)
-                        .put("max_results", max.coerceAtMost(20))
-                        .put("format", "json"),
-                    bearer = true,
-                    max = max,
+                WebSearchSettings.Engine.ANYSEARCH -> dual(
+                    engine, context, access,
+                    keyed = {
+                        keyedPost(
+                            engine, context,
+                            url = engine.resolvedUrl(context),
+                            body = JSONObject()
+                                .put("query", query)
+                                .put("max_results", max.coerceAtMost(20))
+                                .put("format", "json"),
+                            bearer = true,
+                            max = max,
+                            parse = ::parseAnySearchJson,
+                        )
+                    },
+                    free = {
+                        freePost(
+                            engine, context,
+                            url = "https://api.anysearch.com/v1/search",
+                            body = JSONObject()
+                                .put("query", query)
+                                .put("max_results", max.coerceAtMost(20)),
+                            max = max,
+                            parse = ::parseAnySearchJson,
+                        )
+                    },
                 )
 
                 // Vendor-specific shapes: Doubao's PascalCase envelope, Kimi's
@@ -902,10 +1178,172 @@ object WebSearchTool {
                     parse = ::parseGrokJson,
                 )
             }
+        } catch (e: SearchHttpException) {
+            Attempt(emptyList(), e.message ?: engine.id, e.code, e.retryAfterMs)
         } catch (e: Exception) {
             Attempt(emptyList(), e.message ?: engine.id)
         }
     }
+
+    /**
+     * One dual provider (keyed API + free tier) on the tier [access] selects.
+     * A user-set endpoint override disables the free tier: their gateway, their
+     * key — silently rerouting to the vendor's free endpoint would bypass it.
+     */
+    private fun dual(
+        engine: WebSearchSettings.Engine,
+        context: Context?,
+        access: WebSearchAuto.Access,
+        keyed: () -> Attempt,
+        free: () -> Attempt,
+    ): Attempt {
+        val hasKey = WebSearchSettings.keys(context, engine).isNotEmpty()
+        val hasFree = engine.keylessTier && engine.urlOverride(context).isBlank()
+        return when (WebSearchAuto.resolveTier(access, hasKey, hasFree)) {
+            WebSearchAuto.Tier.KEYED -> keyed()
+            WebSearchAuto.Tier.FREE -> free()
+            WebSearchAuto.Tier.FREE_THEN_KEYED -> {
+                val first = try {
+                    free()
+                } catch (e: SearchHttpException) {
+                    Attempt(emptyList(), e.message, e.code, e.retryAfterMs)
+                } catch (e: Exception) {
+                    Attempt(emptyList(), e.message)
+                }
+                if (first.results.isNotEmpty() ||
+                    !WebSearchAuto.retryKeyedAfterFree(WebSearchAuto.classify(first.httpCode, first.error))
+                ) {
+                    first
+                } else {
+                    keyed()
+                }
+            }
+            WebSearchAuto.Tier.NOT_CONFIGURED ->
+                Attempt(emptyList(), "${engine.id} API key is not configured")
+        }
+    }
+
+    /** Honest UA for vendor APIs / MCP free tiers (scraped engines keep the browser profile). */
+    private const val API_USER_AGENT = "OpenMinis-Android"
+
+    /**
+     * One MCP `tools/call` POST against a vendor's free-tier MCP endpoint.
+     * These endpoints are stateless for search: no initialize handshake, the
+     * answer is JSON or an SSE stream ([WebSearchAuto.parseMcp]).
+     */
+    private fun mcpSearch(
+        engine: WebSearchSettings.Engine,
+        context: Context?,
+        url: String,
+        tool: String,
+        arguments: JSONObject,
+        max: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
+        parseText: (String, Int) -> List<Result> = { text, n -> parseGenericSearchJson(text, n) },
+    ): Attempt {
+        val headers = linkedMapOf(
+            "Accept" to "application/json, text/event-stream",
+            "Content-Type" to "application/json",
+            "User-Agent" to API_USER_AGENT,
+        )
+        headers.putAll(extraHeaders)
+        val raw = postJson(url, WebSearchAuto.mcpRequest(tool, arguments), headers, context)
+            ?: return Attempt(emptyList(), "empty response from ${engine.id}")
+        val answer = WebSearchAuto.parseMcp(raw)
+        if (answer.error != null) throw IllegalStateException("${engine.id}: ${answer.error}")
+        var parsed = WebSearchAuto.parseStructuredResults(answer.structured, max)
+        if (parsed.isEmpty() && answer.text.isNotBlank()) {
+            parsed = try {
+                parseText(answer.text, max)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+        if (parsed.isEmpty()) parsed = WebSearchAuto.parseTextBlocks(answer.text, max)
+        return Attempt(parsed, if (parsed.isEmpty()) "${engine.id} returned no results" else null)
+    }
+
+    /** One unauthenticated JSON POST against a vendor free tier. */
+    private fun freePost(
+        engine: WebSearchSettings.Engine,
+        context: Context?,
+        url: String,
+        body: JSONObject,
+        max: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
+        parse: (String, Int) -> List<Result> = ::parseGenericSearchJson,
+    ): Attempt {
+        val headers = linkedMapOf(
+            "Accept" to "application/json",
+            "Content-Type" to "application/json",
+            "User-Agent" to API_USER_AGENT,
+        )
+        headers.putAll(extraHeaders)
+        val raw = postJson(url, body.toString(), headers, context)
+            ?: return Attempt(emptyList(), "empty response from ${engine.id}")
+        val parsed = parse(raw, max)
+        return Attempt(parsed, if (parsed.isEmpty()) "${engine.id} returned no results" else null)
+    }
+
+    /** AnySearch answers `{code:0,data:{results:[…]}}`; a non-zero code is an error, not an empty page. */
+    internal fun parseAnySearchJson(json: String, max: Int): List<Result> {
+        val root = JSONObject(json)
+        val code = root.optInt("code", 0)
+        if (code != 0) {
+            throw IllegalStateException(
+                "anysearch: " + root.optString("message").ifBlank { "error code $code" },
+            )
+        }
+        return parseGenericSearchJson(json, max)
+    }
+
+    private fun tavilyBody(
+        query: String,
+        max: Int,
+        recency: String?,
+        options: SearchOptions,
+    ): JSONObject = JSONObject()
+        .put("query", query)
+        .put("max_results", max)
+        .put("search_depth", "basic")
+        .also { b ->
+            if (recency != null) b.put("time_range", recency)
+            if (options.include.isNotEmpty()) b.put("include_domains", JSONArray(options.include))
+            if (options.exclude.isNotEmpty()) b.put("exclude_domains", JSONArray(options.exclude))
+        }
+
+    private fun firecrawlBody(query: String, max: Int, recency: String?, sources: Boolean): JSONObject =
+        JSONObject()
+            .put("query", query)
+            .put("limit", max.coerceIn(1, 100))
+            .also { b ->
+                if (sources) b.put("sources", JSONArray().put("web").put("news"))
+                if (recency != null) b.put("tbs", recency)
+            }
+
+    /** Mojeek's result links: `<a class="title" href="…">Title</a>` with a following snippet paragraph. */
+    internal fun parseMojeekHtml(html: String, max: Int = MAX_RESULTS): List<Result> {
+        val out = ArrayList<Result>(max)
+        val seen = HashSet<String>()
+        val matches = MOJEEK_TITLE.findAll(html).toList()
+        for ((index, match) in matches.withIndex()) {
+            val link = HtmlText.decodeEntities(match.groupValues[1].trim())
+            if (!link.startsWith("http") || link.contains("mojeek.com")) continue
+            val title = stripTags(match.groupValues[2])
+            if (title.isBlank() || !seen.add(link)) continue
+            val from = match.range.last + 1
+            val until = if (index + 1 < matches.size) matches[index + 1].range.first else html.length
+            val scope = html.substring(from, minOf(until, from + 3000, html.length).coerceAtLeast(from))
+            val snippet = MOJEEK_SNIPPET.find(scope)?.groupValues?.getOrNull(1)?.let { stripTags(it) }.orEmpty()
+            out += Result(title, link, snippet)
+            if (out.size >= max) break
+        }
+        return out
+    }
+
+    private val MOJEEK_TITLE =
+        Regex("""<a[^>]+class="[^"]*title[^"]*"[^>]+href="(https?://[^"]+)"[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+    private val MOJEEK_SNIPPET = Regex("""<p[^>]*class="[^"]*s[^"]*"[^>]*>([\s\S]*?)</p>""", RegexOption.IGNORE_CASE)
 
     /**
      * [T-web-m5] Run [request] with this engine's next key; when the backend
@@ -1333,14 +1771,14 @@ object WebSearchTool {
         max: Int,
         context: Context?,
         options: SearchOptions = SearchOptions(),
-        skipBing: Boolean = false,
+        skip: Set<String> = emptySet(),
     ): List<Result> {
         val out = mutableListOf<Result>()
         // [T-web-m5] Real web engines first, the encyclopedia last: Wikipedia's
         // title search used to lead this list and pushed actual web results
         // for the query out of a short page. Each step is isolated — one
         // engine answering 403 must not cancel the ones after it.
-        if (!skipBing) {
+        if (WebSearchSettings.Engine.BING_LOCAL.id !in skip) {
             try {
                 val bingHtml = fetchUrl(
                     "https://www.bing.com/search?q=${enc(query)}&setlang=${enc(options.language)}",
@@ -1351,18 +1789,18 @@ object WebSearchTool {
             } catch (_: Exception) {
             }
         }
-        if (out.size < max) {
+        if (out.size < max && WebSearchSettings.Engine.MOJEEK.id !in skip) {
             try {
-                out += searchHtmlLinks(
+                val html = fetchUrl(
                     "https://www.mojeek.com/search?q=${enc(query)}",
-                    max - out.size,
+                    scrapeHeaders(options),
                     context,
-                    Regex("""<a[^>]+class="[^"]*title[^"]*"[^>]+href="(https?://[^"]+)"[^>]*>(.*?)</a>""", RegexOption.IGNORE_CASE),
                 )
+                if (html != null) out += parseMojeekHtml(html, max - out.size)
             } catch (_: Exception) {
             }
         }
-        if (out.size < max) {
+        if (out.size < max && WebSearchSettings.Engine.WIKIPEDIA.id !in skip) {
             try {
                 out += searchWikipedia(query, max - out.size, context, options.language)
             } catch (_: Exception) {
@@ -1406,17 +1844,6 @@ object WebSearchTool {
             else -> lang.substringBefore('-').ifBlank { "en" }
         }
         return "$code.wikipedia.org"
-    }
-
-    private fun searchHtmlLinks(
-        url: String,
-        max: Int,
-        context: Context?,
-        pattern: Regex,
-    ): List<Result> {
-        if (max <= 0) return emptyList()
-        val html = fetchUrl(url, context = context) ?: return emptyList()
-        return parseHtmlLinks(html, max, pattern)
     }
 
     /**
@@ -1584,6 +2011,7 @@ object WebSearchTool {
                 throw SearchHttpException(
                     code,
                     HttpRetryPolicy.describe(code, retryAfter) + if (detail.isNotEmpty()) ": $detail" else "",
+                    HttpRetryPolicy.parseRetryAfterSeconds(retryAfter)?.times(1000L),
                 )
             } finally {
                 conn.disconnect()

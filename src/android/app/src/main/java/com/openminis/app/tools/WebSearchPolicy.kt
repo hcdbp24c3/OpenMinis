@@ -140,6 +140,7 @@ object WebSearchPolicy {
             "ddg" -> when (recency) { "day" -> "d"; "week" -> "w"; "month" -> "m"; "year" -> "y"; else -> null }
             "brave" -> when (recency) { "day" -> "pd"; "week" -> "pw"; "month" -> "pm"; "year" -> "py"; else -> null }
             "tavily", "searxng" -> recency
+            "firecrawl" -> when (recency) { "day" -> "qdr:d"; "week" -> "qdr:w"; "month" -> "qdr:m"; "year" -> "qdr:y"; else -> null }
             "serper" -> when (recency) { "day" -> "qdr:d"; "week" -> "qdr:w"; "month" -> "qdr:m"; "year" -> "qdr:y"; else -> null }
             "bing" -> when (recency) { "day" -> "Day"; "week" -> "Week"; "month" -> "Month"; else -> null }
             // Exa takes a start date, computed by [recencyStartIso].
@@ -177,7 +178,7 @@ object WebSearchPolicy {
 
     /** Engines whose query box understands `site:` / `-site:`. */
     private val OPERATOR_ENGINES: Set<String> = setOf(
-        "ddg", "bing_local", "bing", "brave", "serper", "searxng", "kagi",
+        "ddg", "bing_local", "bing", "brave", "serper", "searxng", "kagi", "mojeek",
     )
 
     /** Engines that take the domain lists as native request fields instead. */
@@ -299,14 +300,14 @@ object WebSearchPolicy {
 /**
  * [T-web-m5] Per-engine cooldown after repeated failures, in memory.
  *
- * Two consecutive failures rest an engine for [baseMs]; each further failure
+ * Three consecutive transient failures rest an engine for [baseMs]; each further failure
  * doubles the rest up to [maxMs]; one success clears it. Time is injected so
  * the rule is testable without sleeping.
  */
 class EngineCooldown(
     private val baseMs: Long = 60_000L,
     private val maxMs: Long = 600_000L,
-    private val threshold: Int = 2,
+    private val threshold: Int = 3,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private class State(var failures: Int, var until: Long)
@@ -326,6 +327,29 @@ class EngineCooldown(
             val shift = (s.failures - threshold).coerceAtMost(20)
             val rest = (baseMs shl shift).coerceAtMost(maxMs).coerceAtLeast(0L)
             s.until = clock() + rest
+        }
+    }
+
+    /**
+     * Rest an engine according to WHY it failed ([WebSearchAuto.classify]):
+     * quota/bot-wall/auth rest immediately for the class's duration (quota
+     * honouring Retry-After); transient failures keep the counted rule
+     * above; an empty answer or a bad request never rests an engine.
+     */
+    @Synchronized
+    fun recordFailureClass(
+        engineId: String,
+        failure: WebSearchAuto.FailureClass,
+        retryAfterMs: Long? = null,
+    ) {
+        val rest = WebSearchAuto.cooldownMs(failure, retryAfterMs)
+        if (rest > 0L) {
+            val s = states.getOrPut(engineId) { State(0, 0L) }
+            s.failures += 1
+            val until = clock() + rest
+            if (until > s.until) s.until = until
+        } else if (failure == WebSearchAuto.FailureClass.TRANSIENT) {
+            recordFailure(engineId)
         }
     }
 

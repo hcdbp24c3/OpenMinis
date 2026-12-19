@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
  */
 object WebSearchMulti {
 
+    const val MODE_AUTO = "auto"
     const val MODE_FALLBACK = "fallback"
     const val MODE_PARALLEL = "parallel"
 
@@ -34,8 +35,16 @@ object WebSearchMulti {
     const val MIN_TIMEOUT_SECONDS = 3
     const val MAX_TIMEOUT_SECONDS = 30
 
-    fun normalizeMode(raw: String?): String =
-        if (raw != null && raw.trim().equals(MODE_PARALLEL, ignoreCase = true)) MODE_PARALLEL else MODE_FALLBACK
+    /**
+     * A stored mode, made safe. Absent/unknown means the user never chose:
+     * that is [MODE_AUTO] now (the free pool picks for itself). An explicit
+     * fallback/parallel choice is preserved exactly.
+     */
+    fun normalizeMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        MODE_FALLBACK -> MODE_FALLBACK
+        MODE_PARALLEL -> MODE_PARALLEL
+        else -> MODE_AUTO
+    }
 
     fun clampTimeoutSeconds(seconds: Int): Int = seconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS)
 
@@ -186,7 +195,7 @@ object WebSearchMulti {
      */
     fun cacheScope(mode: String, enabled: List<String>): String {
         val m = normalizeMode(mode)
-        val sep = if (m == MODE_PARALLEL) "+" else ">"
+        val sep = if (m == MODE_FALLBACK) ">" else "+"
         return m + ":" + enabled.distinct().joinToString(sep)
     }
 
