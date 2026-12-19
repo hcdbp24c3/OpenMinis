@@ -1,0 +1,414 @@
+package com.openminis.app.ui.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.openminis.app.R
+import com.openminis.app.agent.vault.VaultRequestCenter
+import com.openminis.app.data.vault.SecureVault
+import com.openminis.app.data.vault.VaultEntry
+import com.openminis.app.data.vault.VaultKind
+import com.openminis.app.data.vault.VaultSecret
+import com.openminis.app.ui.components.DialogTextField
+import com.openminis.app.ui.components.SecretKeyboardOptions
+import java.text.DateFormat
+import java.util.Date
+
+/**
+ * [T-secure-vault] Settings › Secure vault + the agent's entry dialog.
+ *
+ * A stored value is never displayed — not masked-with-length, not behind a
+ * reveal button. The editor's secret field starts empty; typing replaces,
+ * leaving it empty keeps. There is no app-lock/biometric infrastructure in
+ * the app to gate this screen with, so it relies on the device lock like
+ * every other credential screen here (Git vault, provider keys); the entry
+ * dialog itself is FLAG_SECURE so the typed value stays out of screenshots
+ * and the recents thumbnail.
+ */
+@Composable
+fun SecureVaultScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember { SecureVault.store(context) }
+    var entries by remember { mutableStateOf(store.entries()) }
+    // null = list; "" = adding; otherwise the id being edited.
+    var editingId by remember { mutableStateOf<String?>(null) }
+    val editing = entries.firstOrNull { it.id == editingId }
+
+    BackHandler(enabled = editingId != null) { editingId = null }
+
+    if (editingId != null) {
+        SecureVaultEditor(
+            entry = editing,
+            onCancel = { editingId = null },
+            onSave = { name, kind, host, username, secret, useOnce ->
+                if (editing == null) {
+                    store.put(name, kind, host, VaultSecret(username, secret.orEmpty()), useOnce)
+                } else {
+                    // Metadata edit keeps the id (and the agent's reference);
+                    // a typed secret replaces, an empty field keeps.
+                    val renamed = store.put(
+                        name, kind, host,
+                        secret?.let { VaultSecret(username, it) }
+                            ?: store.secret(editing) ?: VaultSecret(username, ""),
+                        useOnce,
+                    )
+                    if (renamed.id != editing.id) store.delete(editing.id)
+                }
+                entries = store.entries()
+                editingId = null
+            },
+            onDelete = editing?.let {
+                {
+                    store.delete(it.id)
+                    entries = store.entries()
+                    editingId = null
+                }
+            },
+        )
+        return
+    }
+
+    SettingsScaffold(
+        title = stringResource(R.string.settings_secure_vault),
+        onBack = onBack,
+    ) {
+        SettingsSection(
+            header = stringResource(R.string.secure_vault_header),
+            footer = stringResource(R.string.secure_vault_footer),
+        ) {
+            if (entries.isEmpty()) {
+                SettingsRow(
+                    title = stringResource(R.string.secure_vault_empty),
+                    icon = Icons.Outlined.Lock,
+                    onClick = { editingId = "" },
+                    showDivider = false,
+                    minHeight = 72.dp,
+                )
+            } else {
+                entries.forEach { entry ->
+                    SettingsRow(
+                        title = entry.name,
+                        subtitle = vaultSubtitle(entry),
+                        icon = Icons.Outlined.Lock,
+                        onClick = { editingId = entry.id },
+                    )
+                }
+                SettingsRow(
+                    title = stringResource(R.string.secure_vault_add),
+                    icon = Icons.Outlined.Add,
+                    iconColor = MaterialTheme.colorScheme.primary,
+                    onClick = { editingId = "" },
+                    showDivider = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun vaultSubtitle(entry: VaultEntry): String {
+    val kind = stringResource(
+        when (entry.kind) {
+            VaultKind.API_KEY -> R.string.secure_vault_kind_api_key
+            VaultKind.PASSWORD -> R.string.secure_vault_kind_password
+            VaultKind.LOGIN -> R.string.secure_vault_kind_login
+            VaultKind.TOKEN -> R.string.secure_vault_kind_token
+        },
+    )
+    val host = entry.host.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+    val used = if (entry.lastUsedAtMs > 0) {
+        stringResource(
+            R.string.secure_vault_last_used,
+            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                .format(Date(entry.lastUsedAtMs)),
+        )
+    } else {
+        stringResource(R.string.secure_vault_never_used)
+    }
+    val once = if (entry.useOnce) " · ${stringResource(R.string.secure_vault_use_once)}" else ""
+    return "$kind$host$once · $used"
+}
+
+@Composable
+private fun SecureVaultEditor(
+    entry: VaultEntry?,
+    onCancel: () -> Unit,
+    onSave: (name: String, kind: VaultKind, host: String, username: String, secret: String?, useOnce: Boolean) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var name by remember { mutableStateOf(entry?.name.orEmpty()) }
+    var kind by remember { mutableStateOf(entry?.kind ?: VaultKind.API_KEY) }
+    var host by remember { mutableStateOf(entry?.host.orEmpty()) }
+    var username by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var useOnce by remember { mutableStateOf(entry?.useOnce ?: false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    SettingsScaffold(
+        title = stringResource(
+            if (entry == null) R.string.secure_vault_add else R.string.settings_secure_vault,
+        ),
+        onBack = onCancel,
+    ) {
+        Column(
+            // SettingsScaffold already scrolls; nesting another vertical
+            // scroll here would measure with infinite height.
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            VaultEntryFields(
+                name = name, onName = { name = it },
+                kind = kind, onKind = { kind = it },
+                host = host, onHost = { host = it },
+                username = username, onUsername = { username = it },
+                secret = secret, onSecret = { secret = it },
+                secretLabel = stringResource(
+                    if (entry == null) R.string.secure_vault_secret
+                    else R.string.secure_vault_secret_replace,
+                ),
+                useOnce = useOnce, onUseOnce = { useOnce = it },
+            )
+            if (entry != null) {
+                Text(
+                    stringResource(R.string.secure_vault_masked),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                if (onDelete != null) {
+                    TextButton(onClick = { confirmDelete = true }) {
+                        Text(
+                            stringResource(R.string.secure_vault_delete),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(R.string.secure_vault_cancel))
+                }
+                TextButton(
+                    onClick = {
+                        onSave(
+                            name.trim(), kind, host, username.trim(),
+                            secret.takeIf { it.isNotEmpty() }, useOnce,
+                        )
+                    },
+                    enabled = name.isNotBlank() && (entry != null || secret.isNotEmpty()),
+                ) {
+                    Text(stringResource(R.string.secure_vault_save))
+                }
+            }
+        }
+    }
+
+    if (confirmDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            text = { Text(stringResource(R.string.secure_vault_delete_confirm)) },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text(
+                        stringResource(R.string.secure_vault_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text(stringResource(R.string.secure_vault_cancel))
+                }
+            },
+        )
+    }
+}
+
+/** The shared entry fields: Settings editor and the agent's request dialog. */
+@Composable
+internal fun VaultEntryFields(
+    name: String, onName: (String) -> Unit,
+    kind: VaultKind, onKind: (VaultKind) -> Unit,
+    host: String, onHost: (String) -> Unit,
+    username: String, onUsername: (String) -> Unit,
+    secret: String, onSecret: (String) -> Unit,
+    secretLabel: String,
+    useOnce: Boolean, onUseOnce: (Boolean) -> Unit,
+    kindEditable: Boolean = true,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column {
+            Text(stringResource(R.string.secure_vault_name), style = MaterialTheme.typography.labelLarge)
+            DialogTextField(value = name, onValueChange = onName, modifier = Modifier.fillMaxWidth())
+        }
+        if (kindEditable) {
+            Column {
+                Text(stringResource(R.string.secure_vault_kind), style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VaultKind.entries.forEach { candidate ->
+                        FilterChip(
+                            selected = kind == candidate,
+                            onClick = { onKind(candidate) },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        when (candidate) {
+                                            VaultKind.API_KEY -> R.string.secure_vault_kind_api_key
+                                            VaultKind.PASSWORD -> R.string.secure_vault_kind_password
+                                            VaultKind.LOGIN -> R.string.secure_vault_kind_login
+                                            VaultKind.TOKEN -> R.string.secure_vault_kind_token
+                                        },
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Column {
+            Text(stringResource(R.string.secure_vault_host), style = MaterialTheme.typography.labelLarge)
+            DialogTextField(
+                value = host, onValueChange = onHost,
+                placeholder = stringResource(R.string.secure_vault_host_hint),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (kind == VaultKind.LOGIN) {
+            Column {
+                Text(stringResource(R.string.secure_vault_username), style = MaterialTheme.typography.labelLarge)
+                DialogTextField(value = username, onValueChange = onUsername, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Column {
+            Text(secretLabel, style = MaterialTheme.typography.labelLarge)
+            DialogTextField(
+                value = secret, onValueChange = onSecret,
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = SecretKeyboardOptions,
+                visualTransformation = PasswordVisualTransformation(),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = useOnce, onCheckedChange = onUseOnce)
+            Text(stringResource(R.string.secure_vault_use_once))
+        }
+    }
+}
+
+/**
+ * [T-secure-vault] The agent's credential request, over every screen (the
+ * tool call may belong to a chat that is not on screen). FLAG_SECURE: the
+ * typed value stays out of screenshots and the recents thumbnail.
+ */
+@Composable
+fun VaultRequestHost() {
+    val context = LocalContext.current
+    val request by VaultRequestCenter.pending.collectAsState()
+    val current = request ?: return
+
+    key(current.id) {
+        var name by remember { mutableStateOf(current.suggestedName) }
+        var host by remember { mutableStateOf(current.host) }
+        var username by remember { mutableStateOf("") }
+        var secret by remember { mutableStateOf("") }
+        var useOnce by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { VaultRequestCenter.cancel(current.id) },
+            properties = DialogProperties(
+                dismissOnClickOutside = false,
+                secureFlag = SecureFlagPolicy.SecureOn,
+            ),
+            icon = {
+                androidx.compose.material3.Icon(
+                    Icons.Outlined.Lock,
+                    contentDescription = null,
+                )
+            },
+            title = { Text(stringResource(R.string.vault_request_title)) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(current.purpose, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(R.string.vault_request_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    VaultEntryFields(
+                        name = name, onName = { name = it },
+                        kind = current.kind, onKind = {},
+                        host = host, onHost = { host = it },
+                        username = username, onUsername = { username = it },
+                        secret = secret, onSecret = { secret = it },
+                        secretLabel = stringResource(R.string.secure_vault_secret),
+                        useOnce = useOnce, onUseOnce = { useOnce = it },
+                        kindEditable = false,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        VaultRequestCenter.submit(
+                            store = SecureVault.store(context),
+                            requestId = current.id,
+                            name = name,
+                            username = username,
+                            secret = secret,
+                            host = host,
+                            useOnce = useOnce,
+                        )
+                    },
+                    enabled = name.isNotBlank() && secret.isNotEmpty(),
+                ) {
+                    Text(
+                        stringResource(
+                            if (useOnce) R.string.vault_request_use_once
+                            else R.string.vault_request_save,
+                        ),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { VaultRequestCenter.cancel(current.id) }) {
+                    Text(stringResource(R.string.secure_vault_cancel))
+                }
+            },
+        )
+    }
+}

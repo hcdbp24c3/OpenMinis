@@ -1,0 +1,295 @@
+package com.openminis.app.tools
+
+import android.content.Context
+import com.openminis.app.agent.vault.VaultRequestCenter
+import com.openminis.app.data.model.AgentToolDefinition
+import com.openminis.app.data.model.AgentToolParam
+import com.openminis.app.data.vault.SecureVault
+import com.openminis.app.data.vault.SecureVaultStore
+import com.openminis.app.data.vault.VaultEntry
+import com.openminis.app.data.vault.VaultKind
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * [T-secure-vault] `vault_request` / `vault_list`: how the agent asks for a
+ * credential without ever seeing it.
+ *
+ * The contract the description teaches: never ask the user to paste a secret
+ * into chat, never put one in a command or a file. Call vault_request, get a
+ * reference (`vault:<id>`), then use the reference — `shell_execute`'s
+ * `vault_env` binds it to an environment variable for one command, and a
+ * web_fetch header value of `vault:<id>` (or `Bearer vault:<id>`) is
+ * substituted by the app for that host only. Results carry metadata only.
+ */
+object VaultTools {
+    const val REQUEST_NAME = "vault_request"
+    const val LIST_NAME = "vault_list"
+
+    fun requestDefinition(): AgentToolDefinition = AgentToolDefinition(
+        name = REQUEST_NAME,
+        description = "Ask the user for a credential (API key, password, login, token) through the app's " +
+            "secure vault dialog. The value goes straight into encrypted on-device storage: you NEVER " +
+            "see it, it never enters this conversation, and the result gives you only a reference like " +
+            "`vault:<id>` plus the entry name. Use this whenever a task needs a credential the user has " +
+            "not already provided in the vault — NEVER ask the user to paste a secret into chat, and " +
+            "never write a secret into a command, a file, or memory.\n\n" +
+            "To USE the reference: pass shell_execute `vault_env` as a JSON object mapping an " +
+            "environment variable name to the reference, e.g. {\"API_KEY\":\"vault:<id>\"}, then read " +
+            "$API_KEY in that one command; or set a web_fetch header value to the reference (or " +
+            "\"Bearer vault:<id>\") and the app substitutes it for that host. The first use in a " +
+            "conversation asks the user's approval, naming the entry. If an entry with the suggested " +
+            "name already exists, its reference is returned at once without bothering the user. " +
+            "Check vault_list first when you are unsure what is already stored.",
+        parameters = mapOf(
+            "tool_title" to AgentToolParam("string", "A concise 5-10 word summary shown to the user. Use the same language as the user."),
+            "purpose" to AgentToolParam("string", "Why you need this credential, one or two sentences shown to the user in the dialog (e.g. 'Deploy the site to Coolify from this chat'). Be specific; the user decides from this."),
+            "name" to AgentToolParam("string", "Suggested entry name, short and recognisable (e.g. 'Coolify API key'). If an entry with this name already exists, its reference is returned immediately."),
+            "kind" to AgentToolParam("string", "What to ask for: api_key, password, login (username + password), or token.", enumValues = listOf("api_key", "password", "login", "token")),
+            "host" to AgentToolParam("string", "Optional host this credential belongs to (e.g. 'api.example.com'). When set, the app refuses to send it to any other host. Set it whenever the credential is for one service."),
+        ),
+        required = listOf("tool_title", "purpose", "name"),
+        propertyOrdering = listOf("tool_title", "purpose", "name", "kind", "host"),
+    )
+
+    fun listDefinition(): AgentToolDefinition = AgentToolDefinition(
+        name = LIST_NAME,
+        description = "List the secure vault's entries — names, kinds, host bindings and references " +
+            "only, never values. Check here before vault_request so you reuse a credential the user " +
+            "already stored instead of asking again.",
+        parameters = mapOf(
+            "tool_title" to AgentToolParam("string", "A concise 5-10 word summary shown to the user. Use the same language as the user."),
+        ),
+        required = listOf("tool_title"),
+        propertyOrdering = listOf("tool_title"),
+    )
+
+    suspend fun executeRequest(
+        argsJson: String,
+        context: Context,
+        sessionId: String?,
+        isSubAgent: Boolean,
+    ): ToolExecutionResult {
+        val args = runCatching { JSONObject(argsJson) }.getOrNull()
+            ?: return ToolExecutionResult("Error: arguments were not a JSON object", false, toolTitle = REQUEST_NAME)
+        val title = args.optString("tool_title", REQUEST_NAME)
+        if (isSubAgent) {
+            return ToolExecutionResult(
+                "Error: a sub agent cannot ask the user for a credential. Report what is " +
+                    "needed to the parent agent, which can call vault_request.",
+                false, toolTitle = title,
+            )
+        }
+        val purpose = args.optString("purpose", "").trim()
+        val name = args.optString("name", "").trim()
+        if (purpose.isEmpty() || name.isEmpty()) {
+            return ToolExecutionResult(
+                "Error: `purpose` and `name` are required. Say why you need the credential " +
+                    "and suggest a short entry name.",
+                false, toolTitle = title,
+            )
+        }
+        val request = VaultRequestCenter.Request(
+            sessionId = sessionId,
+            purpose = purpose,
+            suggestedName = name,
+            kind = VaultKind.fromWire(args.optString("kind", "api_key")),
+            host = SecureVaultStore.normalizeHost(args.optString("host", "")),
+        )
+        return when (val outcome = VaultRequestCenter.request(context, SecureVault.store(context), request)) {
+            is VaultRequestCenter.Outcome.Saved -> ToolExecutionResult(
+                entryJson(outcome.entry, if (outcome.alreadyExisted) "already_exists" else "saved"),
+                true, toolTitle = title,
+            )
+            VaultRequestCenter.Outcome.Cancelled -> ToolExecutionResult(
+                JSONObject()
+                    .put("status", "cancelled")
+                    .put(
+                        "message",
+                        "The user did not provide the credential. Do not ask again in a loop " +
+                            "and do not ask them to paste it into chat; explain what is blocked " +
+                            "and ask how to proceed.",
+                    )
+                    .toString(),
+                false, toolTitle = title,
+            )
+        }
+    }
+
+    fun executeList(argsJson: String, context: Context): ToolExecutionResult {
+        val title = runCatching { JSONObject(argsJson).optString("tool_title", LIST_NAME) }
+            .getOrDefault(LIST_NAME)
+        val entries = SecureVault.store(context).entries()
+        val array = JSONArray()
+        for (entry in entries) array.put(JSONObject(entryJson(entry, "stored")))
+        return ToolExecutionResult(
+            JSONObject().put("entries", array).put("count", entries.size).toString(),
+            true, toolTitle = title,
+        )
+    }
+
+    /** Metadata-only JSON for one entry. No secret material, by construction. */
+    internal fun entryJson(entry: VaultEntry, status: String): String =
+        JSONObject()
+            .put("status", status)
+            .put("vault_ref", entry.ref)
+            .put("name", entry.name)
+            .put("kind", entry.kind.wire)
+            .put("host", entry.host)
+            .put("use_once", entry.useOnce)
+            .put(
+                "usage",
+                "shell_execute vault_env {\"ENV_NAME\":\"${entry.ref}\"} or a web_fetch " +
+                    "header value \"${entry.ref}\" / \"Bearer ${entry.ref}\".",
+            )
+            .toString()
+
+    // ── shell env binding ───────────────────────────────────────────────────
+
+    private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
+
+    /**
+     * Parse shell_execute's `vault_env`: a JSON object (or JSON-in-a-string)
+     * mapping ENV_NAME -> "vault:<id-or-name>". For a login entry the
+     * username goes to `<ENV_NAME>_USERNAME` alongside the secret.
+     * Returns the bindings, or an error message for the model.
+     */
+    internal fun parseVaultEnv(args: JSONObject): Pair<Map<String, String>, String?> {
+        if (!args.has("vault_env") || args.isNull("vault_env")) return emptyMap<String, String>() to null
+        val node: JSONObject = when (val raw = args.opt("vault_env")) {
+            is JSONObject -> raw
+            is String -> {
+                if (raw.isBlank()) return emptyMap<String, String>() to null
+                runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return emptyMap<String, String>() to
+                        "Error: `vault_env` must be a JSON object mapping an environment " +
+                        "variable name to a vault reference, e.g. {\"API_KEY\":\"vault:<id>\"}."
+            }
+            else -> return emptyMap<String, String>() to
+                "Error: `vault_env` must be a JSON object mapping an environment " +
+                "variable name to a vault reference, e.g. {\"API_KEY\":\"vault:<id>\"}."
+        }
+        val out = LinkedHashMap<String, String>()
+        val keys = node.keys()
+        while (keys.hasNext()) {
+            val envName = keys.next()
+            if (!ENV_NAME.matches(envName)) {
+                return emptyMap<String, String>() to
+                    "Error: `vault_env` key \"$envName\" is not a valid environment variable name."
+            }
+            val ref = node.optString(envName, "").trim()
+            if (!ref.startsWith(VaultEntry.REF_PREFIX)) {
+                return emptyMap<String, String>() to
+                    "Error: `vault_env` value for $envName must be a vault reference " +
+                    "(\"vault:<id>\" from vault_request/vault_list), never a literal secret."
+            }
+            out[envName] = ref
+        }
+        return out to null
+    }
+
+    /** Resolved injection for one shell command, plus the entries to consume after it runs. */
+    class ShellInjection(
+        val env: Map<String, String>,
+        val entries: List<VaultEntry>,
+    )
+
+    /**
+     * Resolve `vault_env` bindings to actual env values, asking approval per
+     * entry. The values exist only in the returned map, handed to the shell
+     * process environment — never written into the command text.
+     */
+    suspend fun resolveShellEnv(
+        context: Context,
+        sessionId: String?,
+        bindings: Map<String, String>,
+        commandCaption: String,
+        isSubAgent: Boolean,
+    ): Pair<ShellInjection?, String?> {
+        if (bindings.isEmpty()) return ShellInjection(emptyMap(), emptyList()) to null
+        val store = SecureVault.store(context)
+        val env = LinkedHashMap<String, String>()
+        val used = ArrayList<VaultEntry>()
+        for ((envName, ref) in bindings) {
+            val entry = store.entry(ref)
+                ?: return null to "Error: no vault entry for reference \"$ref\". " +
+                    "Call vault_list to see what exists, or vault_request to ask the user."
+            val (secret, error) = VaultRequestCenter.resolveForUse(
+                store = store,
+                sessionId = sessionId,
+                entry = entry,
+                scope = "shell env \$$envName",
+                detail = "Injected as \$$envName into one shell command: $commandCaption",
+                targetHost = null,
+                isSubAgent = isSubAgent,
+            )
+            if (error != null || secret == null) return null to (error ?: "Error: vault use refused.")
+            env[envName] = secret.secret
+            if (secret.username.isNotEmpty()) env[envName + "_USERNAME"] = secret.username
+            used += entry
+        }
+        return ShellInjection(env, used) to null
+    }
+
+    fun consumeShellInjection(context: Context, injection: ShellInjection?) {
+        if (injection == null) return
+        val store = SecureVault.store(context)
+        injection.entries.forEach { VaultRequestCenter.consumeIfUseOnce(store, it) }
+    }
+
+    // ── web_fetch header binding ────────────────────────────────────────────
+
+    private val HEADER_REF = Regex("vault:([A-Za-z0-9\\-]{8,}|[^\\s]+)")
+
+    /** True when any header value carries a vault reference. */
+    internal fun headersUseVault(headers: Map<String, String>): Boolean =
+        headers.values.any { HEADER_REF.containsMatchIn(it) }
+
+    /**
+     * Substitute `vault:<ref>` inside header values (whole value or after a
+     * scheme like `Bearer `), enforcing the entry's host binding against the
+     * fetch target and asking approval per entry+host. Returns the resolved
+     * headers plus entries to consume, or an error for the model. The
+     * unresolved headers (references only) are what may be cached/logged.
+     */
+    suspend fun resolveFetchHeaders(
+        context: Context,
+        sessionId: String?,
+        headers: Map<String, String>,
+        targetHost: String,
+        isSubAgent: Boolean,
+    ): Triple<Map<String, String>?, List<VaultEntry>, String?> {
+        if (!headersUseVault(headers)) return Triple(headers, emptyList(), null)
+        val store = SecureVault.store(context)
+        val used = ArrayList<VaultEntry>()
+        val out = LinkedHashMap<String, String>()
+        for ((name, value) in headers) {
+            var resolved = value
+            for (match in HEADER_REF.findAll(value)) {
+                val ref = match.value
+                val entry = store.entry(ref)
+                    ?: return Triple(
+                        null, emptyList(),
+                        "Error: no vault entry for reference \"$ref\" in header $name. " +
+                            "Call vault_list or vault_request first.",
+                    )
+                val (secret, error) = VaultRequestCenter.resolveForUse(
+                    store = store,
+                    sessionId = sessionId,
+                    entry = entry,
+                    scope = "web_fetch header $name to $targetHost",
+                    detail = "Sent as the $name header to $targetHost only.",
+                    targetHost = targetHost,
+                    isSubAgent = isSubAgent,
+                )
+                if (error != null || secret == null) {
+                    return Triple(null, emptyList(), error ?: "Error: vault use refused.")
+                }
+                resolved = resolved.replace(ref, secret.secret)
+                if (used.none { it.id == entry.id }) used += entry
+            }
+            out[name] = resolved
+        }
+        return Triple(out, used, null)
+    }
+}

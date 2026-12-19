@@ -203,6 +203,8 @@ object Routes {
     /** [T-android-repo-digest] Settings > Agent Runtime > Repository digest. */
     /** [T-git-vault] Settings › Git vault (host-keyed tokens and SSH keys). */
     const val GIT_VAULT = "git_vault"
+    /** [T-secure-vault] Settings › Secure vault. */
+    const val SECURE_VAULT = "secure_vault"
     /** [T-mcp-integration-android] MCP Integrations management screen. */
     const val MCP = "mcp"
     /** [T-soul-md] SOUL.md editor. */
@@ -726,6 +728,7 @@ fun AppNavigation(
                     onAgentToolsClick = { navController.safeNavigate(Routes.AGENT_TOOLS) },
                     onWebSearchClick = { navController.safeNavigate(Routes.WEB_SEARCH) },
                     onGitVaultClick = { navController.safeNavigate(Routes.GIT_VAULT) },
+                    onSecureVaultClick = { navController.safeNavigate(Routes.SECURE_VAULT) },
                     onMcpClick = { navController.safeNavigate(Routes.MCP) },
                     onSoulClick = { navController.safeNavigate(Routes.SOUL) },
                     onPermissionsClick = { navController.safeNavigate(Routes.PERMISSIONS) },
@@ -1699,6 +1702,13 @@ fun AppNavigation(
         // [T-git-vault] The credential store itself: tokens and SSH keys by host.
         composable(Routes.GIT_VAULT) {
             com.openminis.app.ui.settings.GitVaultScreen(
+                onBack = { navController.safePopBackStack() },
+            )
+        }
+
+        // [T-secure-vault] Credentials the agent uses by reference.
+        composable(Routes.SECURE_VAULT) {
+            com.openminis.app.ui.settings.SecureVaultScreen(
                 onBack = { navController.safePopBackStack() },
             )
         }

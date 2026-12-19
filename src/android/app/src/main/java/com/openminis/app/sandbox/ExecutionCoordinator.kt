@@ -72,10 +72,13 @@ object ExecutionCoordinator {
         fsSessionId: String?,
         stopEpoch: Long,
         spawned: java.util.concurrent.atomic.AtomicBoolean,
+        extraEnv: Map<String, String> = emptyMap(),
     ): CommandResult {
         val startTime = System.currentTimeMillis()
         val bindMounts = buildSessionBindMounts(fsSessionId ?: sessionId)
-        val envVars = envVarRepository?.allAsDict() ?: emptyMap()
+        // [T-secure-vault] Per-command injected variables (vault values)
+        // ride over the user's standing environment for this process only.
+        val envVars = (envVarRepository?.allAsDict() ?: emptyMap()) + extraEnv
 
         // [FIX-261027-18] Output text (HeadTailCapture's head/tail cut), exit
         // code, and how many characters the command printed in all.
@@ -292,6 +295,12 @@ object ExecutionCoordinator {
          * Null = taken here.
          */
         stopEpoch: Long? = null,
+        /**
+         * [T-secure-vault] Extra environment for THIS command only (vault
+         * injection). Never persisted, never part of the standing snapshot
+         * beyond the command, and cleared from a warm shell right after.
+         */
+        extraEnv: Map<String, String> = emptyMap(),
     ): CommandResult {
         // [FEAT-261121-06] The delete guard files this command's deletes under
         // one id (one question per command and folder) and, when the user
@@ -305,7 +314,7 @@ object ExecutionCoordinator {
         )
         var guardNote: String? = null
         val result = try {
-            executeGuarded(sessionId, command, timeout, lineCallback, fsSessionId, stopEpoch)
+            executeGuarded(sessionId, command, timeout, lineCallback, fsSessionId, stopEpoch, extraEnv)
         } finally {
             guardNote = com.openminis.app.fileguard.FileGuardWiring.commandDidEnd(guardCommand)
         }
@@ -320,6 +329,7 @@ object ExecutionCoordinator {
         lineCallback: ((String) -> Unit)?,
         fsSessionId: String?,
         stopEpoch: Long?,
+        extraEnv: Map<String, String> = emptyMap(),
     ): CommandResult {
         val epoch = stopEpoch ?: stopEpoch(sessionId)
         if (stoppedSince(sessionId, epoch)) return notStarted(sessionId, "before it was queued")
@@ -413,10 +423,10 @@ object ExecutionCoordinator {
                         if (stoppedSince(sessionId, epoch)) {
                             CommandResult(output = NOT_STARTED_OUTPUT, exitCode = FreshProcessShell.CANCELLED_EXIT, durationMs = 0L)
                         } else if (executionStrategy == ShellExecutionStrategy.FRESH_PROCESS) {
-                            executeFresh(sessionId, command, timeout, lineCallback, fsSessionId, epoch, spawned)
+                            executeFresh(sessionId, command, timeout, lineCallback, fsSessionId, epoch, spawned, extraEnv)
                         } else {
                             spawned.set(true)
-                            executeWarm(sessionId, command, timeout, lineCallback, fsSessionId)
+                            executeWarm(sessionId, command, timeout, lineCallback, fsSessionId, extraEnv)
                         }
                     }
                 }
@@ -497,6 +507,7 @@ object ExecutionCoordinator {
         timeout: Long,
         lineCallback: ((String) -> Unit)?,
         fsSessionId: String?,
+        extraEnv: Map<String, String> = emptyMap(),
     ): CommandResult {
         val lease = acquireShellLease(sessionId, fsSessionId ?: sessionId)
 
@@ -525,18 +536,31 @@ object ExecutionCoordinator {
             // command. Before that, a cold-start shell death between here and
             // executeCommand silently dropped the whole environment and the
             // user's first tool call ran bare.
-            val envVars = envVarRepository?.allAsDict() ?: emptyMap()
+            val standingEnv = envVarRepository?.allAsDict() ?: emptyMap()
+            // [T-secure-vault] Vault values join the snapshot for this one
+            // command; the finally below re-applies the standing snapshot,
+            // which unsets them and clears the respawn replay.
+            val envVars = standingEnv + extraEnv
             val previousKeys = lastInjectedKeys[lease.key] ?: emptySet()
             if (envVars.isNotEmpty() || previousKeys.isNotEmpty()) {
                 shell.applyEnvironment(envVars, previousKeys = previousKeys)
                 lastInjectedKeys[lease.key] = envVars.keys.toSet()
             }
 
-            val (rawOutput, exitCode) = shell.executeCommand(
-                command = command,
-                timeout = timeout,
-                lineCallback = lineCallback,
-            )
+            val (rawOutput, exitCode) = try {
+                shell.executeCommand(
+                    command = command,
+                    timeout = timeout,
+                    lineCallback = lineCallback,
+                )
+            } finally {
+                if (extraEnv.isNotEmpty()) {
+                    runCatching {
+                        shell.applyEnvironment(standingEnv, previousKeys = envVars.keys)
+                        lastInjectedKeys[lease.key] = standingEnv.keys.toSet()
+                    }
+                }
+            }
 
             val durationMs = System.currentTimeMillis() - startTime
             // [FIX-261027-18] PersistentShell returns a HeadTailCapture cut too.

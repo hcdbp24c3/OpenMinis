@@ -105,6 +105,8 @@ fun SettingsScreen(
     onWebSearchClick: () -> Unit = {},
     /** [T-git-vault] Settings › Git vault (host-keyed tokens and SSH keys). */
     onGitVaultClick: () -> Unit = {},
+    /** [T-secure-vault] Settings › Secure vault (agent-usable credentials). */
+    onSecureVaultClick: () -> Unit = {},
     // [T-mcp-integration-android] MCP Integrations page, listed directly below
     // Memory. Default no-op for callers that haven't wired the route yet.
     onMcpClick: () -> Unit = {},
@@ -279,6 +281,16 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_git_vault_subtitle),
                         onClick = onGitVaultClick,
                         selected = selectedRow == "GitVault",
+                    )
+                    // [T-secure-vault] Below Git vault: the general credential
+                    // store the agent asks into and uses by reference.
+                    SettingsItem(
+                        icon = Icons.Outlined.Lock,
+                        iconColor = Color(0xFF34C759),
+                        title = stringResource(R.string.settings_secure_vault),
+                        subtitle = stringResource(R.string.settings_secure_vault_subtitle),
+                        onClick = onSecureVaultClick,
+                        selected = selectedRow == "SecureVault",
                     )
                     SettingsItem(
                         icon = Icons.Outlined.Groups,

@@ -659,6 +659,10 @@ class MainActivity : ComponentActivity() {
                 // root-level `.sheet(item: gate.pending)`.
                 com.openminis.app.ui.settings.ConfigConfirmDialogHost()
 
+                // [T-secure-vault] The agent's credential request dialog,
+                // over any screen; the value never enters the chat.
+                com.openminis.app.ui.settings.VaultRequestHost()
+
                 // [FEAT-261121-06] A shell command is about to delete or replace
                 // files in a protected folder: asked here, over any screen (the
                 // command may belong to a chat that is not on screen).
