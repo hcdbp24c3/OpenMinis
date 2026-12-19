@@ -46,6 +46,7 @@ TTL_SECONDS = 600          # per-server idle TTL: 10 minutes
 WATCHDOG_INTERVAL = 30     # TTL scan cadence
 DAEMON_EXIT_GRACE = 60     # after the pool is empty, wait this long before exit
 RPC_TIMEOUT = 300.0        # per-RPC reply timeout (matches transport modules)
+TOOLS_SOFT_TTL_SECONDS = 3600  # [T-mcp-speed] serve cache past this, refresh behind
 CONN_TIMEOUT = 310.0       # socket recv timeout (slightly above RPC_TIMEOUT)
 
 # [T-mcp-pool-stdio-cap] STDIO servers alive at once. Each npx-launched server
@@ -358,7 +359,9 @@ class MCPHTTPSession:
             return self._transport.ping()
 
     def stop(self):
-        pass
+        # [T-mcp-speed] Release pooled keep-alive connections with the
+        # session instead of leaking sockets until process exit.
+        self._transport.close()
 
 
 # --- connection pool --------------------------------------------------------
@@ -377,6 +380,17 @@ class MCPPool:
         # Signalled whenever a lease is released or a session leaves the pool,
         # i.e. whenever a full pool may have become able to make room.
         self._slot_freed = threading.Condition(self._lock)
+        # [T-mcp-speed] Per-server creation locks. Session creation (a STDIO
+        # spawn + handshake, up to the startup timeout; an HTTP session is
+        # cheap but its first handshake happens on first use) used to run
+        # INSIDE the pool lock in get(), so one slow-starting server blocked
+        # every other server's calls -- parallel connect was impossible and
+        # a 60s npx install froze the whole pool. Creation now happens
+        # outside the pool lock, serialized only per server name.
+        self._creating = {}
+        # STDIO sessions being created outside the lock still count against
+        # the cap, or N parallel starts could each pass _make_room.
+        self._creating_stdio = 0
         self._on_empty = on_empty
         # [T-mcp-daemon-idle-selfkill] GH#233. Notified whenever the pool holds
         # a live session again, so the daemon can clear its exit-grace stamp.
@@ -438,7 +452,7 @@ class MCPPool:
         while True:
             stdio = [(n, s) for n, s in self._pool.items()
                      if isinstance(s, MCPServerProcess) and n != name]
-            if len(stdio) < cap:
+            if len(stdio) + self._creating_stdio < cap:
                 return
             # A server whose process already died still holds a slot until gc;
             # free those before evicting a live one.
@@ -466,36 +480,76 @@ class MCPPool:
     def get(self, name, lease=False):
         """Return the live session for `name`, creating it if needed. With
         lease=True the session is marked in use until release(session), which
-        protects it from LRU eviction (call_with_retry always leases)."""
-        with self._lock:
-            session = self._pool.get(name)
-            if session is not None and not session.is_alive():
-                log.warning("[%s] process died, evicting", name)
-                session.stop()
-                del self._pool[name]
-                self._slot_freed.notify_all()
-                session = None
-            if session is None:
-                cfg = config.get_server(name)
-                if cfg is None:
-                    raise MCPError("NOT_FOUND", "server '%s' not found" % name)
-                if not cfg.get("enabled", True):
-                    raise MCPError("DISABLED", "server '%s' is disabled" % name)
-                if config.is_stdio(cfg):
-                    self._make_room(name)
-                    # _make_room may have waited with the lock released; another
-                    # request for the same server could have created it then.
+        protects it from LRU eviction (call_with_retry always leases).
+
+        [T-mcp-speed] Creation runs outside the pool lock (see _creating):
+        connecting to several servers in parallel really is parallel, and
+        one slow STDIO start no longer blocks calls to warm servers."""
+        while True:
+            with self._lock:
+                session = self._pool.get(name)
+                if session is not None and not session.is_alive():
+                    log.warning("[%s] process died, evicting", name)
+                    del self._pool[name]
+                    self._slot_freed.notify_all()
+                    dead, session = session, None
+                else:
+                    dead = None
+                if session is not None:
+                    if lease:
+                        session.inflight += 1
+                    self._was_empty = False
+                    break
+                create_lock = self._creating.get(name)
+                if create_lock is None:
+                    create_lock = threading.Lock()
+                    self._creating[name] = create_lock
+            if dead is not None:
+                dead.stop()
+            # Serialize creation of THIS server only; other servers proceed.
+            with create_lock:
+                with self._lock:
                     session = self._pool.get(name)
-            if session is None:
-                log.info("[%s] creating new session", name)
-                session = self._make_session(name, cfg)
-                self._pool[name] = session
-            if lease:
-                session.inflight += 1
-            self._was_empty = False
+                    if session is not None and session.is_alive():
+                        if lease:
+                            session.inflight += 1
+                        self._was_empty = False
+                        break
+                    cfg = config.get_server(name)
+                    if cfg is None:
+                        raise MCPError("NOT_FOUND", "server '%s' not found" % name)
+                    if not cfg.get("enabled", True):
+                        raise MCPError("DISABLED", "server '%s' is disabled" % name)
+                    is_stdio = config.is_stdio(cfg)
+                    if is_stdio:
+                        self._make_room(name)
+                        # Reserve the slot before dropping the lock so a
+                        # parallel start counts us against the cap.
+                        self._creating_stdio += 1
+                try:
+                    log.info("[%s] creating new session", name)
+                    session = self._make_session(name, cfg)
+                finally:
+                    if is_stdio:
+                        with self._lock:
+                            self._creating_stdio -= 1
+                            self._slot_freed.notify_all()
+                with self._lock:
+                    # A parallel path cannot have inserted one (create_lock),
+                    # but evict()/shutdown() may have run meanwhile; last
+                    # writer wins and the loser is stopped, never leaked.
+                    existing = self._pool.get(name)
+                    if existing is not None and existing.is_alive():
+                        session.stop()
+                        session = existing
+                    else:
+                        self._pool[name] = session
+                    if lease:
+                        session.inflight += 1
+                    self._was_empty = False
+                break
         # [T-mcp-daemon-idle-selfkill] Outside the lock: the pool now holds a
-        # live session, so cancel any pending exit grace. This is THE fix — the
-        # request path, not just the watchdog, must clear the stamp.
+        # live session, so cancel any pending exit grace.
         self._on_active()
         return session
 
@@ -593,6 +647,8 @@ class DaemonServer:
         # [T-coding-m15-mcp-tokens] server name -> (session it was listed on, tools).
         self._tools_mem = {}
         self._tools_lock = threading.Lock()
+        # [T-mcp-speed] Servers with a background tools-cache refresh running.
+        self._refreshing = set()
 
     def tools_for(self, server, refresh=False, spawn=True):
         """[T-coding-m15-mcp-tokens] A server's tools without listing them
@@ -622,8 +678,16 @@ class DaemonServer:
         if live is not None and entry is not None and entry[0] is live and not live.tools_changed:
             return entry[1]
         if live is None and not refresh:
-            cached = toolcache.load_tools(server, cfg)
+            cached, age = toolcache.load_tools_with_age(server, cfg)
             if cached is not None:
+                # [T-mcp-speed] Stale-while-revalidate: a cache older than
+                # the soft TTL is served NOW and refreshed in the
+                # background, so `tools`/`schema` never wait on a reconnect
+                # just to discover the catalogue is unchanged. The hard
+                # 24h TTL in toolcache still bounds staleness when refresh
+                # keeps failing (then the next call lists synchronously).
+                if age is not None and age > TOOLS_SOFT_TTL_SECONDS:
+                    self._refresh_tools_in_background(server, cfg)
                 return cached
         if not spawn and live is None:
             return None
@@ -639,6 +703,34 @@ class DaemonServer:
             self._tools_mem[server] = (holder.get("session"), tools)
         toolcache.save_tools(server, cfg, tools)
         return tools
+
+    def _refresh_tools_in_background(self, server, cfg):
+        with self._tools_lock:
+            if server in self._refreshing:
+                return
+            self._refreshing.add(server)
+
+        def run():
+            try:
+                holder = {}
+
+                def fetch(session):
+                    session.tools_changed = False
+                    holder["session"] = session
+                    return session.list_tools()
+
+                tools = self.pool.call_with_retry(server, fetch)
+                with self._tools_lock:
+                    self._tools_mem[server] = (holder.get("session"), tools)
+                toolcache.save_tools(server, cfg, tools)
+            except Exception:  # noqa: BLE001 - background: keep serving cache
+                log.info("[%s] background tools refresh failed; cache kept", server)
+            finally:
+                with self._tools_lock:
+                    self._refreshing.discard(server)
+
+        threading.Thread(target=run, daemon=True,
+                         name="mcp-tools-refresh-%s" % server).start()
 
     def _known_tools(self, server):
         """The tools list if it can be had without talking to the server."""

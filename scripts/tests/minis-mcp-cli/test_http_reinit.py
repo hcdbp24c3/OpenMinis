@@ -12,7 +12,7 @@ daemon lifetime always 400'd. These tests pin:
   * one handshake per transport lifetime (2nd call_tool does NOT re-init);
   * self-heal — if the server forgets the session, the transport drops it,
     re-handshakes, and retries once, transparently;
-  * ping() uses a fresh anonymous session and never poisons the cached one;
+  * ping() reuses the warm session (one ping request, no re-handshake);
   * the stateless server (no session id) path still works and is unaffected.
 
 Timing/sockets are faked with httpx.MockTransport, so the suite is instant
@@ -183,25 +183,35 @@ class StatelessServer:
 
 
 class _PatchedTransport:
-    """Context manager: route httpx.post through a MockTransport so the
-    HTTPTransport talks to `server.handler` instead of a real socket.
+    """Context manager: route the transport's pooled httpx.Client through a
+    MockTransport so HTTPTransport talks to `server.handler`, not a socket.
 
-    transport.http calls the module-level `httpx.post`, so we swap that for a
-    closure over a Client bound to the mock transport."""
+    [T-mcp-speed] transport.http builds one pooled Client per transport via
+    httpx.Client(...); swap that factory for one bound to the mock and count
+    creations (pool reuse is asserted in test_mcp_speed.py)."""
 
     def __init__(self, server):
-        self._client = httpx.Client(transport=httpx.MockTransport(server.handler))
-        self._orig_post = http_mod.httpx.post
+        self._server = server
+        self._orig_client = httpx.Client
+        self.created = 0
 
     def __enter__(self):
-        def _post(url, **kwargs):
-            return self._client.post(url, **kwargs)
-        http_mod.httpx.post = _post
+        orig = self._orig_client
+        server = self._server
+        outer = self
+
+        def _client(**kwargs):
+            outer.created += 1
+            kwargs.pop("proxy", None)
+            kwargs.pop("proxies", None)
+            return orig(transport=httpx.MockTransport(server.handler), **kwargs)
+
+        http_mod.httpx = httpx
+        httpx.Client = _client
         return self
 
     def __exit__(self, *exc):
-        http_mod.httpx.post = self._orig_post
-        self._client.close()
+        httpx.Client = self._orig_client
         return False
 
 
@@ -261,16 +271,19 @@ class DuplicateInitializeTests(unittest.TestCase):
         inits = [m for (m, _sid) in server.calls if m == "initialize"]
         self.assertEqual(len(inits), 2)
 
-    def test_ping_uses_fresh_session_and_does_not_poison_cache(self):
+    def test_ping_reuses_warm_session(self):
+        # [T-mcp-speed] Ping on a warm session is ONE ping request, not a
+        # dropped session + full re-handshake.
         server = StatefulServer()
         with _PatchedTransport(server):
             t = _make_transport()
             t.call_tool("echo", {"n": 1})  # cache a session
-            self.assertTrue(t.ping())      # fresh anonymous handshake
-            # ping reset+re-inited, so the cached session is the one ping made;
-            # the next call must still succeed (no duplicate-init 400).
+            self.assertTrue(t.ping())
             r = t.call_tool("echo", {"n": 2})
         self.assertTrue(r["ok"])
+        inits = [m for (m, _sid) in server.calls if m == "initialize"]
+        self.assertEqual(len(inits), 1)
+        self.assertIn("ping", [m for (m, _sid) in server.calls])
 
     def test_stateless_server_unaffected(self):
         server = StatelessServer()

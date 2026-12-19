@@ -78,21 +78,30 @@ def ttl_seconds(env=None):
 
 def load_tools(name, cfg, now=None):
     """The cached tools list, or None (missing, other config, too old, broken)."""
+    tools, _age = load_tools_with_age(name, cfg, now=now)
+    return tools
+
+
+def load_tools_with_age(name, cfg, now=None):
+    """(tools, age_seconds) or (None, None). [T-mcp-speed] The age lets the
+    daemon serve a still-valid cache instantly and refresh it in the
+    background (stale-while-revalidate) instead of making the first
+    `tools` after the TTL pay a full reconnect + list."""
     try:
         with open(_cache_path(name), "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return None
+        return None, None
     if not isinstance(data, dict) or data.get("key") != config_key(cfg):
-        return None
+        return None, None
     tools = data.get("tools")
     saved = data.get("saved")
     if not isinstance(tools, list) or not isinstance(saved, (int, float)):
-        return None
+        return None, None
     now = time.time() if now is None else now
     if now - saved > ttl_seconds() or saved > now + 300:
-        return None
-    return tools
+        return None, None
+    return tools, max(0.0, now - saved)
 
 
 def save_tools(name, cfg, tools, now=None):
