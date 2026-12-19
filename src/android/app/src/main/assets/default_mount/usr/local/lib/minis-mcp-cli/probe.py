@@ -413,31 +413,40 @@ class Probe:
     def begin(self, step_id):
         if self._finished:
             return
-        self.steps.append({"id": step_id, "state": "running", "t0": time.time()})
+        with self._lock:
+            self.steps.append({"id": step_id, "state": "running", "t0": time.time()})
         _emit("P", {"step": step_id})
 
-    def _close(self, state, error=None, force=False):
+    def _close(self, state, error=None, force=False, step_id=None):
+        # [T-mcp-speed] step_id closes a NAMED running step: the HTTP list
+        # calls now run in parallel, so "the last step" is ambiguous.
         if self._finished and not force:
             return
-        if not self.steps or self.steps[-1]["state"] != "running":
+        step = None
+        for candidate in reversed(self.steps):
+            if candidate["state"] != "running":
+                continue
+            if step_id is None or candidate["id"] == step_id:
+                step = candidate
+                break
+        if step is None:
             return
-        step = self.steps[-1]
         step["state"] = state
         step["ms"] = int((time.time() - step["t0"]) * 1000)
         if error is not None:
             step["error"] = error
 
-    def end_ok(self):
-        self._close("ok")
+    def end_ok(self, step_id=None):
+        self._close("ok", step_id=step_id)
 
-    def fail(self, exc):
+    def fail(self, exc, step_id=None):
         error = _describe(exc)
         if self.session is not None:
             crashed = error.get("code") == "STDIO_CRASH"
             if crashed:
                 error["kind"] = "exit"
             self._add_process_state(error, wait=crashed)
-        self._close("failed", error)
+        self._close("failed", error, step_id=step_id)
 
     def _add_process_state(self, error, wait):
         """The server's exit status, when it has exited. After a crash the
@@ -594,7 +603,7 @@ class Probe:
             raise ProbeFailure("CONNECTION_ERROR", "the HTTP runtime (httpx) is not installed and could not be installed")
         self.end_ok()
 
-    def _after_init(self, init, list_call, call_tool):
+    def _after_init(self, init, list_call, call_tool, parallel_lists=False):
         """Everything after a successful initialize; the two transports only
         differ in how one request is sent."""
         shaped, caps = _shape_init(init)
@@ -614,27 +623,53 @@ class Probe:
             self.end_ok()
             return
 
-        self.begin("tools")
-        items, more = _list_of(list_call("tools/list"), "tools", "tools/list")
-        self.result["tools"] = _shape_tools(items)
-        self.result["tools_total"] = len(items)
-        self.result["tools_more"] = more
-        self.end_ok()
-
+        # [T-mcp-speed] tools/resources/prompts are independent reads. Over
+        # HTTP they run in parallel on the transport's pooled connection
+        # (Context7 advertises all three: sequential lists were 3 of the 5
+        # round trips in a test). STDIO stays sequential -- one pipe, one
+        # lock, replies are matched by id but the server may not pipeline.
+        jobs = [("tools", "tools/list", "tools", _shape_tools, True)]
         for step_id, method, key, shape in (
                 ("resources", "resources/list", "resources", _shape_resources),
                 ("prompts", "prompts/list", "prompts", _shape_prompts)):
-            if key not in caps:
-                continue
+            if key in caps:
+                jobs.append((step_id, method, key, shape, False))
+
+        def run_job(job):
+            step_id, method, key, shape, required = job
             self.begin(step_id)
             try:
                 items, more = _list_of(list_call(method), key, method)
-                self.result[key] = shape(items)
-                self.result[key + "_total"] = len(items)
-                self.result[key + "_more"] = more
-                self.end_ok()
-            except Exception as exc:  # noqa: BLE001 - optional step: record, go on
-                self.fail(exc)
+            except Exception as exc:  # noqa: BLE001 - recorded per step
+                self.fail(exc, step_id=step_id)
+                if required:
+                    raise
+                return
+            self.result[key] = shape(items)
+            self.result[key + "_total"] = len(items)
+            self.result[key + "_more"] = more
+            self.end_ok(step_id=step_id)
+
+        if parallel_lists and len(jobs) > 1:
+            errors = []
+
+            def guarded(job):
+                try:
+                    run_job(job)
+                except Exception as exc:  # noqa: BLE001 - re-raised below
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=guarded, args=(job,), daemon=True)
+                       for job in jobs]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            if errors:
+                raise errors[0]
+        else:
+            for job in jobs:
+                run_job(job)
 
     def _run_http(self, cfg, http_mod):
         route = http_mod.proxy_kwargs(http_mod.expand_env(cfg.get("url", "")))
@@ -653,7 +688,7 @@ class Probe:
 
         self.begin("initialize")
         init = transport.initialize()
-        self._after_init(init, list_call, call_tool)
+        self._after_init(init, list_call, call_tool, parallel_lists=True)
 
     def _run_stdio(self, cfg):
         import daemon as daemon_mod

@@ -15,13 +15,40 @@ import json
 import sys
 import os
 import re
+import threading
+import time
 
-try:
-    import httpx
-except ImportError:  # pragma: no cover - the sh wrapper installs httpx first
-    httpx = None
+# [T-mcp-speed] httpx is imported lazily, on first actual HTTP use. It is a
+# heavy import (httpcore/h11/certifi) under PRoot/iSH, and main.py imports
+# this module for MCPError on EVERY CLI invocation -- including `list`,
+# `add` and cache-served `tools`, which never touch the network. The daemon
+# pays the import once; the CLI now pays it never (its requests go to the
+# daemon over loopback). Same late-install recovery the iOS copy has: a
+# daemon started before httpx was installed picks it up on the next request
+# instead of failing until `minis-mcp-cli shutdown`.
+httpx = None
 
-TIMEOUT_SECONDS = 300  # 5 min
+
+def _load_httpx():
+    global httpx
+    if httpx is None:
+        import importlib
+        importlib.invalidate_caches()
+        try:
+            httpx = importlib.import_module("httpx")
+        except ImportError:
+            return None
+    return httpx
+
+
+TIMEOUT_SECONDS = 300  # 5 min, the tools/call read budget
+# [T-mcp-speed] Connect/write/pool get their own small budgets. A single
+# scalar timeout applied the 300s call budget to TCP connect too, so a dead
+# or black-holed server hung a connect for five minutes instead of failing
+# fast. Handshake/list reads are capped well below the call budget: a server
+# that cannot answer initialize/tools/list in a minute is not going to.
+CONNECT_TIMEOUT_SECONDS = 10
+HANDSHAKE_TIMEOUT_SECONDS = 60
 
 # $VAR and $$VAR both expand from the process env; the UI picker emits $$VAR to
 # make a reference visually explicit. The optional second `$` is consumed in the
@@ -53,7 +80,7 @@ def proxy_kwargs(url, env=None):
         host = ""
     if host in ("localhost", "::1") or host.startswith("127."):
         return {"trust_env": False}
-    version = tuple(int(p) for p in re.findall(r"\d+", getattr(httpx, "__version__", "0"))[:2]) if httpx else (0,)
+    version = tuple(int(p) for p in re.findall(r"\d+", getattr(_load_httpx(), "__version__", "0"))[:2])
     # `proxy=` since httpx 0.26; `proxies=` before (removed in 0.28).
     key = "proxy" if version >= (0, 26) else "proxies"
     return {key: proxy, "trust_env": False}
@@ -238,10 +265,77 @@ class HTTPTransport:
         # _session_id because a stateless server never sets _session_id yet
         # still must not be re-initialized.
         self._initialized = False
+        # [T-mcp-speed] One pooled httpx.Client per transport (per origin /
+        # proxy route), reused for every request. The old code called the
+        # module-level httpx.post(), which builds a throwaway client+pool
+        # per request: initialize + notifications/initialized + tools/list
+        # (+ resources/prompts in the test probe) each paid a fresh DNS +
+        # TCP + TLS handshake. Measured against mcp.context7.com from a
+        # desktop VM: 5 requests = 2.64s unpooled vs 0.69s pooled; on a
+        # phone (PRoot, mobile RTT) each handshake costs far more, which
+        # is most of the reported >12s connect. httpx.Client is
+        # thread-safe, so parallel list calls can share it.
+        self._clients = {}
+        self._clients_lock = threading.Lock()
+        # Serializes id allocation + session-id capture when list calls
+        # run in parallel on this transport.
+        self._state_lock = threading.Lock()
 
     def _next_id(self):
-        self._id += 1
-        return self._id
+        with self._state_lock:
+            self._id += 1
+            return self._id
+
+    @staticmethod
+    def _timeout(read_seconds):
+        return httpx.Timeout(
+            connect=CONNECT_TIMEOUT_SECONDS,
+            read=read_seconds,
+            write=30,
+            pool=CONNECT_TIMEOUT_SECONDS,
+        )
+
+    def _client_for(self, url):
+        """The pooled client for `url`'s route, created on first use.
+
+        Keyed by the proxy route (the MCP-scope proxy can differ per host
+        only in the loopback exemption), so keep-alive connections are
+        reused across requests to the same server and the OAuth token
+        endpoint shares the pool when it routes the same way."""
+        kwargs = proxy_kwargs(url)
+        key = (kwargs.get("proxy") or kwargs.get("proxies") or "",
+               kwargs.get("trust_env", True))
+        with self._clients_lock:
+            client = self._clients.get(key)
+            if client is None:
+                client = httpx.Client(
+                    timeout=self._timeout(TIMEOUT_SECONDS),
+                    limits=httpx.Limits(
+                        max_connections=8,
+                        max_keepalive_connections=4,
+                        keepalive_expiry=120,
+                    ),
+                    follow_redirects=True,
+                    **kwargs,
+                )
+                self._clients[key] = client
+            return client
+
+    def _drop_clients(self):
+        """Forget pooled connections (a stale keep-alive socket is the usual
+        cause of a connect error on a warm transport); the next request
+        builds a fresh pool."""
+        with self._clients_lock:
+            clients = list(self._clients.values())
+            self._clients.clear()
+        for client in clients:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 - best effort
+                pass
+
+    def close(self):
+        self._drop_clients()
 
     # -- OAuth helpers -------------------------------------------------------
 
@@ -276,7 +370,7 @@ class HTTPTransport:
         refresh_token = tokens.get("refresh_token")
         token_endpoint = tokens.get("token_endpoint")
         client_id = tokens.get("client_id")
-        if not (refresh_token and token_endpoint and client_id) or httpx is None:
+        if not (refresh_token and token_endpoint and client_id) or _load_httpx() is None:
             return None
         form = {
             "grant_type": "refresh_token",
@@ -291,8 +385,9 @@ class HTTPTransport:
         if tokens.get("resource"):
             form["resource"] = tokens["resource"]
         try:
-            resp = httpx.post(token_endpoint, data=form, timeout=30,
-                              **proxy_kwargs(token_endpoint))
+            resp = self._client_for(token_endpoint).post(
+                token_endpoint, data=form,
+                timeout=self._timeout(30))
         except httpx.HTTPError:
             return None
         if resp.status_code >= 400:
@@ -318,9 +413,11 @@ class HTTPTransport:
         _save_oauth_tokens(self.server_name, new_tokens)
         return new_tokens
 
-    def _post(self, method, params=None, notify=False, _oauth_retried=False):
-        if httpx is None:
-            raise MCPError("CONNECTION_ERROR", "httpx unavailable")
+    def _post(self, method, params=None, notify=False, _oauth_retried=False,
+              read_timeout=None, _connect_retried=False):
+        if _load_httpx() is None:
+            raise MCPError("CONNECTION_ERROR", "httpx unavailable: install it in the shell with "
+                           "`apk add py3-httpx` (or `pip install httpx`), then retry")
         body = {"jsonrpc": "2.0", "method": method}
         if not notify:
             body["id"] = self._next_id()
@@ -345,27 +442,46 @@ class HTTPTransport:
         if self.oauth_cfg is not None:
             headers["Authorization"] = "Bearer %s" % self._oauth_access_token(
                 force_refresh=_oauth_retried)
-        if self._session_id:
-            headers["Mcp-Session-Id"] = self._session_id
+        with self._state_lock:
+            session_id = self._session_id
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        if read_timeout is None:
+            read_timeout = TIMEOUT_SECONDS
         try:
-            resp = httpx.post(
-                self.url, json=body, headers=headers, timeout=TIMEOUT_SECONDS,
-                **proxy_kwargs(self.url)
+            resp = self._client_for(self.url).post(
+                self.url, json=body, headers=headers,
+                timeout=self._timeout(read_timeout),
             )
+        except httpx.ConnectError:
+            # [T-mcp-speed] A connect error means the request never reached
+            # the server (stale keep-alive socket, transient DNS/TCP), so
+            # one retry on a fresh pool is safe even for tools/call -- and
+            # far cheaper than surfacing a spurious failure to the agent,
+            # which would retry the whole tool turn.
+            if _connect_retried:
+                raise MCPError("CONNECTION_ERROR", "could not connect to %s" % self.url)
+            self._drop_clients()
+            time.sleep(0.3)
+            return self._post(method, params=params, notify=notify,
+                              _oauth_retried=_oauth_retried,
+                              read_timeout=read_timeout, _connect_retried=True)
         except httpx.TimeoutException:
-            raise MCPError("TIMEOUT", "request timed out after %ds" % TIMEOUT_SECONDS)
+            raise MCPError("TIMEOUT", "request timed out after %ds" % read_timeout)
         except httpx.HTTPError as exc:
             raise MCPError("CONNECTION_ERROR", str(exc))
         # Capture a session id handed back by the server (streamable-HTTP).
         sid = resp.headers.get("mcp-session-id")
         if sid:
-            self._session_id = sid
+            with self._state_lock:
+                self._session_id = sid
         # [T-mcp-static-oauth] 401 on an oauth server: refresh once and retry
         # the same request; a second 401 falls through to AUTH_REQUIRED via
         # _oauth_access_token(force_refresh=True) on the retry, or to the
         # generic error below if refresh succeeded but the server still 401s.
         if resp.status_code == 401 and self.oauth_cfg is not None and not _oauth_retried:
-            return self._post(method, params=params, notify=notify, _oauth_retried=True)
+            return self._post(method, params=params, notify=notify, _oauth_retried=True,
+                              read_timeout=read_timeout)
         if resp.status_code >= 400:
             raise MCPError(
                 "CONNECTION_ERROR", "HTTP %d: %s" % (resp.status_code, resp.text[:200])
@@ -379,6 +495,7 @@ class HTTPTransport:
         return rpc.get("result") if isinstance(rpc, dict) else rpc
 
     def initialize(self):
+        handshake = min(TIMEOUT_SECONDS, HANDSHAKE_TIMEOUT_SECONDS)
         result = self._post(
             "initialize",
             {
@@ -386,10 +503,12 @@ class HTTPTransport:
                 "capabilities": {},
                 "clientInfo": {"name": "minis-mcp-cli", "version": "1.0.0"},
             },
+            read_timeout=handshake,
         )
         # MCP requires a notifications/initialized after a successful init.
         try:
-            self._post("notifications/initialized", notify=True)
+            self._post("notifications/initialized", notify=True,
+                       read_timeout=handshake)
         except MCPError:
             pass
         self._initialized = True
@@ -438,9 +557,32 @@ class HTTPTransport:
             self.initialize()
             return do_call()
 
+    def list_method(self, method, key):
+        """One list call (tools/resources/prompts), following nextCursor.
+
+        [T-mcp-speed] Pagination was previously ignored, silently truncating
+        large catalogues; pages are fetched on the pooled connection, so
+        each extra page is one warm round trip. Capped so a server handing
+        out cursors forever cannot loop the client."""
+        items = []
+        cursor = None
+        for _ in range(50):
+            params = {"cursor": cursor} if cursor else None
+            result = self._call_with_reconnect(
+                lambda: self._post(
+                    method, params,
+                    read_timeout=min(TIMEOUT_SECONDS, HANDSHAKE_TIMEOUT_SECONDS)))
+            result = result or {}
+            page = result.get(key)
+            if isinstance(page, list):
+                items.extend(page)
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+        return items
+
     def list_tools(self):
-        result = self._call_with_reconnect(lambda: self._post("tools/list"))
-        return (result or {}).get("tools", [])
+        return self.list_method("tools/list", "tools")
 
     def call_tool(self, tool, arguments):
         return self._call_with_reconnect(
@@ -448,15 +590,26 @@ class HTTPTransport:
         )
 
     def ping(self):
-        """Reachability check via a fresh anonymous handshake.
+        """Reachability check.
 
-        [T-mcp-http-reinit] Ping deliberately does NOT reuse the cached
-        session: it drops any existing session first so a stateful server sees
-        a clean initialize rather than a duplicate one (which it would reject),
-        and it never leaves a half-open session behind for the real calls to
-        trip over. Because it re-inits from scratch, the very next call_tool /
-        list_tools reuses the session ping established — no wasted extra
-        handshake."""
-        self._reset_session()
-        self.initialize()
+        [T-mcp-speed] The old ping dropped the warm session and paid a full
+        re-handshake (initialize + notifications/initialized, each then on
+        a fresh TLS connection) -- and left the NEXT real call to reuse
+        that session, so ping was the expensive path. Now: no session yet
+        -> handshake (that IS the reachability proof, and it warms the
+        session for the next call); warm session -> one `ping` request on
+        the pooled connection, falling back to tools/list for servers
+        that do not implement ping, with the usual session self-heal."""
+        if not self._initialized:
+            self.initialize()
+            return True
+        try:
+            self._call_with_reconnect(
+                lambda: self._post(
+                    "ping",
+                    read_timeout=min(TIMEOUT_SECONDS, HANDSHAKE_TIMEOUT_SECONDS)))
+        except MCPError as exc:
+            if "method not found" not in str(exc).lower() and "-32601" not in str(exc):
+                raise
+            self.list_tools()
         return True
