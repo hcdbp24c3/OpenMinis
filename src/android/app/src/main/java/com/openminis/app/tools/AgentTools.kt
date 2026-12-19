@@ -69,6 +69,11 @@ object AgentTools {
         // here so every other caller is unchanged; the chat passes the switch.
         // Never for a sub agent: it cannot ask for approval or watch a job.
         shellJobEnabled: Boolean = false,
+        // [T-secure-vault] vault_request/vault_list. Exposed only in an
+        // interactive main-agent run (the caller passes the same decision
+        // as user_ask): the entry dialog needs a user who can answer, and a
+        // sub agent must go through its parent.
+        vaultEnabled: Boolean = false,
     ): List<AgentToolDefinition> = buildList {
         add(shellExecuteDefinition())
         add(FileReadTool.definition())
@@ -115,6 +120,11 @@ object AgentTools {
         if (skillManageEnabled && !isHelper) add(SkillManageTool.definition())
         // [T-coding-m14-jobs] Long-running commands in the background.
         if (shellJobEnabled && !isHelper) add(ShellJobTool.definition())
+        // [T-secure-vault] Ask for / list credentials without seeing values.
+        if (vaultEnabled && !isHelper) {
+            add(VaultTools.listDefinition())
+            add(VaultTools.requestDefinition())
+        }
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
 
@@ -183,9 +193,13 @@ object AgentTools {
             // Optional and last, so a model that never sends it sees the tool
             // behave exactly as before. See agent/SessionProject.
             "cwd" to AgentToolParam("string", "Absolute Linux directory to run the command in (e.g. /var/minis/workspace/myrepo). Setting it also makes that directory this conversation's project: later calls start there without repeating it, and its AGENTS.md is loaded. Omit to use the current project directory, or /root when there is none. Pass /root to clear the project."),
+            // [T-secure-vault] Credential injection without exposure: the
+            // reference travels in the arguments, the value only in the
+            // process environment of this one command.
+            "vault_env" to AgentToolParam("string", "Optional JSON object binding environment variables to secure-vault references for this one command, e.g. {\"API_KEY\":\"vault:<id>\"}. Get references from vault_request/vault_list. The app injects the value into the command's environment (read it as \$API_KEY; a login entry also sets \$API_KEY_USERNAME) — you never see the value, and it is scrubbed from the output. Never put a literal secret here or in the command."),
         ),
         required = listOf("tool_title", "command"),
-        propertyOrdering = listOf("tool_title", "command", "timeout", "delay", "cwd"),
+        propertyOrdering = listOf("tool_title", "command", "timeout", "delay", "cwd", "vault_env"),
     )
 
     // Aligned with iOS AIChatViewModel.swift browser_use definition

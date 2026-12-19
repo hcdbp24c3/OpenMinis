@@ -2961,6 +2961,9 @@ class ChatViewModel(
             // [T-coding-m13-subagent-define] Agent-made rows are not offered while their switch is off.
             rosterNames = com.openminis.app.agent.AgentMadeSubAgents.offeredRoster(context, providerRepository.subAgents).map { it.name },
             userAskExposed = userAskExposedThisRun,
+            // [T-secure-vault] Same interactive-run decision: the entry
+            // dialog needs a user who can answer.
+            vaultEnabled = userAskExposedThisRun,
             // [T-coding-m13-learn] Same switch the tool itself checks at dispatch.
             skillManageEnabled = com.openminis.app.agent.SelfLearning.isEnabled(context),
             // [T-coding-m14-jobs] Same switch the tool itself checks at dispatch.
@@ -16053,7 +16056,7 @@ class ChatViewModel(
         // and the local-only tools say so. Null = run locally, as before.
         com.openminis.app.agent.ssh.SshTools.intercept(context, activeSessionId, fsSessionId, name, argsJson, isSubAgent = helperConfig != null)?.let { return it }
 
-        return when (name) {
+        val rawToolResult = when (name) {
             // [T-coding-m14-jobs] Background commands: start, list, read, stop.
             com.openminis.app.tools.ShellJobTool.NAME ->
                 com.openminis.app.tools.ShellJobTool.execute(argsJson, context, activeSessionId, fsSessionId, isSubAgent = helperConfig != null)
@@ -16188,6 +16191,8 @@ class ChatViewModel(
                         argsJson,
                         context,
                         render = { url, waitMs, wantHtml -> renderPageForFetch(url, waitMs, wantHtml) },
+                        sessionId = activeSessionId,
+                        isSubAgent = helperConfig != null,
                     )
                 } else {
                     toolDisabledResult("web_fetch")
@@ -16236,6 +16241,22 @@ class ChatViewModel(
                     )
                 }
             "memory_get" -> executeMemoryGetTool(argsJson)
+            // [T-secure-vault] Ask for / list credentials; values never
+            // enter arguments, results or the transcript.
+            com.openminis.app.tools.VaultTools.REQUEST_NAME ->
+                if (!userAskExposedThisRun) {
+                    ToolExecutionResult(
+                        "Error: vault_request is not available in this run (no user can " +
+                            "answer the secure dialog). Do not ask for the secret in chat.",
+                        false, toolTitle = "",
+                    )
+                } else {
+                    com.openminis.app.tools.VaultTools.executeRequest(
+                        argsJson, context, activeSessionId, isSubAgent = helperConfig != null,
+                    )
+                }
+            com.openminis.app.tools.VaultTools.LIST_NAME ->
+                com.openminis.app.tools.VaultTools.executeList(argsJson, context)
             // [T-port-user-ask] Card in the chat, then wait for the user.
             // [T-user-ask-exposure-guard] A run that does not offer the tool (the
             // setting is off, a helper / sub agent, a scheduled or other headless
@@ -16286,6 +16307,11 @@ class ChatViewModel(
                 )
             else -> ToolExecutionResult("Unknown tool: $name", false)
         }
+        // [T-secure-vault] Exact vault values never reach the model or the
+        // transcript, whichever tool echoed them.
+        val scrubbed = com.openminis.app.data.vault.VaultSessionSecrets.scrub(rawToolResult.output)
+        return if (scrubbed === rawToolResult.output) rawToolResult
+        else rawToolResult.copy(output = scrubbed)
     }
 
     /**
@@ -17918,6 +17944,22 @@ class ChatViewModel(
             )
             projectDir.error?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
 
+            // [T-secure-vault] vault_env bindings are references only; a
+            // literal secret here is refused before anything asks or runs.
+            val (vaultBindings, vaultParseError) =
+                com.openminis.app.tools.VaultTools.parseVaultEnv(args)
+            if (vaultParseError != null) {
+                return ToolExecutionResult(vaultParseError, false, toolTitle = toolTitle)
+            }
+            if (vaultBindings.isNotEmpty() && m15Ssh != null) {
+                return ToolExecutionResult(
+                    "Error: vault_env cannot inject into a command running on an SSH host " +
+                        "(the value would only reach the local launcher). Run it locally, or " +
+                        "ask the user how the remote host should authenticate.",
+                    false, toolTitle = toolTitle,
+                )
+            }
+
             // [T-coding-m2-approval] Ask before a command that could cost the
             // user work. Judged on the command as the model wrote it (before the
             // `cd` line and any bash wrapping), and BEFORE anything runs. A sub
@@ -17931,6 +17973,23 @@ class ChatViewModel(
                 // [T-coding-m13-grants] Remembered prefixes belong to a project.
                 grantDir = projectDir.dir,
             )?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
+
+            // [T-secure-vault] Resolve references to values only now, after
+            // the command itself was approved; the vault approval names the
+            // entry and the variable, never the value.
+            val (vaultInjection, vaultResolveError) =
+                com.openminis.app.tools.VaultTools.resolveShellEnv(
+                    context = context,
+                    sessionId = activeSessionId,
+                    bindings = vaultBindings,
+                    commandCaption = com.openminis.app.agent.ShellApproval.caption(command).take(200),
+                    isSubAgent = helperConfig != null,
+                )
+            if (vaultResolveError != null || vaultInjection == null) {
+                return ToolExecutionResult(
+                    vaultResolveError ?: "Error: vault use refused.", false, toolTitle = toolTitle,
+                )
+            }
 
             projectDir.dir?.let { command = com.openminis.app.agent.SessionProject.wrapCommand(it, command) }
             // [T-coding-m15-ssh] From here on the sandbox runs the launcher.
@@ -18018,6 +18077,7 @@ class ChatViewModel(
                 fsSessionId = fsSessionId,
                 command = command,
                 timeout = timeoutSec * 1000L,
+                extraEnv = vaultInjection.env,
                 lineCallback = lc@{ rawLine ->
                     // [FIX-261129-04] A shell line is real progress: a long
                     // command that prints keeps the wake lock (throttled inside).
@@ -18047,7 +18107,9 @@ class ChatViewModel(
                         return@lc
                     }
                     // [T-coding-m14-live-redact] null = a private-key body line: show nothing.
-                    val shownLine = m14LiveRedactor.line(cleanedLine) ?: return@lc
+                    val shownLine = com.openminis.app.data.vault.VaultSessionSecrets.scrub(
+                        m14LiveRedactor.line(cleanedLine) ?: return@lc,
+                    )
                     // Keep last 50 lines for display
                     livePreview.add(shownLine)
                     if (previewScheduled.compareAndSet(false, true)) {
@@ -18080,7 +18142,7 @@ class ChatViewModel(
                 command = if (healed is OnDemandBash.Outcome.Available) wrapForBash(bashScript!!) else bashScript!!
                 result = ExecutionCoordinator.execute(
                     sessionId = dispatchSessionId, command = command, timeout = timeoutSec * 1000L, fsSessionId = fsSessionId,
-                    stopEpoch = stopEpoch)
+                    stopEpoch = stopEpoch, extraEnv = vaultInjection.env)
             }
             // [T-coding-m15-ssh] Remove the launcher, remember the remote
             // directory, and put a plain explanation in place of ssh's own text
@@ -18088,6 +18150,10 @@ class ChatViewModel(
             if (m15Ssh != null) {
                 result = result.copy(output = com.openminis.app.agent.ssh.SshShell.finish(context, m15Ssh, result.output, result.exitCode))
             }
+
+            // [T-secure-vault] The command ran with the injection; a
+            // use-once entry is deleted now, whatever the exit code.
+            com.openminis.app.tools.VaultTools.consumeShellInjection(context, vaultInjection)
 
             // Also scrub markers from the aggregated one-shot output and
             // broker any URLs that only appeared there (defensive — handles

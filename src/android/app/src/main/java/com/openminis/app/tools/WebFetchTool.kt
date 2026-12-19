@@ -116,7 +116,7 @@ object WebFetchTool {
             ),
             "headers" to AgentToolParam(
                 "string",
-                "Extra request headers, as a JSON object ({\"X-Api-Key\":\"…\"}) or as `Name: value` lines. Use this for auth tokens, Accept, Accept-Language, Referer.",
+                "Extra request headers, as a JSON object ({\"X-Api-Key\":\"…\"}) or as `Name: value` lines. Use this for Accept, Accept-Language, Referer. For a credential, put a secure-vault reference instead of the value — {\"Authorization\":\"Bearer vault:<id>\"} from vault_request/vault_list; the app substitutes it for that host only and you never see it. Never paste a literal secret here.",
             ),
             "body" to AgentToolParam("string", "Request body for POST."),
             "content_type" to AgentToolParam("string", "Content-Type for `body` (default application/json)."),
@@ -187,6 +187,10 @@ object WebFetchTool {
         argsJson: String,
         context: Context? = null,
         render: (suspend (url: String, waitMs: Int, wantHtml: Boolean) -> String?)? = null,
+        // [T-secure-vault] For vault-header approval: which conversation is
+        // asking, and whether it may ask at all.
+        sessionId: String? = null,
+        isSubAgent: Boolean = false,
     ): ToolExecutionResult {
         val args = try {
             JSONObject(argsJson)
@@ -208,13 +212,40 @@ object WebFetchTool {
         val maxChars = args.optInt("max_chars", DEFAULT_MAX_CHARS).coerceIn(200, HARD_MAX_CHARS)
         val offset = args.optInt("offset", 0).coerceAtLeast(0)
         val wantHtml = format == "html"
-        val headers = parseHeaders(args.optString("headers", ""))
+        val rawHeaders = parseHeaders(args.optString("headers", ""))
         val body = args.optString("body", "")
         val contentType = args.optString("content_type", "application/json")
         val timeoutSeconds = args.optInt("timeout_seconds", 45).coerceIn(5, 120)
-        val wantRender = args.optBoolean("render", false) && render != null
-        val cacheable = method == "GET"
-        val cacheKey = cacheKey(url, format, extract, headers, wantRender)
+        // [T-secure-vault] Substitute vault references app-side, bound to
+        // this URL's host. The cache key and every log line keep the
+        // reference form; a credentialed page is never cached or rendered
+        // (the browser path would not send the header anyway).
+        val usesVault = VaultTools.headersUseVault(rawHeaders)
+        val headers: Map<String, String>
+        val vaultEntries: List<com.openminis.app.data.vault.VaultEntry>
+        if (usesVault) {
+            if (context == null) {
+                return ToolExecutionResult(
+                    "Error: vault headers need the app context; this call cannot resolve them.",
+                    false, toolTitle = toolTitle,
+                )
+            }
+            val targetHost = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
+            val (resolved, used, error) = VaultTools.resolveFetchHeaders(
+                context, sessionId, rawHeaders, targetHost, isSubAgent,
+            )
+            if (error != null || resolved == null) {
+                return ToolExecutionResult(error ?: "Error: vault use refused.", false, toolTitle = toolTitle)
+            }
+            headers = resolved
+            vaultEntries = used
+        } else {
+            headers = rawHeaders
+            vaultEntries = emptyList()
+        }
+        val wantRender = args.optBoolean("render", false) && render != null && !usesVault
+        val cacheable = method == "GET" && !usesVault
+        val cacheKey = cacheKey(url, format, extract, rawHeaders, wantRender)
 
         // [T-web-m5] A continuation (offset > 0) reads the page the previous
         // window was cut from. A first read (offset 0) always goes to the
@@ -266,9 +297,16 @@ object WebFetchTool {
         }
 
         val result = load(url, method, headers, body, contentType, format, extract, timeoutSeconds)
+        // [T-secure-vault] The credential was sent; a use-once entry goes now.
+        if (context != null && vaultEntries.isNotEmpty()) {
+            val store = com.openminis.app.data.vault.SecureVault.store(context)
+            vaultEntries.forEach {
+                com.openminis.app.agent.vault.VaultRequestCenter.consumeIfUseOnce(store, it)
+            }
+        }
         val readerEnabled = context?.let { WebSearchSettings.readerFallbackEnabled(it) } ?: true
         val eligible = readerEligible(
-            url = url, method = method, headers = headers, body = body,
+            url = url, method = method, headers = rawHeaders, body = body,
             format = format, rendered = wantRender, enabled = readerEnabled,
         )
         return when (result) {
