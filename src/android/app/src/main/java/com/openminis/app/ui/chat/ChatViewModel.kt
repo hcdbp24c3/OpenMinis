@@ -2157,13 +2157,13 @@ class ChatViewModel(
      */
     private fun applyFrozenTrim(compacted: List<LLMMessage>): List<LLMMessage> {
         val state = trimState?.takeIf { trimStateSid == activeSessionId }
-            ?: return ContextTrimPlanner.apply(compacted, ContextTrimPlanner.State(), trimOffloader) ?: compacted
+            ?: return ContextTrimPlanner.dedupOnly(compacted)
         return ContextTrimPlanner.apply(compacted, state, trimOffloader) ?: run {
             // A cut-off key is gone (history rebuilt by retry / rerun / revert): plan again.
             AppLogger.info(TAG, "[ctx-trim] frozen plan no longer matches the history — dropped, will re-plan")
             trimState = null
             trimReplanPending = true
-            ContextTrimPlanner.apply(compacted, ContextTrimPlanner.State(), trimOffloader) ?: compacted
+            ContextTrimPlanner.dedupOnly(compacted)
         }
     }
 

@@ -25,6 +25,7 @@
     <string name="token_usage_slice_free">Còn trống</string>
     <string name="token_usage_breakdown_footnote">Ước lượng cách chia, đã cân theo tổng đo được. Số của provider có thể lệch một chút.</string>
     <string name="token_usage_largest_tool_results">Kết quả tool lớn nhất</string>
+    <string name="token_usage_pruned_tool_results">Kết quả tool đã cắt để tiết kiệm context: %1$d (%2$d bản trùng đã bỏ)</string>
     <string name="token_usage_session_tiles">Token của phiên</string>
     <string name="token_usage_fresh_input">Input mới</string>
     <string name="token_usage_requests">Số request</string>

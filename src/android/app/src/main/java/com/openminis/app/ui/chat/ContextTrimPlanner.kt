@@ -315,7 +315,7 @@ internal object ContextTrimPlanner {
      * state; with no duplicates the input list itself is returned.
      */
     fun apply(messages: List<LLMMessage>, state: State, offloader: Offloader): List<LLMMessage>? {
-        if (state.isEmpty) return dedup(messages, offloader)
+        if (state.isEmpty) return dedup(messages)
         val its = iterations(messages)
         val rB = cut(state.reasoningBefore, its) ?: return null
         val prB = cut(state.pruneBefore, its) ?: return null
@@ -346,7 +346,7 @@ internal object ContextTrimPlanner {
             }
             out += transform(m, n, rB, prB, shB, skB, state.keepIntact, notesById, offloader)
         }
-        if (collapsed.isEmpty()) return dedup(out, offloader)
+        if (collapsed.isEmpty()) return dedup(out)
         val index = indexText(collapsed.map { messages[it.assistantIdx] to it.carrierIdx.map { c -> messages[c] } })
         val indexed = if (indexHostAt >= 0) {
             val host = out[indexHostAt]
@@ -358,7 +358,7 @@ internal object ContextTrimPlanner {
         } else {
             out.apply { add(0, LLMMessage(role = LLMMessage.Role.USER, content = index, contentParts = listOf(AgentContentPart.Text(index)))) }
         }
-        return dedup(indexed, offloader)
+        return dedup(indexed)
     }
 
     /**
@@ -369,7 +369,10 @@ internal object ContextTrimPlanner {
      * so a collapsed-away first copy does not shadow a surviving later one.
      * Returns [messages] itself when nothing was duplicated.
      */
-    private fun dedup(messages: List<LLMMessage>, offloader: Offloader): List<LLMMessage> {
+    /** [fork: tool-prune] De-duplication alone, for callers with no plan (and no offloader). */
+    fun dedupOnly(messages: List<LLMMessage>): List<LLMMessage> = dedup(messages)
+
+    private fun dedup(messages: List<LLMMessage>): List<LLMMessage> {
         // (length, hash) -> first occurrence's (name, content); content is
         // compared on a hash hit, so a collision can never drop real text.
         val seen = HashMap<Long, Pair<String, String>>()
@@ -380,7 +383,7 @@ internal object ContextTrimPlanner {
                 if (part !is AgentContentPart.ToolResult) continue
                 val content = part.content
                 if (content.length < DEDUP_MIN_CHARS || isStub(content)) continue
-                val key = memos(offloader).dedupHash.get(part) {
+                val key = dedupHashMemo.get(part) {
                     (content.length.toLong() shl 32) or (content.hashCode().toLong() and 0xFFFF_FFFFL)
                 }
                 val first = seen[key]
@@ -544,9 +547,10 @@ internal object ContextTrimPlanner {
         val shrinkResult = PartMemo<AgentContentPart.ToolResult>()
         val skeletonResult = PartMemo<AgentContentPart.ToolResult>()
         val pruneResult = PartMemo<AgentContentPart.ToolResult>()
-        /** (length, content hash) packed, per result part, for [dedup]. */
-        val dedupHash = ValueMemo<AgentContentPart.ToolResult, Long>()
     }
+
+    /** (length, content hash) packed, per result part, for [dedup]; offloader-independent. */
+    private val dedupHashMemo = ValueMemo<AgentContentPart.ToolResult, Long>()
 
     /**
      * One set per offloader: a transform's output carries the path its

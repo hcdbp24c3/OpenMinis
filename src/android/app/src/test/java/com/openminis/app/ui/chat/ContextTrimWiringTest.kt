@@ -158,7 +158,7 @@ class ContextTrimWiringTest {
             replan.contains("toolResultBudgetTokens = toolBudget,"))
         assertTrue("dedup runs even with no frozen plan",
             body("private fun applyFrozenTrim(", "private fun replanTrim(")
-                .contains("ContextTrimPlanner.apply(compacted, ContextTrimPlanner.State(), trimOffloader)"))
+                .contains("ContextTrimPlanner.dedupOnly(compacted)"))
         assertTrue("normal mode never empties the newest step's reasoning", replan.contains("reasoningFloor = if (tight) 0 else 1,"))
         assertTrue(replan.contains("keepRecentIterations = if (tight) 1 else 3"))
         assertTrue("tight windows may always collapse", replan.contains("val collapse = allowCollapse || tight ||"))
