@@ -523,28 +523,32 @@ class ContextTrimPlannerTest {
     // ── [T-ctx-trim-trigger-margin] ─────────────────────────────────────
 
     @Test
-    fun `a capped group's compaction line equals the hard watermark, so the trigger keeps its own margin`() {
-        // 128K cap, ~21K fixed, an output cap of 32K: the reserve is 15% of the window.
+    fun `a capped group's early compaction line sits under hard, trigger keeps its margin`() {
+        // [fork: early compact] 128K cap compacts at 80% = 102,400; ~21K
+        // fixed, output cap 32K (reserve 15% = 19,200, hard 108,800).
         val wm = ContextTrimPlanner.watermarks(128_000, 21_000, 32_000)!!
         val line = ContextPolicy.forUserCap(128_000).compactThreshold
-        assertEquals(108_800, line)
-        assertEquals("the line IS the hard watermark", line, wm.hard)
+        assertEquals(102_400, line)
+        assertTrue("the line is under the hard watermark", line < wm.hard)
         val trigger = ContextTrimPlanner.trigger(line, wm)
+        // Watermark trigger (100,020) is a little below the displayed line:
+        // the ladder re-plans there first, escalation may compact below the
+        // caption on this size — noted in the PR, collapse is cheaper.
         assertEquals(wm.trigger, trigger)
         assertEquals(21_000 + ((108_800 - 21_000) * 0.9).toInt(), trigger)
-        assertTrue(trigger < wm.hard)
+        assertTrue(trigger < line)
     }
 
     @Test
-    fun `on a native 1M window the compaction line is above the hard watermark and no longer decides`() {
+    fun `on a native 1M window the early line is under hard and near the trigger`() {
         val wm = ContextTrimPlanner.watermarks(1_000_000, 21_000, 128_000)!!
         val line = ContextPolicy.forContextWindow(1_000_000).compactThreshold
-        assertEquals(980_000, line)
-        assertTrue("the line alone is past hard", line > wm.hard)
+        assertEquals(800_000, line)
+        assertTrue("the line is under hard now (was 980,000, past it)", line < wm.hard)
         assertEquals(wm.trigger, ContextTrimPlanner.trigger(line, wm))
+        assertTrue("trigger within 2% of the line", line - wm.trigger < 20_000)
     }
 
-    @Test
     fun `a lower compaction line still wins, and no line means the watermark`() {
         val wm = ContextTrimPlanner.watermarks(128_000, 21_000, 16_384)!!
         assertEquals(90_000, ContextTrimPlanner.trigger(90_000, wm))

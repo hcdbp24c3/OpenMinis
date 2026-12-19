@@ -59,10 +59,10 @@ struct ContextPolicy {
     let exhaustedOnly: Bool
     let manualCompactAllowed: Bool
 
-    init(contextWindow: Int, isUserCap: Bool = false) {
+    init(contextWindow: Int, isUserCap: Bool = false, reservedOutputTokens: Int = 16_384) {
         if isUserCap {
-            offloadThreshold = Int(Double(contextWindow) * 0.70)
-            compactThreshold = Int(Double(contextWindow) * 0.85)
+            offloadThreshold = Int(Double(contextWindow) * 0.65)
+            compactThreshold = Int(Double(contextWindow) * 0.80)
             exhaustedOnly = false
             manualCompactAllowed = true
             return
@@ -71,10 +71,15 @@ struct ContextPolicy {
             offloadThreshold = 0; compactThreshold = 0; exhaustedOnly = true; manualCompactAllowed = false
         } else if contextWindow < 64_000 {
             offloadThreshold = contextWindow - 10_000; compactThreshold = 0; exhaustedOnly = true; manualCompactAllowed = true
-        } else if contextWindow < 128_000 {
-            offloadThreshold = contextWindow - 20_000; compactThreshold = contextWindow - 10_000; exhaustedOnly = false; manualCompactAllowed = true
         } else {
-            offloadThreshold = contextWindow - 40_000; compactThreshold = contextWindow - 20_000; exhaustedOnly = false; manualCompactAllowed = true
+            let reserved = min(max(reservedOutputTokens, 0), contextWindow / 4)
+            let headroom = min(65_536, max(8_192, Int(Double(contextWindow) * 0.10)))
+            let compact = max(1, min(Int(Double(contextWindow) * 0.80),
+                                     contextWindow - reserved - headroom))
+            compactThreshold = compact
+            offloadThreshold = max(0, min(Int(Double(contextWindow) * 0.70),
+                                          compact - max(4_096, Int(Double(contextWindow) * 0.05))))
+            exhaustedOnly = false; manualCompactAllowed = true
         }
     }
 
@@ -192,19 +197,19 @@ do {
             retryRound(estimated: 60_000, apiReported: 138_800, contextWindow: 128_000), .compactThenContinue)
     checkEq("under both thresholds → send", retryRound(estimated: 60_000, apiReported: 70_000, contextWindow: 128_000), .sendAsIs)
 
-    // Exactly at the compact threshold (window − 20K for ≥128K).
-    checkEq("at the ≥128K compact line (window−20K) → compact",
-            retryRound(estimated: 128_000 - 20_000, apiReported: 0, contextWindow: 128_000), .compactThenContinue)
+    // Exactly at the early compact threshold (98,816 for 128K, default reserve).
+    checkEq("at the 128K compact line → compact",
+            retryRound(estimated: 98_816, apiReported: 0, contextWindow: 128_000), .compactThenContinue)
     checkEq("one token under the line → send",
-            retryRound(estimated: 128_000 - 20_001, apiReported: 0, contextWindow: 128_000), .sendAsIs)
+            retryRound(estimated: 98_815, apiReported: 0, contextWindow: 128_000), .sendAsIs)
 
     // Small windows cannot compact: stop with a resumable notice instead of a spiral.
     checkEq("<32K window past 90% → exhausted (no compaction possible)",
             retryRound(estimated: 15_000, apiReported: 0, contextWindow: 16_000), .stopExhausted)
     checkEq("32K–64K window past the offload line → exhausted (no auto-compact tier)",
             retryRound(estimated: 40_000, apiReported: 0, contextWindow: 48_000), .stopExhausted)
-    checkEq("64K–128K window: compact at window−10K",
-            retryRound(estimated: 90_000 - 10_000, apiReported: 0, contextWindow: 90_000), .compactThenContinue)
+    checkEq("90K window: compact at its early line (64,616)",
+            retryRound(estimated: 64_616, apiReported: 0, contextWindow: 90_000), .compactThenContinue)
 
     // Past the ceiling outright.
     checkEq("over the ceiling on a compactable tier → compact",
@@ -215,14 +220,14 @@ do {
     // The compaction budget: a loop that keeps compacting must not run forever.
     // [T-ctx-measure-outbound] Budget spent never loops. It used to stop the
     // turn outright; it now sends when the request still fits the window
-    // (the compact line sits 20K under it by design) and stops only when not.
+    // (the compact line sits under it by design) and stops only when not.
     checkEq("compaction budget spent, still within the window → send, not abort",
             retryRound(estimated: 125_000, apiReported: 0, contextWindow: 131_072, compactionsThisLoop: 2), .sendAsIs)
     checkEq("compaction budget spent and over the window → stop rather than a compact loop",
             retryRound(estimated: 132_000, apiReported: 0, contextWindow: 131_072, compactionsThisLoop: 2), .stopExhausted)
 
     // User-capped window is proportional.
-    checkEq("user cap 32K: compact at 85%", checkContextBeforeSend(estimated: 27_200, apiReported: 0, contextWindow: 32_000, isUserCap: true), .needsCompact)
+    checkEq("user cap 32K: compact at 80%", checkContextBeforeSend(estimated: 25_600, apiReported: 0, contextWindow: 32_000, isUserCap: true), .needsCompact)
     checkEq("no window known → ok (nothing to judge against)", checkContextBeforeSend(estimated: 1_000_000, apiReported: 0, contextWindow: 0), .ok)
 }
 

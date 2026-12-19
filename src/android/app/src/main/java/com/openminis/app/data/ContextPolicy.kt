@@ -9,13 +9,18 @@ import com.openminis.app.data.model.LLMMessage
  * context window, whether the agent loop should offload big tool results,
  * trigger a compact/summarize pass, or surface "context exhausted" to the UI.
  *
- * Mirrors iOS `ContextPolicy` (ContextPolicy.swift): 4-tier thresholds keyed
- * off the model's context window, with no summarization algorithm embedded —
- * the actual compact + offload execution lives in the agent loop, this struct
- * only answers "what state are we in?".
+ * Mirrors iOS `ContextPolicy` (ContextPolicy.swift), with no summarization
+ * algorithm embedded — the actual compact + offload execution lives in the
+ * agent loop, this struct only answers "what state are we in?".
  *
- * Thresholds intentionally leave headroom (10k/20k/40k below the ceiling) so
- * one more agent turn can still fit before the user sees any disruption.
+ * [fork: early compact] Native windows >= 64K compact EARLY, dsh-style
+ * (deepseek-harness compaction-basic, MIT): the line is the lower of 80% of
+ * the window and the window minus the reserved output minus a headroom, so
+ * the summary call and one more turn still fit after it fires — instead of
+ * the old fixed window-10K/20K subtractions (98% of a 1M window). The same
+ * policy instance feeds the ring/sheet/hint display, so the shown threshold
+ * is the firing threshold by construction. Small native windows (< 64K)
+ * keep the exhausted-only tiers: a summary plus warm-up does not fit there.
  */
 data class ContextPolicy(
     /** Above this token count, next tool result should be written to disk. 0 disables. */
@@ -109,32 +114,56 @@ data class ContextPolicy(
             }
         }
 
-        /**
-         * Produce the policy for a given context window size. Four tiers:
-         *   - `<32K`   → offload/compact disabled; UI tells user to start a new chat.
-         *   - `32K–64K` → offload only; exhaust line = ctx − 10k.
-         *   - `64K–128K` → offload + compact; headroom 10k for compact.
-         *   - `≥128K`  → generous offload + compact; headroom 20k.
-         */
+        /** Default output reserve for pure/test callers that have no model. */
+        const val DEFAULT_RESERVED_OUTPUT_TOKENS = 16_384
+
         /**
          * [T-ctx-user-cap] A user-chosen group cap is NOT a model's native
-         * window, and the tier table only makes sense for the latter. The fixed
-         * 10k/20k/40k headroom subtractions — and disabling auto-compact under
+         * window, and the tier table only makes sense for the latter. The
+         * fixed headroom subtractions — and disabling auto-compact under
          * 64K — exist because a genuinely small model cannot afford a summary
          * plus re-appended warm-up turns. When the user caps a 1M model at 32K
          * none of that holds: the model has room to run the compaction call, and
          * "keep this group under 32K" is an instruction to compact, not a reason
          * to stop compacting. iOS parity: ContextPolicy.swift `isUserCap`.
+         *
+         * [fork: early compact] Proportional and earlier than before:
+         * compact 80%, offload 65%, settle (retain) target 50% of the cap.
+         * No reserved-output subtraction: the model itself has native
+         * headroom for the summary call, the cap is the user's budget.
          */
         fun forUserCap(contextWindow: Int): ContextPolicy = ContextPolicy(
-            offloadThreshold = (contextWindow * 0.70).toInt(),
-            offloadTarget = (contextWindow * 0.55).toInt(),
-            compactThreshold = (contextWindow * 0.85).toInt(),
+            offloadThreshold = (contextWindow * 0.65).toInt(),
+            offloadTarget = (contextWindow * 0.50).toInt(),
+            compactThreshold = (contextWindow * 0.80).toInt(),
             exhaustedOnly = false,
             manualCompactAllowed = true,
         )
 
-        fun forContextWindow(contextWindow: Int): ContextPolicy = when {
+        /**
+         * Policy for a native window. [reservedOutputTokens] is the output
+         * reserve the next request will ask for (the caller passes the same
+         * min(128K, effectiveMaxOutput) the trim watermarks use); it is
+         * clamped to at most 25% of the window so a huge max-output claim
+         * cannot push the compact line to/below zero.
+         *
+         *   - `<32K`    → offload/compact disabled; UI tells user to start a new chat.
+         *   - `32K-64K` → offload only; exhaust line = ctx - 10k.
+         *   - `>=64K`   → dsh-style early compact (see class doc):
+         *       headroom = min(65_536, max(8_192, 10% of window))
+         *       compact  = floor(min(80% of window, window - reserved - headroom))
+         *       offload  = floor(min(70% of window, compact - max(4_096, 5% of window)))
+         *       target   = 50% of window (retain/hysteresis target)
+         *     The headroom is scaled (dsh's flat 65,536 would make a 64K
+         *     window a config error there); at 1M it reaches the dsh value.
+         *     64K therefore compacts at ~62% — early, but the fixed prompt
+         *     (~21K) plus a summary must still fit under the line, and the
+         *     50% retain target keeps a real hysteresis gap below it.
+         */
+        fun forContextWindow(
+            contextWindow: Int,
+            reservedOutputTokens: Int = DEFAULT_RESERVED_OUTPUT_TOKENS,
+        ): ContextPolicy = when {
             contextWindow < 32_000 -> ContextPolicy(
                 offloadThreshold = 0,
                 offloadTarget = 0,
@@ -149,20 +178,25 @@ data class ContextPolicy(
                 exhaustedOnly = true,
                 manualCompactAllowed = true,
             )
-            contextWindow < 128_000 -> ContextPolicy(
-                offloadThreshold = contextWindow - 20_000,
-                offloadTarget = contextWindow - 30_000,
-                compactThreshold = contextWindow - 10_000,
-                exhaustedOnly = false,
-                manualCompactAllowed = true,
-            )
-            else -> ContextPolicy(
-                offloadThreshold = contextWindow - 40_000,
-                offloadTarget = contextWindow - 60_000,
-                compactThreshold = contextWindow - 20_000,
-                exhaustedOnly = false,
-                manualCompactAllowed = true,
-            )
+            else -> {
+                val reserved = reservedOutputTokens.coerceIn(0, contextWindow / 4)
+                val headroom = minOf(65_536, maxOf(8_192, (contextWindow * 0.10).toInt()))
+                val compact = minOf(
+                    (contextWindow * 0.80).toInt(),
+                    contextWindow - reserved - headroom,
+                ).coerceAtLeast(1)
+                val offload = minOf(
+                    (contextWindow * 0.70).toInt(),
+                    compact - maxOf(4_096, (contextWindow * 0.05).toInt()),
+                ).coerceAtLeast(0)
+                ContextPolicy(
+                    offloadThreshold = offload,
+                    offloadTarget = (contextWindow * 0.50).toInt(),
+                    compactThreshold = compact,
+                    exhaustedOnly = false,
+                    manualCompactAllowed = true,
+                )
+            }
         }
     }
 }

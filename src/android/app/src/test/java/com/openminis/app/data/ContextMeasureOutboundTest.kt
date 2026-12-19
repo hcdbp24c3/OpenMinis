@@ -261,9 +261,9 @@ class ContextMeasureOutboundTest {
         val estimate = 95_000
         val realOnB = (estimate * 1.36).toInt()
         assertTrue("B's real count is over its window", realOnB > window)
-        val oldJudged = (estimate * 1.05).toInt()      // A's count carried over
+        val oldJudged = estimate                       // A's 1.0 count carried over
         assertEquals("OLD: judged ok and sent over B's window", ContextPolicy.CheckResult.OK, policy.check(oldJudged, window))
-        val newJudged = ContextSizeMeter.calibrated(estimate, ContextSizeMeter.ratioFor("B", mapOf("A" to 1.05), 1.05))
+        val newJudged = ContextSizeMeter.calibrated(estimate, ContextSizeMeter.ratioFor("B", mapOf("A" to 1.0), 1.0))
         assertEquals("NEW: the margin compacts first", ContextPolicy.CheckResult.NEEDS_COMPACT, policy.check(newJudged, window))
     }
 

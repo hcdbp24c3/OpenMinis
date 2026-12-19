@@ -2102,6 +2102,22 @@ class ChatViewModel(
             ?.also { trimOffloadPaths[key] = it }
     }
 
+    /**
+     * [fork: early compact] The one output-reserve figure: the trim
+     * watermarks and the compact policy's reserved-output subtraction read
+     * the same value, so the line the sheet shows is sized by the reserve
+     * the next request will actually ask for.
+     */
+    private fun currentReservedOutputTokens(): Int {
+        val provider = currentProvider
+        val model = currentModel
+        return if (provider != null && model != null) {
+            minOf(GLOBAL_MAX_TOKENS_CEILING, provider.effectiveMaxOutputTokens(model))
+        } else {
+            ContextPolicy.DEFAULT_RESERVED_OUTPUT_TOKENS
+        }
+    }
+
     /** Watermarks for the live model, in measured tokens; null when the window is unknown. */
     private fun currentWatermarks(): ContextTrimPlanner.Watermarks? {
         val window = effectiveContextWindowTokens()?.takeIf { it > 0 } ?: return null
@@ -2111,14 +2127,7 @@ class ChatViewModel(
         // reasoning) must not inflate it into an "unusable" window.
         val ratio = contextCalibrationRatio().coerceAtMost(FIXED_RATIO_MAX)
         val fixed = ContextSizeMeter.calibrated(contextFixedTokens, ratio)
-        val provider = currentProvider
-        val model = currentModel
-        val maxOut = if (provider != null && model != null) {
-            minOf(GLOBAL_MAX_TOKENS_CEILING, provider.effectiveMaxOutputTokens(model))
-        } else {
-            16_384
-        }
-        return ContextTrimPlanner.watermarks(window, fixed, maxOut)
+        return ContextTrimPlanner.watermarks(window, fixed, currentReservedOutputTokens())
     }
 
     private fun trimMeasure(): (List<LLMMessage>) -> Int {
@@ -2356,12 +2365,17 @@ class ChatViewModel(
     /** [fork: context ring] The one construction site for ring/hint/sheet figures. */
     private fun currentContextUsage(): ContextUsage? {
         val resolved = resolvedContextWindow() ?: return null
+        // [fork: early compact] Edges from the same policy construction the
+        // pre-send / in-loop guards fire by: display == policy by construction.
+        val policy = currentContextPolicy()?.first
         return ContextUsage.from(
             usedTokens = _lastTurnContextTokens.value,
             windowTokens = resolved.window,
             isUserCap = resolved.isUserCap,
             modelWindowTokens = resolved.modelWindow,
             usedIsEstimate = _contextUsedIsEstimate.value,
+            offloadThresholdTokens = policy?.offloadThreshold ?: 0,
+            compactThresholdTokens = policy?.compactThreshold ?: 0,
         )
     }
 
@@ -2432,12 +2446,16 @@ class ChatViewModel(
      * trimmed against ([RequestContextBuilder.trimWarmUpToFit]), or null when
      * it cannot be known yet (see [warmUpBudget]).
      */
-    private fun currentWarmUpBudget(): Int? = warmUpBudget(
-        window = effectiveContextWindowTokens(),
-        compactThreshold = currentContextPolicy()?.first?.compactThreshold,
-        ratio = contextCalibrationRatio(),
-        fixedTokens = contextFixedTokens,
-    )
+    private fun currentWarmUpBudget(): Int? {
+        val policy = currentContextPolicy()?.first
+        return warmUpBudget(
+            window = effectiveContextWindowTokens(),
+            compactThreshold = policy?.compactThreshold,
+            ratio = contextCalibrationRatio(),
+            fixedTokens = contextFixedTokens,
+            retainTargetTokens = policy?.offloadTarget,
+        )
+    }
 
     /** `"estimatedRequestTokens":…,"estimatedFixedTokens":…` for the usage row, or "". Same keys as iOS StoredTokenUsage. */
     private fun calibrationJsonFields(): String = lastCalibratedPair?.let { (est, fixed, model) ->
@@ -2583,7 +2601,7 @@ class ChatViewModel(
      * shown at any tier: the point is to report the drop. The glow already
      * follows via [publishMeasuredContextUsage] → [_lastTurnContextTokens].
      *
-     * Records the (usually lower) tier so a later climb back over 70% / 80%
+     * Records the (usually lower) tier so a later climb back over the policy lines
      * counts as a fresh crossing, but deliberately does not `markFired`: the
      * next loop-end line carries the real reported size and must not be
      * deduplicated against this estimate.
@@ -2622,7 +2640,7 @@ class ChatViewModel(
      * [T-port-composer-hint-debug] DEV_TOOLS builds only (the
      * `debug.chat.usageHint` RPC): publish a composer usage line with chosen
      * figures as a new generation, so the context / quota carousel can be
-     * tested without filling 70% of a context window. [useLiveQuota] takes the
+     * tested without filling a context window past its offload line. [useLiveQuota] takes the
      * quota page from the quota store, like a real line; otherwise [quota]
      * (null = context page only). Returns null and changes nothing in a
      * release build.
@@ -4324,7 +4342,8 @@ class ChatViewModel(
         val policy = if (isUserCap) {
             ContextPolicy.forUserCap(window)
         } else {
-            ContextPolicy.forContextWindow(window)
+            // [fork: early compact] Same reserve the trim watermarks use.
+            ContextPolicy.forContextWindow(window, currentReservedOutputTokens())
         }
         return policy to window
     }
@@ -21514,13 +21533,29 @@ internal data class WarmUpTrim(val kept: List<LLMMessage>, val decided: Boolean)
  *    counted on every request, so a budget without them over-promises and
  *    would decide "fits" for a warm-up that does not.
  * A threshold of 0 means "compact at the window" (same as before).
+ *
+ * [fork: early compact] [retainTargetTokens] is the policy's retain
+ * (offload) target: the warm-up is sized against it, not just under the
+ * compact line, so summary + warm-up + kept tail land below the offload
+ * line with a real hysteresis gap instead of re-triggering on the next
+ * send now that the line fires earlier. The compact line stays the hard
+ * cap: budget = min(target-based, line-based). A target of 0/null (tiny
+ * tier) leaves the line-based budget unchanged.
  */
-internal fun warmUpBudget(window: Int?, compactThreshold: Int?, ratio: Double, fixedTokens: Int): Int? {
+internal fun warmUpBudget(
+    window: Int?,
+    compactThreshold: Int?,
+    ratio: Double,
+    fixedTokens: Int,
+    retainTargetTokens: Int? = null,
+): Int? {
     val w = window?.takeIf { it > 0 } ?: return null
     val threshold = compactThreshold ?: return null
     if (fixedTokens <= 0) return null
     val line = if (threshold > 0) threshold else w
-    return (line / ratio).toInt() - fixedTokens
+    val lineBudget = (line / ratio).toInt() - fixedTokens
+    val target = retainTargetTokens?.takeIf { it > 0 } ?: return lineBudget
+    return minOf(lineBudget, (target / ratio).toInt() - fixedTokens)
 }
 
 /** [T-speed-tier] Which speed tiers the active model offers. */
@@ -23643,7 +23678,7 @@ internal object RequestContextBuilder {
 
     /**
      * [T-ctx-warmup-fit] (was ChatViewModel.trimWarmUpToFit) Trim a compaction's warm-up turns so the request fits
-     * under the compact line. Mirrors iOS `trimWarmUpToFit`.
+     * the retain target (hard-capped under the compact line; see [warmUpBudget]). Mirrors iOS `trimWarmUpToFit`.
      *
      * A compaction keeps the last few user turns before its anchor as warm-up.
      * When those turns are large, or the model's tokenizer is denser than the

@@ -3,7 +3,7 @@ package com.openminis.app.ui.chat
 /**
  * [T-port-composer-hint-debug] Builds a composer usage line with chosen
  * figures, for the DEV_TOOLS-only `debug.chat.usageHint` RPC. The real line
- * only appears once a turn ends at 70%+ of the context window, which is hard
+ * only appears once a turn ends past the offload line, which is hard
  * to reach on a device; this lets the carousel (two pages, 5 s x 3 rounds),
  * the shrink-to-fit and the focus-rotation entries be tested directly.
  * Pure, so the figures are unit-tested.
@@ -18,7 +18,13 @@ internal object DebugUsageHint {
     fun build(generation: Int, percent: Int, windowTokens: Int, quota: Quota?): ContextUsageHint {
         val window = windowTokens.coerceAtLeast(1)
         val used = (window.toLong() * percent.coerceIn(1, 100) / 100).toInt().coerceAtLeast(1)
-        val usage = ContextUsage(used, window)
+        // Native-window policy edges, so the debug tier is the real tier.
+        val policy = com.openminis.app.data.ContextPolicy.forContextWindow(window)
+        val usage = ContextUsage(
+            used, window,
+            offloadThresholdTokens = policy.offloadThreshold,
+            compactThresholdTokens = policy.compactThreshold,
+        )
         return ContextUsageHint(
             generation = generation,
             text = "",

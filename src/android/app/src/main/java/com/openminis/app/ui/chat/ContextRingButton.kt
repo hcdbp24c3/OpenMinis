@@ -48,17 +48,39 @@ import com.openminis.app.R
  */
 
 /**
- * Fill bands for the ring colour: green / yellow / red, thresholds aligned
- * with ContextPolicy - offload starts at 70% of the window, compaction at
- * 85% (forUserCap and the large-window tier). Pure so tests pin boundaries.
+ * Fill bands for the ring colour: green / yellow / red at the POLICY's own
+ * edges ([contextPressureTier] — the same classification as the hint tier),
+ * carried on [ContextUsage] from the instance the guards fire by. No
+ * hardcoded percentages: a 1M window turns yellow at its 700K offload line
+ * and red at its 800K compact line, a 48K window yellow at its exhaust line
+ * and red only at the ceiling. Pure so tests pin boundaries.
  */
 internal enum class ContextRingBand { GREEN, YELLOW, RED }
 
-internal fun contextRingBand(fraction: Double): ContextRingBand = when {
-    fraction >= 0.85 -> ContextRingBand.RED
-    fraction >= 0.70 -> ContextRingBand.YELLOW
-    else -> ContextRingBand.GREEN
+internal fun contextRingBand(
+    usedTokens: Int,
+    windowTokens: Int,
+    offloadThresholdTokens: Int,
+    compactThresholdTokens: Int,
+): ContextRingBand = when (
+    contextPressureTier(usedTokens, windowTokens, offloadThresholdTokens, compactThresholdTokens)
+) {
+    ContextUsage.Tier.NORMAL -> ContextRingBand.GREEN
+    ContextUsage.Tier.WARNING -> ContextRingBand.YELLOW
+    ContextUsage.Tier.CRITICAL -> ContextRingBand.RED
 }
+
+internal fun contextRingBand(usage: ContextUsage?): ContextRingBand =
+    if (usage == null) {
+        ContextRingBand.GREEN
+    } else {
+        contextRingBand(
+            usage.usedTokens,
+            usage.windowTokens,
+            usage.offloadThresholdTokens,
+            usage.compactThresholdTokens,
+        )
+    }
 
 /** The one colour per band, shared by the composer ring and the stats dial. */
 internal fun contextRingBandColor(band: ContextRingBand): Color = when (band) {
@@ -85,7 +107,7 @@ internal fun ContextRingButton(
         stringResource(R.string.context_ring_unknown)
     }
     val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val bandColor = contextRingBandColor(contextRingBand(usage?.fraction ?: 0.0))
+    val bandColor = contextRingBandColor(contextRingBand(usage))
     Box(
         modifier = Modifier
             .size(38.dp)

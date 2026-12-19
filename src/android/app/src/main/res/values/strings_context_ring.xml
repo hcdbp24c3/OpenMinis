@@ -29,8 +29,10 @@
     <string name="token_usage_fresh_input">Fresh input</string>
     <string name="token_usage_requests">Requests</string>
     <string name="token_usage_unavailable">Unavailable</string>
-    <string name="token_usage_compact_at">Auto-compacts at about %1$s (%2$s left)</string>
+    <string name="token_usage_compact_at">Auto-compacts at %1$s tokens (%2$s of window, %3$s left)</string>
     <string name="token_usage_compact_none">No auto-compact threshold for this window</string>
+    <string name="token_usage_compact_none_offload_at">No auto-compact threshold for this window; context is exhausted at %1$s tokens</string>
+    <string name="token_usage_offload_at">Tool results offload from %1$s tokens</string>
     <string name="token_usage_compact_streaming">Wait for the current reply to finish</string>
     <string name="token_usage_used_of">%1$s / %2$s tokens used</string>
 </resources>

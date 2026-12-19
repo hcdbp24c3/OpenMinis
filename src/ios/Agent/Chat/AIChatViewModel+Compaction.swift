@@ -25,7 +25,8 @@ extension AIChatViewModel {
         let contextWindow = resolved.window
         guard contextWindow > 0 else { return .ok }
 
-        let policy = ContextPolicy(contextWindow: contextWindow, isUserCap: resolved.isUserCap)
+        let policy = ContextPolicy(contextWindow: contextWindow, isUserCap: resolved.isUserCap,
+                                   reservedOutputTokens: reservedOutputTokens(for: entry.model))
         // [T-ctx-measure-outbound] Judge the request that is about to go out.
         //
         // This used to be `max(estimateContextTokens(), lastReportedContextTokens())`.
@@ -254,9 +255,16 @@ extension AIChatViewModel {
         guard let entry = resolveCurrentEntry() else { return (warmUp, false) }
         let resolved = resolvedContextWindow(for: entry.model)
         guard resolved.window > 0, contextFixedTokens > 0 else { return (warmUp, false) }
-        let policy = ContextPolicy(contextWindow: resolved.window, isUserCap: resolved.isUserCap)
+        let policy = ContextPolicy(contextWindow: resolved.window, isUserCap: resolved.isUserCap,
+                                   reservedOutputTokens: reservedOutputTokens(for: entry.model))
         let line = policy.compactThreshold > 0 ? policy.compactThreshold : resolved.window
-        let budget = Int(Double(line) / contextCalibrationRatio(for: entry.model.id)) - contextFixedTokens
+        // [fork: early compact] Size the warm-up against the retain target
+        // (hysteresis), hard-capped by the compact line — Android parity.
+        let ratio = contextCalibrationRatio(for: entry.model.id)
+        let lineBudget = Int(Double(line) / ratio) - contextFixedTokens
+        let budget = policy.offloadTarget > 0
+            ? min(lineBudget, Int(Double(policy.offloadTarget) / ratio) - contextFixedTokens)
+            : lineBudget
         let echo = contextEchoesReasoning
         let restTokens = ContextSizeMeter.estimateTokens(rest, includeReasoning: echo) + ContextSizeMeter.estimateTokens(summaryText)
         guard ContextSizeMeter.estimateTokens(warmUp, includeReasoning: echo) + restTokens >= budget else { return (warmUp, true) }
@@ -292,7 +300,8 @@ extension AIChatViewModel {
         guard let entry = resolveCurrentEntry() else { return nil }
         let resolved = resolvedContextWindow(for: entry.model)
         guard resolved.window > 0 else { return nil }
-        return (ContextPolicy(contextWindow: resolved.window, isUserCap: resolved.isUserCap), resolved.window)
+        return (ContextPolicy(contextWindow: resolved.window, isUserCap: resolved.isUserCap,
+                              reservedOutputTokens: reservedOutputTokens(for: entry.model)), resolved.window)
     }
 
     /// False for the exhausted-only tiers (windows under 64K), where a model
@@ -300,6 +309,12 @@ extension AIChatViewModel {
     func contextPolicyAllowsAutoCompact() -> Bool {
         guard let policy = currentContextPolicy()?.policy else { return false }
         return !policy.exhaustedOnly && policy.compactThreshold > 0
+    }
+
+    /// [fork: early compact] The one output-reserve figure, shared by the
+    /// trim watermarks and the compact policy's reserved-output subtraction.
+    func reservedOutputTokens(for model: LLMModel) -> Int {
+        min(Self.globalMaxTokensCeiling, model.maxOutputTokens ?? contextProviderMaxOutput)
     }
 
     /// Watermarks for the live model, in measured tokens; nil when the window
@@ -310,7 +325,7 @@ extension AIChatViewModel {
         guard window > 0 else { return nil }
         ensureContextFixedTokens()
         let fixed = ContextTrimPlanner.calibratedFixed(contextFixedTokens, ratio: contextCalibrationRatio(for: entry.model.id))
-        let maxOutput = min(Self.globalMaxTokensCeiling, entry.model.maxOutputTokens ?? contextProviderMaxOutput)
+        let maxOutput = reservedOutputTokens(for: entry.model)
         return ContextTrimPlanner.watermarks(window: window, fixed: fixed, maxOutput: maxOutput)
     }
 

@@ -210,8 +210,8 @@ do {
 
 typealias Step = Port.InLoopStep
 let window = 128_000
-/// ContextPolicy(contextWindow: 128_000): compact at window − 20K.
-func policyCheck(_ measured: Int) -> Port.CheckResult { measured >= window - 20_000 ? .needsCompact : .ok }
+/// ContextPolicy(contextWindow: 128_000): early compact line 98,816.
+func policyCheck(_ measured: Int) -> Port.CheckResult { measured >= 98_816 ? .needsCompact : .ok }
 
 func step(_ verdict: Port.CheckResult = .needsCompact, measured: Int, raw: Int? = nil, window w: Int = window,
           canCompact: Bool = false, ratio: Double = 1.0, used: Bool = false) -> Step {

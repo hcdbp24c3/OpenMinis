@@ -144,14 +144,14 @@ class DynamicMaxTokensTest {
         assertEquals(99, contextTokensFrom(LLMUsage(inputTokens = 0, outputTokens = 5), previous = 99))
     }
 
-    // ── case 3: fifth tool turn crosses 85% ────────────────────────────────
+    // ── case 3: fifth tool turn crosses 80% ────────────────────────────────
 
     @Test
-    fun `the 5th tool iteration crossing 85 percent compacts mid-loop and the next check measures the result`() {
+    fun `the 5th tool iteration crossing 80 percent compacts mid-loop and the next check measures the result`() {
         val window = 128_000
         val g = InLoopGuard(ContextPolicy.forUserCap(window), window)
         g.compactTo = { 40_000 }                   // summary + kept tail
-        val readings = listOf(60_000, 72_000, 85_000, 100_000, 110_000) // 85% of 128k = 108,800
+        val readings = listOf(60_000, 72_000, 85_000, 100_000, 110_000) // 80% of 128k cap = 102,400
         val actions = readings.map { g.measured = it; g.check() }
         assertEquals(listOf(Action.PROCEED, Action.PROCEED, Action.PROCEED, Action.PROCEED, Action.COMPACTED), actions)
         // [T-ctx-measure-outbound] No free pass needed: the next check measures
@@ -165,11 +165,11 @@ class DynamicMaxTokensTest {
     // ── case 4: 32k user cap on a 1M model ─────────────────────────────────
 
     @Test
-    fun `a 32k cap on a 1M model compacts at 27200`() {
+    fun `a 32k cap on a 1M model compacts at 25600`() {
         val p = ContextPolicy.forUserCap(32_000)
-        assertEquals(27_200, p.compactThreshold)
-        assertEquals(ContextPolicy.CheckResult.NEEDS_COMPACT, p.check(27_200, 32_000))
-        assertEquals(ContextPolicy.CheckResult.OK, p.check(27_199, 32_000))
+        assertEquals(25_600, p.compactThreshold)
+        assertEquals(ContextPolicy.CheckResult.NEEDS_COMPACT, p.check(25_600, 32_000))
+        assertEquals(ContextPolicy.CheckResult.OK, p.check(25_599, 32_000))
     }
 
     // ── drift guard ────────────────────────────────────────────────────────

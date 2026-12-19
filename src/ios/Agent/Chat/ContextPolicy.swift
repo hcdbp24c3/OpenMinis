@@ -6,8 +6,11 @@ import Foundation
 /// - **< 32K**: No auto-offload, no auto-compact. Prompt "start new / clear" when full.
 /// - **32K–64K**: Auto-offload when remaining ≤ 10K. No auto-compact (user can manually).
 ///   Prompt "start new / clear" when exhausted.
-/// - **64K–128K**: Auto-offload when remaining ≤ 20K. Auto-compact when remaining ≤ 10K.
-/// - **≥ 128K**: Auto-offload when remaining ≤ 40K. Auto-compact when remaining ≤ 20K.
+/// - **≥ 64K**: [fork: early compact] dsh-style early compact (deepseek-harness
+///   compaction-basic, MIT): compact = min(80% of window, window − reserved
+///   output − headroom), headroom = min(65,536, max(8,192, 10% of window));
+///   offload = min(70% of window, compact − max(4,096, 5% of window));
+///   retain target 50% of window. Android parity: ContextPolicy.kt.
 struct ContextPolicy {
     /// Tokens used must exceed this to trigger auto-offload. 0 = offload disabled.
     let offloadThreshold: Int
@@ -34,15 +37,19 @@ struct ContextPolicy {
     /// the compaction call, and "I want this group to stay under 32K" is an
     /// instruction to compact, not a reason to stop compacting. So a user cap
     /// gets proportional thresholds and always keeps auto-compact available.
-    init(contextWindow: Int, isUserCap: Bool = false) {
+    /// Default output reserve for callers that have no model.
+    static let defaultReservedOutputTokens = 16_384
+
+    init(contextWindow: Int, isUserCap: Bool = false,
+         reservedOutputTokens: Int = ContextPolicy.defaultReservedOutputTokens) {
         if isUserCap {
-            // Proportional: compact at 85%, offload at 70%, settle back to 55%.
-            // Percentages (not fixed subtractions) keep the headroom sane across
-            // the whole 32K…1M slider ladder — at 32K a 20K subtraction would
-            // leave a threshold below the floor, and at 1M it would be noise.
-            offloadThreshold = Int(Double(contextWindow) * 0.70)
-            offloadTarget = Int(Double(contextWindow) * 0.55)
-            compactThreshold = Int(Double(contextWindow) * 0.85)
+            // [fork: early compact] Proportional: compact at 80%, offload at
+            // 65%, settle back to the 50% retain target. No reserved-output
+            // subtraction: the model has native headroom for the summary
+            // call, the cap is the user's budget.
+            offloadThreshold = Int(Double(contextWindow) * 0.65)
+            offloadTarget = Int(Double(contextWindow) * 0.50)
+            compactThreshold = Int(Double(contextWindow) * 0.80)
             exhaustedOnly = false
             manualCompactAllowed = true
             return
@@ -61,18 +68,19 @@ struct ContextPolicy {
             compactThreshold = 0
             exhaustedOnly = true
             manualCompactAllowed = true
-        } else if contextWindow < 128_000 {
-            // 64K–128K: offload when remaining ≤ 20K, compact when remaining ≤ 10K
-            offloadThreshold = contextWindow - 20_000
-            offloadTarget = contextWindow - 30_000
-            compactThreshold = contextWindow - 10_000
-            exhaustedOnly = false
-            manualCompactAllowed = true
         } else {
-            // ≥ 128K: offload when remaining ≤ 40K, compact when remaining ≤ 20K
-            offloadThreshold = contextWindow - 40_000
-            offloadTarget = contextWindow - 60_000
-            compactThreshold = contextWindow - 20_000
+            // ≥ 64K: early compact. The reserve is clamped to a quarter of
+            // the window so a huge max-output claim cannot push the line
+            // to/below zero; the headroom scales (a flat 65,536 would make
+            // a 64K window impossible) and reaches the dsh value at 1M.
+            let reserved = min(max(reservedOutputTokens, 0), contextWindow / 4)
+            let headroom = min(65_536, max(8_192, Int(Double(contextWindow) * 0.10)))
+            let compact = max(1, min(Int(Double(contextWindow) * 0.80),
+                                     contextWindow - reserved - headroom))
+            compactThreshold = compact
+            offloadThreshold = max(0, min(Int(Double(contextWindow) * 0.70),
+                                          compact - max(4_096, Int(Double(contextWindow) * 0.05))))
+            offloadTarget = Int(Double(contextWindow) * 0.50)
             exhaustedOnly = false
             manualCompactAllowed = true
         }
@@ -817,11 +825,11 @@ enum ContextTrimPlanner {
     /// compaction line when it has one, but never above the watermark trigger
     /// (fixed + 0.9 x usable), which itself sits below the hard line.
     ///
-    /// The compaction line alone leaves no room on some tiers. A capped group
-    /// compacts at 85% of its window and the output reserve is 15%, so the
-    /// line IS the hard watermark: on-device run 2026-10-07 (128K cap), trigger
-    /// = hard = 108,800 and the request peaked at 108,646, 154 tokens short.
-    /// On a 1M window the line (window - 20K) is even above hard.
+    /// The compaction line alone can leave no room on some sizes: a large
+    /// output reserve pulls the hard watermark below the early-compact line
+    /// (80% of window), and the ladder may then re-plan — and on escalation
+    /// compact — somewhat below the displayed line. Collapse is cheaper
+    /// than a summary; the caption states the policy line.
     static func trigger(policyLine: Int?, watermarks wm: Watermarks) -> Int {
         guard let policyLine, policyLine > 0 else { return wm.trigger }
         return min(policyLine, wm.trigger)
