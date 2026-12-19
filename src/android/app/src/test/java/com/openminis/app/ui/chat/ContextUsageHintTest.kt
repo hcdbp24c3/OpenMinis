@@ -17,37 +17,75 @@ import org.junit.Test
  */
 class ContextUsageHintTest {
 
-    // ---- Tier thresholds ------------------------------------------------
+    // ---- Tier thresholds (policy edges, not percentages) -----------------
+    // [fork: early compact] Warning = at/above the policy offload line,
+    // critical = at/above its compact line. Edges below are a 100K user
+    // cap's (65K / 80K); native windows carry their own.
+
+    private fun capped(used: Int, window: Int = 100_000) = ContextUsage(
+        usedTokens = used, windowTokens = window,
+        offloadThresholdTokens = window * 65 / 100,
+        compactThresholdTokens = window * 80 / 100,
+    )
 
     @Test
-    fun `below 70 percent is normal and shows nothing`() {
-        val usage = ContextUsage(usedTokens = 69_000, windowTokens = 100_000)
+    fun `below the offload line is normal and shows nothing`() {
+        val usage = capped(64_999)
         assertEquals(ContextUsage.Tier.NORMAL, usage.tier)
-        assertEquals(69, usage.percent)
+        assertEquals(65, usage.percent)
     }
 
     @Test
-    fun `exactly 70 percent is warning`() {
-        // The boundary belongs to the HIGHER tier — ">= warningFraction" —
-        // matching iOS. A user sitting exactly on the line should be warned,
-        // not left one token short of it.
-        val usage = ContextUsage(usedTokens = 70_000, windowTokens = 100_000)
-        assertEquals(ContextUsage.Tier.WARNING, usage.tier)
+    fun `exactly at the offload line is warning`() {
+        // The boundary belongs to the HIGHER tier, matching check(): a user
+        // sitting exactly on the line is warned, not left one token short.
+        assertEquals(ContextUsage.Tier.WARNING, capped(65_000).tier)
+        assertEquals(ContextUsage.Tier.WARNING, capped(79_999).tier)
     }
 
     @Test
-    fun `exactly 80 percent is critical`() {
-        val usage = ContextUsage(usedTokens = 80_000, windowTokens = 100_000)
-        assertEquals(ContextUsage.Tier.CRITICAL, usage.tier)
+    fun `exactly at the compact line is critical`() {
+        assertEquals(ContextUsage.Tier.CRITICAL, capped(80_000).tier)
+    }
+
+    @Test
+    fun `native window tiers follow its own early lines`() {
+        // 128K native: offload 89,600 (70%), compact 98,816 (77.2%) — the
+        // old fixed 70/80 hint would have called 98,816 merely warning.
+        val policy = com.openminis.app.data.ContextPolicy.forContextWindow(128_000)
+        fun usage(used: Int) = ContextUsage(
+            usedTokens = used, windowTokens = 128_000,
+            offloadThresholdTokens = policy.offloadThreshold,
+            compactThresholdTokens = policy.compactThreshold,
+        )
+        assertEquals(ContextUsage.Tier.NORMAL, usage(89_599).tier)
+        assertEquals(ContextUsage.Tier.WARNING, usage(89_600).tier)
+        assertEquals(ContextUsage.Tier.CRITICAL, usage(98_816).tier)
+    }
+
+    @Test
+    fun `tiers with no compact line warn at exhaust and redden at the ceiling`() {
+        // 48K native: exhaust/offload 38K, compact 0.
+        val small = ContextUsage(37_999, 48_000, offloadThresholdTokens = 38_000)
+        assertEquals(ContextUsage.Tier.NORMAL, small.tier)
+        assertEquals(ContextUsage.Tier.WARNING,
+            ContextUsage(38_000, 48_000, offloadThresholdTokens = 38_000).tier)
+        assertEquals(ContextUsage.Tier.WARNING,
+            ContextUsage(47_999, 48_000, offloadThresholdTokens = 38_000).tier)
+        assertEquals(ContextUsage.Tier.CRITICAL,
+            ContextUsage(48_000, 48_000, offloadThresholdTokens = 38_000).tier)
+        // No lines at all (<32K): 90% warning, 100% critical.
+        assertEquals(ContextUsage.Tier.NORMAL, ContextUsage(14_399, 16_000).tier)
+        assertEquals(ContextUsage.Tier.WARNING, ContextUsage(14_400, 16_000).tier)
+        assertEquals(ContextUsage.Tier.CRITICAL, ContextUsage(16_000, 16_000).tier)
     }
 
     @Test
     fun `percent rounds rather than truncates`() {
-        // 69.6% must read "70%", not "69%" — truncation would show a figure
-        // that disagrees with the tier the same number produced.
-        val usage = ContextUsage(usedTokens = 69_600, windowTokens = 100_000)
+        // 69.6% must read "70%", not "69%".
+        val usage = capped(69_600)
         assertEquals(70, usage.percent)
-        assertEquals(ContextUsage.Tier.NORMAL, usage.tier)
+        assertEquals(ContextUsage.Tier.WARNING, usage.tier)
     }
 
     // ---- Missing / untrustworthy data -----------------------------------
@@ -325,17 +363,21 @@ class ContextUsageHintTest {
     // ---- [T-android-glow-threshold-only] Glow is a pure function of usage ---
 
     @Test
-    fun `glow tier depends only on the measurement crossing a threshold`() {
-        // The user's rule: "光晕消失的和改变的条件应该是在对应的阈值" — the glow
-        // turns on, changes and turns off at the thresholds and nowhere else.
-        // Since the glow renders `ContextUsage.from(...)?.tier`, pinning that
-        // mapping pins the glow.
-        val w = 32_000
-        assertEquals(ContextUsage.Tier.NORMAL, ContextUsage.from(22_000, w)!!.tier)   // 69%
-        assertEquals(ContextUsage.Tier.WARNING, ContextUsage.from(22_400, w)!!.tier)  // 70%
-        assertEquals(ContextUsage.Tier.WARNING, ContextUsage.from(25_000, w)!!.tier)  // 78%
-        assertEquals(ContextUsage.Tier.CRITICAL, ContextUsage.from(25_600, w)!!.tier) // 80%
-        assertEquals(ContextUsage.Tier.CRITICAL, ContextUsage.from(30_000, w)!!.tier) // 94%
+    fun `glow tier depends only on the measurement crossing a policy line`() {
+        // The glow renders the same tier the hint does, from the policy
+        // edges carried on the usage. 32K user cap: offload 20,800,
+        // compact 25,600.
+        val cap = com.openminis.app.data.ContextPolicy.forUserCap(32_000)
+        fun tier(used: Int) = ContextUsage.from(
+            used, 32_000,
+            offloadThresholdTokens = cap.offloadThreshold,
+            compactThresholdTokens = cap.compactThreshold,
+        )!!.tier
+        assertEquals(ContextUsage.Tier.NORMAL, tier(20_799))
+        assertEquals(ContextUsage.Tier.WARNING, tier(20_800))
+        assertEquals(ContextUsage.Tier.WARNING, tier(25_599))
+        assertEquals(ContextUsage.Tier.CRITICAL, tier(25_600))
+        assertEquals(ContextUsage.Tier.CRITICAL, tier(30_000))
     }
 
     @Test
@@ -362,13 +404,21 @@ class ContextUsageHintTest {
 
     @Test
     fun `changing the window alone moves the tier`() {
-        // Binding a group with a smaller context limit must repaint the glow
-        // even though the token count is unchanged — which is why the derived
-        // flow re-resolves the window on every emission.
-        // 25k is 19.5% of a 128k window but 78% of a 32k one.
-        assertEquals(ContextUsage.Tier.NORMAL, ContextUsage.from(25_000, 128_000)!!.tier)
-        assertEquals(ContextUsage.Tier.WARNING, ContextUsage.from(25_000, 32_000)!!.tier)
-        // ...and 27k crosses into critical on the smaller window (84%).
-        assertEquals(ContextUsage.Tier.CRITICAL, ContextUsage.from(27_000, 32_000)!!.tier)
+        // Binding a group with a smaller cap must repaint even though the
+        // token count is unchanged — the derived flow re-resolves the window
+        // AND the policy edges on every emission.
+        // 25k is under a 128K cap's offload line (83,200) but past a 32K
+        // cap's offload line (20,800), and 26k is past its compact line.
+        fun tier(used: Int, capWindow: Int): ContextUsage.Tier {
+            val cap = com.openminis.app.data.ContextPolicy.forUserCap(capWindow)
+            return ContextUsage.from(
+                used, capWindow,
+                offloadThresholdTokens = cap.offloadThreshold,
+                compactThresholdTokens = cap.compactThreshold,
+            )!!.tier
+        }
+        assertEquals(ContextUsage.Tier.NORMAL, tier(25_000, 128_000))
+        assertEquals(ContextUsage.Tier.WARNING, tier(25_000, 32_000))
+        assertEquals(ContextUsage.Tier.CRITICAL, tier(26_000, 32_000))
     }
 }

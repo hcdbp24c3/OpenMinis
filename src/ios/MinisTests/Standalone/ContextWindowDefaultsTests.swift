@@ -3,7 +3,7 @@
 // it: user override > models.dev / provider API > id heuristic.
 //
 // Why a wrong default is expensive rather than cosmetic: ContextPolicy derives
-// compactThreshold = window - 20K, so an underestimate makes the agent loop
+// compactThreshold at ~80% of the window, so an underestimate makes the loop
 // auto-compact constantly. Field report 2026-08-13 — `grok-4.6`, not yet in the
 // models.dev catalog, fell through to the generic 128K default, giving a 108K
 // threshold on a model with a 256K-2M window, and compacted 6 times in 47
@@ -76,7 +76,12 @@ struct Entry {
 }
 
 /// What ContextPolicy does with the answer — why an underestimate is expensive.
-func compactThreshold(_ window: Int) -> Int { max(0, window - 20_000) }
+/// Early-compact line, default reserve (native ≥64K).
+func compactThreshold(_ window: Int) -> Int {
+    let reserved = min(16_384, window / 4)
+    let headroom = min(65_536, max(8_192, Int(Double(window) * 0.10)))
+    return max(1, min(Int(Double(window) * 0.80), window - reserved - headroom))
+}
 
 func w(_ id: String) -> Int { Model(id: id, contextWindow: nil).contextWindowTokens }
 
@@ -100,11 +105,11 @@ for id in ["grok-3", "grok-3-mini", "grok-3-mini-fast", "grok-2", "grok-2-vision
     checkEq("\(id) → 131072 (the only 131K generation)", w(id), 131_072)
 }
 // The consequence the fix exists for.
-checkEq("the old 128K default gave a 108K compact threshold",
-        compactThreshold(128_000), 108_000)
-checkEq("…where 256K gives 236K", compactThreshold(256_000), 236_000)
-check("a grok-4.6 conversation is no longer compacted at 108K",
-      compactThreshold(w("grok-4.6")) > 108_000)
+checkEq("the old 128K default gave a 98,816 compact threshold",
+        compactThreshold(128_000), 98_816)
+checkEq("…where 256K gives 204,800", compactThreshold(256_000), 204_800)
+check("a grok-4.6 conversation is no longer compacted at 98,816",
+      compactThreshold(w("grok-4.6")) > 98_816)
 
 print("\n[2] Modern Claude is 1M, not 200K")
 

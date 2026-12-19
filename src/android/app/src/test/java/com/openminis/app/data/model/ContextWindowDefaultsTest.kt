@@ -12,7 +12,7 @@ import org.junit.Test
  * Two field reports, one mechanism. `LLMModel.contextWindowTokens` answers with
  * a declared `contextWindow` when there is one and otherwise runs an id
  * heuristic, and ContextPolicy turns whatever comes back into
- * `compactThreshold = window - 20_000`. So an UNDER-count does not merely
+ * `compactThreshold` at ~80% of the window. So an UNDER-count does not merely
  * mis-label a number in the Usage sheet — it makes the agent loop compact at a
  * fraction of the real capacity, which reads as "it keeps forgetting" and never
  * points at a context window.

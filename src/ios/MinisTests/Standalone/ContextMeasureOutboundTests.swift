@@ -165,11 +165,20 @@ func ratioAfterOverflow(current: Double, estimated: Int, requested: Int?, window
     return min(max(current, implied), calibrationRange.upperBound)
 }
 
-// MARK: - Port: ContextPolicy (≥128K tier + user cap) — ContextPolicy.swift
+// MARK: - Port: ContextPolicy (early-compact line + user cap) — ContextPolicy.swift
 
 enum CheckResult: String { case ok, needsCompact, exhausted }
 func policyCheck(_ tokens: Int, window: Int) -> CheckResult {
-    let compactThreshold = window >= 128_000 ? window - 20_000 : Int(Double(window) * 0.85)
+    // Native ≥64K: min(80%W, W − 16,384 reserve − scaled headroom);
+    // below that this port only ever judges user caps (80%).
+    let compactThreshold: Int
+    if window >= 64_000 {
+        let reserved = min(16_384, window / 4)
+        let headroom = min(65_536, max(8_192, Int(Double(window) * 0.10)))
+        compactThreshold = max(1, min(Int(Double(window) * 0.80), window - reserved - headroom))
+    } else {
+        compactThreshold = Int(Double(window) * 0.80)
+    }
     if tokens >= compactThreshold { return .needsCompact }
     if tokens >= window { return .needsCompact }
     return .ok
@@ -517,14 +526,14 @@ do {
     checkEq("…and the margin respects the ceiling", ratio(for: "x", known: [:], lastLearned: 2.9), 3.0)
     checkEq("a session with no usage at all stays at 1.0", ratio(for: "x", known: [:], lastLearned: nil), 1.0)
 
-    // The reported case: A (ratio 1.05) near its limit; switch to B whose
-    // tokenizer counts 30% more. Same history, same 128K window.
+    // The reported case: A (ratio 1.0) near its limit; switch to B whose
+    // tokenizer counts 36% more. Same history, same 128K window.
     let estimate = 95_000                                // outbound estimate incl. fixed
     let realOnB = Int(Double(estimate) * 1.36)          // 129,200 — over B's window
-    let oldJudged = Int(Double(estimate) * 1.05)        // A's count carried over: 99,750
+    let oldJudged = estimate                             // A's count carried over: 95,000
     checkEq("OLD: B judged by A's count → ok → sent over B's window", check(oldJudged), .ok)
     check("…which B rejects", realOnB > window)
-    let newJudged = calibrated(estimate, ratio: ratio(for: "B", known: ["A": 1.05], lastLearned: 1.05))
+    let newJudged = calibrated(estimate, ratio: ratio(for: "B", known: ["A": 1.0], lastLearned: 1.0))
     checkEq("NEW: the borrowed ratio's margin compacts first instead", check(newJudged), .needsCompact)
 }
 func check(_ t: Int) -> CheckResult { policyCheck(t, window: window) }

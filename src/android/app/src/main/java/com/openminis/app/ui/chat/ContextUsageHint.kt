@@ -36,6 +36,15 @@ internal data class ContextUsage(
      * 615.6k with an estimate and showed 99% against a 1M window.
      */
     val usedIsEstimate: Boolean = false,
+    /**
+     * [fork: early compact] The firing policy's own edges, copied from the
+     * same `currentContextPolicy()` instance the guards judge by — ring,
+     * dial, hint tier and sheet caption all read these, never a hardcoded
+     * percentage, so the displayed threshold cannot drift from the policy.
+     * 0 = that line does not exist for this tier (small native windows).
+     */
+    val offloadThresholdTokens: Int = 0,
+    val compactThresholdTokens: Int = 0,
 ) {
     val fraction: Double
         get() = if (windowTokens > 0) usedTokens.toDouble() / windowTokens.toDouble() else 0.0
@@ -55,10 +64,24 @@ internal data class ContextUsage(
         }
 
     val tier: Tier
-        get() = when {
-            fraction >= CRITICAL_FRACTION -> Tier.CRITICAL
-            fraction >= WARNING_FRACTION -> Tier.WARNING
-            else -> Tier.NORMAL
+        get() = contextPressureTier(
+            usedTokens, windowTokens, offloadThresholdTokens, compactThresholdTokens,
+        )
+
+    /** Compact line as a percent of the window, or null when there is none. */
+    val compactThresholdPercent: Double?
+        get() = if (compactThresholdTokens > 0 && windowTokens > 0) {
+            compactThresholdTokens * 100.0 / windowTokens
+        } else {
+            null
+        }
+
+    /** Tokens left until the compact line (0 once past it), or null. */
+    val tokensUntilCompact: Int?
+        get() = if (compactThresholdTokens > 0) {
+            (compactThresholdTokens - usedTokens).coerceAtLeast(0)
+        } else {
+            null
         }
 
     /**
@@ -67,19 +90,17 @@ internal data class ContextUsage(
      * it, and adding a band later cannot silently break that comparison.
      */
     internal enum class Tier(val rank: Int) {
-        /** Below 70%: no line, no glow. The feature is invisible here. */
+        /** Below the offload line: no hint line. The feature is invisible here. */
         NORMAL(0),
 
-        /** 70–80%: amber numbers, amber glow. */
+        /** At/above the offload line, below the compact line: amber. */
         WARNING(1),
 
-        /** 80%+: red numbers, red glow, breathing. */
+        /** At/above the compact line (or the window itself): red. */
         CRITICAL(2),
     }
 
     companion object {
-        const val WARNING_FRACTION = 0.70
-        const val CRITICAL_FRACTION = 0.80
 
         /**
          * Build a usage from raw numbers, or null when there is nothing
@@ -96,6 +117,8 @@ internal data class ContextUsage(
             isUserCap: Boolean = false,
             modelWindowTokens: Int? = null,
             usedIsEstimate: Boolean = false,
+            offloadThresholdTokens: Int = 0,
+            compactThresholdTokens: Int = 0,
         ): ContextUsage? {
             if (usedTokens <= 0) return null
             if (windowTokens == null || windowTokens <= 0) return null
@@ -105,9 +128,41 @@ internal data class ContextUsage(
                 isUserCap = isUserCap,
                 modelWindowTokens = modelWindowTokens?.takeIf { it > 0 } ?: windowTokens,
                 usedIsEstimate = usedIsEstimate,
+                offloadThresholdTokens = offloadThresholdTokens,
+                compactThresholdTokens = compactThresholdTokens,
             )
         }
     }
+}
+
+/**
+ * [fork: early compact] The one pressure classification behind the hint
+ * tier, the composer ring band and the sheet dial: green/normal below the
+ * policy's offload line, yellow/warning from there to its compact line,
+ * red/critical at/above the compact line.
+ *
+ * Tiers with no compact line (small native windows, compact = 0) tell the
+ * truth too: yellow at the offload/exhaust line (90% of the window when
+ * there is no offload line either, matching `ContextPolicy.check`'s
+ * exhausted line), red only at/above the window itself — where check()
+ * reports exhausted or compacts past the ceiling.
+ */
+internal fun contextPressureTier(
+    usedTokens: Int,
+    windowTokens: Int,
+    offloadThresholdTokens: Int,
+    compactThresholdTokens: Int,
+): ContextUsage.Tier = when {
+    compactThresholdTokens > 0 && usedTokens >= compactThresholdTokens ->
+        ContextUsage.Tier.CRITICAL
+    compactThresholdTokens <= 0 && windowTokens > 0 && usedTokens >= windowTokens ->
+        ContextUsage.Tier.CRITICAL
+    offloadThresholdTokens > 0 && usedTokens >= offloadThresholdTokens ->
+        ContextUsage.Tier.WARNING
+    offloadThresholdTokens <= 0 && compactThresholdTokens <= 0 &&
+        windowTokens > 0 && usedTokens >= windowTokens * 9 / 10 ->
+        ContextUsage.Tier.WARNING
+    else -> ContextUsage.Tier.NORMAL
 }
 
 /**

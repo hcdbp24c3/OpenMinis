@@ -84,13 +84,16 @@ internal object ContextTrimPlanner {
      * (fixed + 0.9 x usable), which sits a tenth of the usable space below
      * [Watermarks.hard].
      *
-     * The line alone leaves no margin, or is past the hard watermark:
-     *  - a capped group compacts at 85% of its window and the output reserve
-     *    is 15%, so line == hard (128K: both 108,800);
-     *  - a native window of 128K or more compacts at window - 20K, which is
-     *    ABOVE hard (1M: line 980,000, hard 850,000 or higher) - the ladder
-     *    did nothing until the request no longer left room for the answer.
+     * The line alone can leave no margin, or sit past the hard watermark:
+     *  - [fork: early compact] the policy line is now 80% of the window (or
+     *    lower), so on common sizes it is at/below the watermark trigger and
+     *    decides; a large output reserve can still pull hard below it;
+     *  - a capped group compacts at 80% of its cap while the reserve is 15%,
+     *    so the line sits just under hard.
      * A lower line still wins; no line (small windows) uses the watermark.
+     * Note the ladder may therefore re-plan (and, on escalation, compact)
+     * somewhat below the displayed compact line when the watermark trigger
+     * is the lower of the two — collapse is cheaper than a summary.
      */
     fun trigger(policyLine: Int?, watermarks: Watermarks): Int =
         policyLine?.takeIf { it > 0 }?.let { minOf(it, watermarks.trigger) } ?: watermarks.trigger

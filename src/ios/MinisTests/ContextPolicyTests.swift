@@ -34,43 +34,44 @@ final class ContextPolicyTests: XCTestCase {
 
     func testTier_exactly64K() {
         let policy = ContextPolicy(contextWindow: 64_000)
-        XCTAssertEqual(policy.offloadThreshold, 44_000, "64K: offload at remaining ≤ 20K")
-        XCTAssertEqual(policy.offloadTarget, 34_000)
-        XCTAssertEqual(policy.compactThreshold, 54_000, "64K: compact at remaining ≤ 10K")
+        // [fork: early compact] reserved 16,384 clamps to 16K, headroom 8,192.
+        XCTAssertEqual(policy.offloadThreshold, 35_712)
+        XCTAssertEqual(policy.offloadTarget, 32_000)
+        XCTAssertEqual(policy.compactThreshold, 39_808)
         XCTAssertFalse(policy.exhaustedOnly)
         XCTAssertTrue(policy.manualCompactAllowed)
     }
 
     func testTier_100K() {
         let policy = ContextPolicy(contextWindow: 100_000)
-        XCTAssertEqual(policy.offloadThreshold, 80_000)
-        XCTAssertEqual(policy.offloadTarget, 70_000)
-        XCTAssertEqual(policy.compactThreshold, 90_000)
+        XCTAssertEqual(policy.offloadThreshold, 68_616)
+        XCTAssertEqual(policy.offloadTarget, 50_000)
+        XCTAssertEqual(policy.compactThreshold, 73_616)
         XCTAssertFalse(policy.exhaustedOnly)
     }
 
     func testTier_exactly128K() {
         let policy = ContextPolicy(contextWindow: 128_000)
-        XCTAssertEqual(policy.offloadThreshold, 88_000, "128K: offload at remaining ≤ 40K")
-        XCTAssertEqual(policy.offloadTarget, 68_000)
-        XCTAssertEqual(policy.compactThreshold, 108_000, "128K: compact at remaining ≤ 20K")
+        XCTAssertEqual(policy.offloadThreshold, 89_600, "128K: offload at 70%")
+        XCTAssertEqual(policy.offloadTarget, 64_000)
+        XCTAssertEqual(policy.compactThreshold, 98_816, "128K: compact at 77.2%")
         XCTAssertFalse(policy.exhaustedOnly)
     }
 
     func testTier_200K() {
         let policy = ContextPolicy(contextWindow: 200_000)
-        XCTAssertEqual(policy.offloadThreshold, 160_000)
-        XCTAssertEqual(policy.offloadTarget, 140_000)
-        XCTAssertEqual(policy.compactThreshold, 180_000)
+        XCTAssertEqual(policy.offloadThreshold, 140_000)
+        XCTAssertEqual(policy.offloadTarget, 100_000)
+        XCTAssertEqual(policy.compactThreshold, 160_000)
         XCTAssertFalse(policy.exhaustedOnly)
         XCTAssertTrue(policy.manualCompactAllowed)
     }
 
     func testTier_1M() {
         let policy = ContextPolicy(contextWindow: 1_000_000)
-        XCTAssertEqual(policy.offloadThreshold, 960_000)
-        XCTAssertEqual(policy.offloadTarget, 940_000)
-        XCTAssertEqual(policy.compactThreshold, 980_000)
+        XCTAssertEqual(policy.offloadThreshold, 700_000)
+        XCTAssertEqual(policy.offloadTarget, 500_000)
+        XCTAssertEqual(policy.compactThreshold, 800_000)
     }
 
     // MARK: - Boundary: Tier Edges
@@ -91,8 +92,8 @@ final class ContextPolicyTests: XCTestCase {
 
     func testBoundary_127999() {
         let policy = ContextPolicy(contextWindow: 127_999)
-        XCTAssertEqual(policy.offloadThreshold, 107_999)
-        XCTAssertEqual(policy.compactThreshold, 117_999)
+        XCTAssertEqual(policy.offloadThreshold, 89_599)
+        XCTAssertEqual(policy.compactThreshold, 98_816)
         XCTAssertFalse(policy.exhaustedOnly)
     }
 
@@ -114,7 +115,7 @@ final class ContextPolicyTests: XCTestCase {
     func testCheck_justBelowCompact_128Kplus() {
         let w = 200_000
         let policy = ContextPolicy(contextWindow: w)
-        XCTAssertEqual(policy.check(estimatedTokens: 179_999, contextWindow: w), .ok)
+        XCTAssertEqual(policy.check(estimatedTokens: 159_999, contextWindow: w), .ok)
     }
 
     func testCheck_exhausted_below32K() {
@@ -149,11 +150,9 @@ final class ContextPolicyTests: XCTestCase {
     func testCheck_64_128K_offloadZoneDoesNotTriggerCompact() {
         let w = 100_000
         let policy = ContextPolicy(contextWindow: w)
-        // offloadThreshold = 80K, compactThreshold = 90K
-        // At 85K: above offload, below compact → check returns .ok
-        XCTAssertEqual(policy.check(estimatedTokens: 85_000, contextWindow: w), .ok)
-        // At 90K: hits compact
-        XCTAssertEqual(policy.check(estimatedTokens: 90_000, contextWindow: w), .needsCompact)
+        // offloadThreshold = 68,616, compactThreshold = 73,616
+        XCTAssertEqual(policy.check(estimatedTokens: 70_000, contextWindow: w), .ok)
+        XCTAssertEqual(policy.check(estimatedTokens: 73_616, contextWindow: w), .needsCompact)
     }
 
     func testCheck_neverReturnsExhausted_for64Kplus() {
@@ -182,8 +181,8 @@ final class ContextPolicyTests: XCTestCase {
 
     func testShouldOffload_triggers_128Kplus() {
         let policy = ContextPolicy(contextWindow: 200_000)
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 159_999))
-        XCTAssertTrue(policy.shouldOffload(estimatedTokens: 160_000))
+        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 139_999))
+        XCTAssertTrue(policy.shouldOffload(estimatedTokens: 140_000))
     }
 
     // MARK: - Hysteresis: Offload threshold → target gap prevents re-trigger
@@ -201,19 +200,19 @@ final class ContextPolicyTests: XCTestCase {
     func testOffloadHysteresis_64_128K() {
         let w = 100_000
         let policy = ContextPolicy(contextWindow: w)
-        // Gap = 10K
+        // Gap = offload 68,616 − retain target 50,000 = 18,616
         XCTAssertFalse(policy.shouldOffload(estimatedTokens: policy.offloadTarget))
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 9_999))
-        XCTAssertTrue(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 10_000))
+        XCTAssertFalse(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 18_615))
+        XCTAssertTrue(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 18_616))
     }
 
     func testOffloadHysteresis_128Kplus() {
         let w = 200_000
         let policy = ContextPolicy(contextWindow: w)
-        // Gap = 20K
+        // Gap = offload 140K − retain target 100K = 40K
         XCTAssertFalse(policy.shouldOffload(estimatedTokens: policy.offloadTarget))
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 19_999))
-        XCTAssertTrue(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 20_000))
+        XCTAssertFalse(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 39_999))
+        XCTAssertTrue(policy.shouldOffload(estimatedTokens: policy.offloadTarget + 40_000))
     }
 
     // MARK: - Compact after compact: summary still within threshold
@@ -222,17 +221,16 @@ final class ContextPolicyTests: XCTestCase {
         let w = 200_000
         let policy = ContextPolicy(contextWindow: w)
         // After compact, summary ~10K + kept messages ~20K = ~30K total
-        // compactThreshold = 180K — way above, so no re-trigger
+        // compactThreshold = 160K — way above, so no re-trigger
         XCTAssertEqual(policy.check(estimatedTokens: 30_000, contextWindow: w), .ok)
     }
 
     func testCompactNotRetriggered_evenLargeSummary() {
         let w = 128_000
         let policy = ContextPolicy(contextWindow: w)
-        // compactThreshold = 108K
-        XCTAssertEqual(policy.check(estimatedTokens: 100_000, contextWindow: w), .ok)
-        // Only re-triggers at 108K
-        XCTAssertEqual(policy.check(estimatedTokens: 108_000, contextWindow: w), .needsCompact)
+        // compactThreshold = 98,816
+        XCTAssertEqual(policy.check(estimatedTokens: 90_000, contextWindow: w), .ok)
+        XCTAssertEqual(policy.check(estimatedTokens: 98_816, contextWindow: w), .needsCompact)
     }
 
     // MARK: - Repeated Offload Protection (full scenario)
@@ -240,40 +238,26 @@ final class ContextPolicyTests: XCTestCase {
     func testRepeatedOffload_doesNotOscillate() {
         let w = 200_000
         let policy = ContextPolicy(contextWindow: w)
-        // offloadThreshold = 160K, offloadTarget = 140K
+        // offloadThreshold = 140K, offloadTarget (retain) = 100K
 
-        // Tokens at 165K → triggers offload
-        XCTAssertTrue(policy.shouldOffload(estimatedTokens: 165_000))
-
-        // After offload reduces to target (140K)
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 140_000))
-
-        // Model generates ~5K more tokens per iteration
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 145_000))
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 150_000))
-        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 155_000))
-
-        // Only re-triggers once gap is fully consumed
-        XCTAssertTrue(policy.shouldOffload(estimatedTokens: 160_000))
+        XCTAssertTrue(policy.shouldOffload(estimatedTokens: 145_000))
+        // After offloading to the retain target (100K)
+        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 100_000))
+        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 120_000))
+        XCTAssertFalse(policy.shouldOffload(estimatedTokens: 139_999))
+        // Only re-triggers once the gap is fully consumed
+        XCTAssertTrue(policy.shouldOffload(estimatedTokens: 140_000))
     }
 
     func testRepeatedCompact_doesNotOscillate() {
         let w = 200_000
         let policy = ContextPolicy(contextWindow: w)
-        // compactThreshold = 180K
-
-        // At 185K → triggers compact
-        XCTAssertEqual(policy.check(estimatedTokens: 185_000, contextWindow: w), .needsCompact)
-
-        // After compact, summary + kept messages ~40K
+        // compactThreshold = 160K (80%)
+        XCTAssertEqual(policy.check(estimatedTokens: 165_000, contextWindow: w), .needsCompact)
+        // After compact, summary + kept messages ~40K (retain target 100K)
         XCTAssertEqual(policy.check(estimatedTokens: 40_000, contextWindow: w), .ok)
-
-        // Growth to 100K, still fine
-        XCTAssertEqual(policy.check(estimatedTokens: 100_000, contextWindow: w), .ok)
-
-        // Only re-triggers at 180K again
-        XCTAssertEqual(policy.check(estimatedTokens: 179_999, contextWindow: w), .ok)
-        XCTAssertEqual(policy.check(estimatedTokens: 180_000, contextWindow: w), .needsCompact)
+        XCTAssertEqual(policy.check(estimatedTokens: 159_999, contextWindow: w), .ok)
+        XCTAssertEqual(policy.check(estimatedTokens: 160_000, contextWindow: w), .needsCompact)
     }
 
     // MARK: - End-to-End: simulated token counts → policy decisions
@@ -289,7 +273,7 @@ final class ContextPolicyTests: XCTestCase {
     func testEndToEnd_128K_triggersOffloadNotCompact() {
         let w = 128_000
         let policy = ContextPolicy(contextWindow: w)
-        // 92K: above offload (88K), below compact (108K)
+        // 92K: above offload (89,600), below compact (98,816)
         let tokens = 92_000
         XCTAssertTrue(policy.shouldOffload(estimatedTokens: tokens))
         XCTAssertEqual(policy.check(estimatedTokens: tokens, contextWindow: w), .ok,
@@ -344,13 +328,13 @@ final class ContextPolicyTests: XCTestCase {
     /// ran past the cap with no compaction and no block.
     func testUserCap_32K_autoCompactIsAvailable() {
         let policy = ContextPolicy(contextWindow: 32_000, isUserCap: true)
-        XCTAssertEqual(policy.compactThreshold, 27_200, "85% of 32K")
-        XCTAssertEqual(policy.offloadThreshold, 22_400, "70% of 32K")
-        XCTAssertEqual(policy.offloadTarget, 17_600, "55% of 32K")
+        XCTAssertEqual(policy.compactThreshold, 25_600, "80% of 32K")
+        XCTAssertEqual(policy.offloadThreshold, 20_800, "65% of 32K")
+        XCTAssertEqual(policy.offloadTarget, 16_000, "50% of 32K")
         XCTAssertFalse(policy.exhaustedOnly)
         XCTAssertTrue(policy.manualCompactAllowed)
-        XCTAssertEqual(policy.check(estimatedTokens: 27_200, contextWindow: 32_000), .needsCompact)
-        XCTAssertEqual(policy.check(estimatedTokens: 27_199, contextWindow: 32_000), .ok)
+        XCTAssertEqual(policy.check(estimatedTokens: 25_600, contextWindow: 32_000), .needsCompact)
+        XCTAssertEqual(policy.check(estimatedTokens: 25_599, contextWindow: 32_000), .ok)
     }
 
     /// Same window, but as a model's NATIVE size — the old tier must be intact,
@@ -363,8 +347,8 @@ final class ContextPolicyTests: XCTestCase {
 
     func testUserCap_128K_proportional() {
         let policy = ContextPolicy(contextWindow: 128_000, isUserCap: true)
-        XCTAssertEqual(policy.compactThreshold, 108_800, "85% of 128K")
-        XCTAssertEqual(policy.check(estimatedTokens: 108_800, contextWindow: 128_000), .needsCompact)
+        XCTAssertEqual(policy.compactThreshold, 102_400, "80% of 128K")
+        XCTAssertEqual(policy.check(estimatedTokens: 102_400, contextWindow: 128_000), .needsCompact)
     }
 
     /// The screenshot case: 138.8k used against a 128k cap = 108%.
@@ -399,6 +383,6 @@ final class ContextPolicyTests: XCTestCase {
         let policy = ContextPolicy(contextWindow: 200_000)
         XCTAssertEqual(policy.check(estimatedTokens: 180_000, contextWindow: 200_000), .needsCompact)
         XCTAssertEqual(policy.check(estimatedTokens: 250_000, contextWindow: 200_000), .needsCompact)
-        XCTAssertEqual(policy.check(estimatedTokens: 179_999, contextWindow: 200_000), .ok)
+        XCTAssertEqual(policy.check(estimatedTokens: 159_999, contextWindow: 200_000), .ok)
     }
 }

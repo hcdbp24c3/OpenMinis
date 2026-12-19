@@ -42,6 +42,29 @@ class WarmUpTrimUndecidedTest {
             warmUpBudget(window = 100_000, compactThreshold = 0, ratio = 1.0, fixedTokens = 3_000))
     }
 
+    @Test
+    fun `budget is sized against the retain target, hard-capped by the compact line`() {
+        // [fork: early compact] 1M native: line 800K, retain target 500K.
+        // The warm-up budget follows the TARGET, so summary + warm-up +
+        // kept tail land under the 700K offload line with hysteresis to
+        // spare instead of just under the compact line.
+        assertEquals(500_000 - 21_000,
+            warmUpBudget(window = 1_000_000, compactThreshold = 800_000, ratio = 1.0,
+                fixedTokens = 21_000, retainTargetTokens = 500_000))
+        // Ratio applies to the target the same way it did to the line.
+        assertEquals((500_000 / 1.25).toInt() - 21_000,
+            warmUpBudget(window = 1_000_000, compactThreshold = 800_000, ratio = 1.25,
+                fixedTokens = 21_000, retainTargetTokens = 500_000))
+        // A target above the line never loosens the hard cap.
+        assertEquals(85_000 - 3_000,
+            warmUpBudget(window = 100_000, compactThreshold = 85_000, ratio = 1.0,
+                fixedTokens = 3_000, retainTargetTokens = 95_000))
+        // Tiny tier (target 0) keeps the line-based budget.
+        assertEquals(16_000 - 3_000,
+            warmUpBudget(window = 16_000, compactThreshold = 0, ratio = 1.0,
+                fixedTokens = 3_000, retainTargetTokens = 0))
+    }
+
     private val vm by lazy { ProductionSources.read("ui/chat/ChatViewModel.kt") }
 
     @Test
@@ -53,7 +76,7 @@ class WarmUpTrimUndecidedTest {
         assertTrue("returns a WarmUpTrim", trim.contains("): WarmUpTrim {"))
         assertTrue("no budget → undecided", trim.contains(") ?: return WarmUpTrim(warmUp, decided = false)"))
         assertTrue("budget comes from the tested function", trim.contains("val budget = warmUpBudget("))
-        assertTrue(vm.contains("private fun currentWarmUpBudget(): Int? = warmUpBudget(\n        window = effectiveContextWindowTokens(),"))
+        assertTrue(vm.contains("retainTargetTokens = policy?.offloadTarget,"))
         assertTrue(vm.contains("warmUpBudget = ::currentWarmUpBudget,"))
         assertFalse("no early return that would read as decided without a budget",
             trim.contains("?: return warmUp\n"))

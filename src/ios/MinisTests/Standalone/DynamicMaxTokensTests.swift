@@ -10,7 +10,7 @@
 //     1024-token request by the floor and sent anyway (the 108%-over case);
 //   * capacity is judged by max(local estimate, API-reported input) on EVERY
 //     iteration of a tool loop, not only at the send entry point;
-//   * a user cap on a large model triggers proportional compaction (85%).
+//   * a user cap on a large model triggers proportional compaction (80%).
 //
 // Ports:
 //   * ContextPolicy            — src/ios/Agent/Chat/ContextPolicy.swift (verbatim)
@@ -62,11 +62,11 @@ struct ContextPolicy {
     let exhaustedOnly: Bool
     let manualCompactAllowed: Bool
 
-    init(contextWindow: Int, isUserCap: Bool = false) {
+    init(contextWindow: Int, isUserCap: Bool = false, reservedOutputTokens: Int = 16_384) {
         if isUserCap {
-            offloadThreshold = Int(Double(contextWindow) * 0.70)
-            offloadTarget = Int(Double(contextWindow) * 0.55)
-            compactThreshold = Int(Double(contextWindow) * 0.85)
+            offloadThreshold = Int(Double(contextWindow) * 0.65)
+            offloadTarget = Int(Double(contextWindow) * 0.50)
+            compactThreshold = Int(Double(contextWindow) * 0.80)
             exhaustedOnly = false
             manualCompactAllowed = true
             return
@@ -77,12 +77,16 @@ struct ContextPolicy {
         } else if contextWindow < 64_000 {
             offloadThreshold = contextWindow - 10_000; offloadTarget = contextWindow - 15_000
             compactThreshold = 0; exhaustedOnly = true; manualCompactAllowed = true
-        } else if contextWindow < 128_000 {
-            offloadThreshold = contextWindow - 20_000; offloadTarget = contextWindow - 30_000
-            compactThreshold = contextWindow - 10_000; exhaustedOnly = false; manualCompactAllowed = true
         } else {
-            offloadThreshold = contextWindow - 40_000; offloadTarget = contextWindow - 60_000
-            compactThreshold = contextWindow - 20_000; exhaustedOnly = false; manualCompactAllowed = true
+            let reserved = min(max(reservedOutputTokens, 0), contextWindow / 4)
+            let headroom = min(65_536, max(8_192, Int(Double(contextWindow) * 0.10)))
+            let compact = max(1, min(Int(Double(contextWindow) * 0.80),
+                                     contextWindow - reserved - headroom))
+            compactThreshold = compact
+            offloadThreshold = max(0, min(Int(Double(contextWindow) * 0.70),
+                                          compact - max(4_096, Int(Double(contextWindow) * 0.05))))
+            offloadTarget = Int(Double(contextWindow) * 0.50)
+            exhaustedOnly = false; manualCompactAllowed = true
         }
     }
 
@@ -194,14 +198,14 @@ do {
 
 print("▶️  2. estimate 60k, API-reported 120k → judged at 120k")
 do {
-    checkEq("calibration from a 120k report crosses the 108k line", checkContext(window: 128_000, isUserCap: false, estimated: 60_000, apiReported: 120_000), .needsCompact)
+    checkEq("calibration from a 120k report crosses the 98.8k line", checkContext(window: 128_000, isUserCap: false, estimated: 60_000, apiReported: 120_000), .needsCompact)
     checkEq("the estimate alone would have said ok (the pre-fix failure)", checkContext(window: 128_000, isUserCap: false, estimated: 60_000, apiReported: 0), .ok)
     checkEq("a fresh session (api 0) still uses the estimate", checkContext(window: 128_000, isUserCap: false, estimated: 110_000, apiReported: 0), .needsCompact)
     checkEq("API-reported input feeds the clamp too",
             dynamicMaxTokens(modelMaxOutput: 16_384, providerDefault: 8192, contextWindow: 128_000, lastContextTokens: 120_000, estimated: 60_000).value, 8_000)
 }
 
-print("▶️  3. the 5th tool round crosses 85% of a user cap → in-loop compaction")
+print("▶️  3. the 5th tool round crosses 80% of a user cap → in-loop compaction")
 do {
     // Harness of the in-loop switch: re-evaluate the policy each iteration,
     // compact in place at most maxInLoopCompactions times, never reset turns.
@@ -229,27 +233,27 @@ do {
     }
     var loop = Loop()
     for n in 1...6 { loop.round(n, grow: 17_000) }
-    checkEq("compaction fired exactly once, at round 5 (85k ≥ 85%)", loop.compactedAtRound, [5])
+    checkEq("compaction fired exactly once, at round 5 (85k ≥ 80%)", loop.compactedAtRound, [5])
     check("rounds 1–4 stayed under the line", !loop.compactedAtRound.contains(where: { $0 < 5 }))
     // Keep growing: the cap bounds how many in-loop compactions one turn may do.
     for n in 7...40 { loop.round(n, grow: 17_000) }
     checkEq("in-loop compactions are capped", loop.compactionsThisLoop, Loop.maxInLoopCompactions)
 }
 
-print("▶️  4. a 1M model capped at 32k → needsCompact at 27.2k")
+print("▶️  4. a 1M model capped at 32k → needsCompact at 25.6k")
 do {
     let r = resolvedContextWindow(native: 1_000_000, override: 32_000)
     checkEq("the cap binds", r.window, 32_000)
     check("…and is flagged as a user cap", r.isUserCap)
     let policy = ContextPolicy(contextWindow: r.window, isUserCap: r.isUserCap)
-    checkEq("compact threshold is 85%", policy.compactThreshold, 27_200)
-    checkEq("offload threshold is 70%", policy.offloadThreshold, 22_400)
+    checkEq("compact threshold is 80%", policy.compactThreshold, 25_600)
+    checkEq("offload threshold is 65%", policy.offloadThreshold, 20_800)
     check("auto-compact stays available under a small cap", !policy.exhaustedOnly && policy.manualCompactAllowed)
-    checkEq("just under the line is ok", checkContext(window: r.window, isUserCap: r.isUserCap, estimated: 27_199, apiReported: 0), .ok)
-    checkEq("on the line compacts", checkContext(window: r.window, isUserCap: r.isUserCap, estimated: 27_200, apiReported: 0), .needsCompact)
+    checkEq("just under the line is ok", checkContext(window: r.window, isUserCap: r.isUserCap, estimated: 25_599, apiReported: 0), .ok)
+    checkEq("on the line compacts", checkContext(window: r.window, isUserCap: r.isUserCap, estimated: 25_600, apiReported: 0), .needsCompact)
     // The same 32k treated as a NATIVE window would refuse to auto-compact —
     // that is the difference isUserCap exists to express.
-    checkEq("a native 32k window would be exhausted-only", checkContext(window: 32_000, isUserCap: false, estimated: 27_200, apiReported: 0), .exhausted)
+    checkEq("a native 32k window would be exhausted-only", checkContext(window: 32_000, isUserCap: false, estimated: 25_600, apiReported: 0), .exhausted)
 }
 
 print("▶️  5. resolvedContextWindow edge cases")
@@ -294,7 +298,7 @@ do {
               && vm.contains("var inLoopVerdict = checkContextBeforeSend(site: \"in-loop\")")
               && vm.contains("switch inLoopVerdict {"))
         check("in-loop compaction is capped at 3", vm.contains("static let maxInLoopCompactions = 3"))
-        check("user cap → proportional 85%", policy.contains("compactThreshold = Int(Double(contextWindow) * 0.85)"))
+        check("user cap → proportional 80%", policy.contains("compactThreshold = Int(Double(contextWindow) * 0.80)"))
         check("hard stop at the ceiling", policy.contains("if contextWindow > 0, estimatedTokens >= contextWindow {"))
     }
 }

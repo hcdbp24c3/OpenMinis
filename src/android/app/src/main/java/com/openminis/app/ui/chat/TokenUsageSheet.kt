@@ -64,9 +64,11 @@ fun TokenUsageSheet(
     val liveUsage by viewModel.contextUsage.collectAsState()
     val compacting by viewModel.isCompacting.collectAsState()
     val streaming by viewModel.isStreaming.collectAsState()
-    val maxOutput = remember { viewModel.currentModelMaxOutputTokens }
+    // [fork: early compact] Not remember-frozen: a model/group switch while
+    // the sheet is open must move the threshold and max-output figures with
+    // it. The compact line itself comes from the live usage's policy edges.
+    val maxOutput = viewModel.currentModelMaxOutputTokens
     val thinking = remember { viewModel.thinkingInfo() }
-    val compactThreshold = remember { viewModel.contextCompactThreshold() }
 
     LaunchedEffect(Unit) {
         stats = viewModel.loadSessionTokenStats()
@@ -109,7 +111,7 @@ fun TokenUsageSheet(
                             val fraction = (usage?.fraction ?: 0.0).coerceIn(0.0, 1.0).toFloat()
                             if (fraction > 0f) {
                                 drawArc(
-                                    color = contextRingBandColor(contextRingBand(usage?.fraction ?: 0.0)),
+                                    color = contextRingBandColor(contextRingBand(usage)),
                                     startAngle = -90f, sweepAngle = 360f * fraction, useCenter = false,
                                     topLeft = Offset(inset, inset), size = arcSize,
                                     style = Stroke(width = stroke, cap = StrokeCap.Round),
@@ -121,7 +123,7 @@ fun TokenUsageSheet(
                                 text = usage?.let { "${it.displayPercent}%" } ?: "–",
                                 fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
                                 color = if (usage != null) {
-                                    contextRingBandColor(contextRingBand(usage.fraction))
+                                    contextRingBandColor(contextRingBand(usage))
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 },
@@ -359,19 +361,38 @@ fun TokenUsageSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
+                // [fork: early compact] Exact policy line, from the same
+                // edges the ring bands use: "Auto-compacts at 800k tokens
+                // (80% of window, 184.4k left)" plus the offload line.
+                // No compact line (small native tier) says so truthfully
+                // and names the exhaust/offload line instead when it has one.
                 Text(
-                    text = if (compactThreshold > 0 && usage != null) {
-                        stringResource(
+                    text = when {
+                        usage != null && usage.compactThresholdTokens > 0 -> stringResource(
                             R.string.token_usage_compact_at,
-                            TokenCountFormatter.short(compactThreshold.toLong()),
-                            TokenCountFormatter.short((compactThreshold - used).coerceAtLeast(0)),
+                            TokenCountFormatter.short(usage.compactThresholdTokens.toLong()),
+                            formatThresholdPercent(usage.compactThresholdPercent ?: 0.0),
+                            TokenCountFormatter.short((usage.tokensUntilCompact ?: 0).toLong()),
                         )
-                    } else {
-                        stringResource(R.string.token_usage_compact_none)
+                        usage != null && usage.offloadThresholdTokens > 0 -> stringResource(
+                            R.string.token_usage_compact_none_offload_at,
+                            TokenCountFormatter.short(usage.offloadThresholdTokens.toLong()),
+                        )
+                        else -> stringResource(R.string.token_usage_compact_none)
                     },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (usage != null && usage.compactThresholdTokens > 0 && usage.offloadThresholdTokens > 0) {
+                    Text(
+                        text = stringResource(
+                            R.string.token_usage_offload_at,
+                            TokenCountFormatter.short(usage.offloadThresholdTokens.toLong()),
+                        ),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 val enabled = !compacting && !streaming
                 Text(
@@ -469,3 +490,11 @@ private fun sliceLabel(kind: ContextBreakdown.Kind): Int = when (kind) {
 
 private fun formatExactTokens(n: Long): String =
     String.format(java.util.Locale.US, "%,d", n)
+
+/** "80%" for a whole percent, "77.2%" otherwise — the caption's exact share. */
+internal fun formatThresholdPercent(percent: Double): String =
+    if (percent % 1.0 == 0.0) {
+        "${percent.toInt()}%"
+    } else {
+        String.format(java.util.Locale.US, "%.1f%%", percent)
+    }

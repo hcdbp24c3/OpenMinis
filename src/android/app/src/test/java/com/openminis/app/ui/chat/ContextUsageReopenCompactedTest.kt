@@ -86,8 +86,13 @@ class ContextUsageReopenCompactedTest {
         // and the compacted one below it: the glow on reopen must follow the
         // compacted figure.
         val window = full * 100 / 75
-        assertEquals(ContextUsage.Tier.WARNING, ContextUsage.from(full, window)!!.tier)
-        assertEquals(ContextUsage.Tier.NORMAL, ContextUsage.from(compacted, window)!!.tier)
+        fun tier(used: Int) = ContextUsage.from(
+            used, window,
+            offloadThresholdTokens = window * 70 / 100,
+            compactThresholdTokens = window * 80 / 100,
+        )!!.tier
+        assertEquals(ContextUsage.Tier.WARNING, tier(full))
+        assertEquals(ContextUsage.Tier.NORMAL, tier(compacted))
     }
 
     @Test fun `an uncompacted session is measured exactly as before`() {

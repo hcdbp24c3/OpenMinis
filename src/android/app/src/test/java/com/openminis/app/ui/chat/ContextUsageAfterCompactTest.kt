@@ -65,8 +65,15 @@ class ContextUsageAfterCompactTest {
 
     @Test
     fun `the reported figure is the post-compaction size`() {
-        val before = ContextUsage.from(usedTokens = 170_000, windowTokens = 200_000)!!
-        val after = ContextUsage.from(usedTokens = 40_000, windowTokens = 200_000)!!
+        // 200K native policy edges: offload 140K, compact 160K.
+        val policy = com.openminis.app.data.ContextPolicy.forContextWindow(200_000)
+        fun usage(used: Int) = ContextUsage.from(
+            usedTokens = used, windowTokens = 200_000,
+            offloadThresholdTokens = policy.offloadThreshold,
+            compactThresholdTokens = policy.compactThreshold,
+        )!!
+        val before = usage(170_000)
+        val after = usage(40_000)
         assertEquals(ContextUsage.Tier.CRITICAL, before.tier)
         assertEquals(ContextUsage.Tier.NORMAL, after.tier)
         assertEquals(20, after.percent)

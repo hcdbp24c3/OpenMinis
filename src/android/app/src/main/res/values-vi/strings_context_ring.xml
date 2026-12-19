@@ -29,8 +29,10 @@
     <string name="token_usage_fresh_input">Input mới</string>
     <string name="token_usage_requests">Số request</string>
     <string name="token_usage_unavailable">Không có dữ liệu</string>
-    <string name="token_usage_compact_at">Tự nén ở khoảng %1$s (còn %2$s)</string>
+    <string name="token_usage_compact_at">Tự nén ở %1$s token (%2$s của window, còn %3$s)</string>
     <string name="token_usage_compact_none">Window này không có ngưỡng tự nén</string>
+    <string name="token_usage_compact_none_offload_at">Window này không có ngưỡng tự nén; context cạn ở %1$s token</string>
+    <string name="token_usage_offload_at">Kết quả tool được offload từ %1$s token</string>
     <string name="token_usage_compact_streaming">Chờ trả lời hiện tại xong đã</string>
     <string name="token_usage_used_of">Đã dùng %1$s / %2$s token</string>
 </resources>
