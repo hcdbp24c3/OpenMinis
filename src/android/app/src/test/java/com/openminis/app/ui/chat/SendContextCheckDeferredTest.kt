@@ -79,7 +79,8 @@ class SendContextCheckDeferredTest {
         // [FIX-261125-37] The argument memos also carry the notes for the result.
         assertTrue(transform.contains("memos(offloader).shrinkArgs.get(out) { shortenArgs(it, SHRINK_CHARS, offloader) }"))
         assertTrue(transform.contains("memos(offloader).skeletonArgs.get(out) { shortenArgs(it, SKELETON_CHARS, offloader) }"))
-        assertTrue(transform.contains("memos(offloader).shrinkResult.get(part) { shrinkResult(it, offloader) }"))
+        assertTrue(transform.contains("memos(offloader).pruneResult.get(part) { pruneResult(it, offloader) }"))
+        assertTrue(transform.contains("memos(offloader).shrinkResult.get(pruned) { shrinkResult(it, offloader) }"))
         assertTrue(transform.contains("memos(offloader).skeletonResult.get(shrunk) { skeletonResult(it, offloader) }"))
         assertTrue("the noted result is memoized too", transform.contains("memos(offloader).noted.get(shortened, argumentNoteLine(notes))"))
     }
