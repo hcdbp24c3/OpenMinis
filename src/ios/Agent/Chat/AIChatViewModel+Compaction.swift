@@ -356,13 +356,18 @@ extension AIChatViewModel {
     /// another compaction marker, or when one of its cut-off keys is gone
     /// (history rebuilt by a retry, rerun or revert).
     func applyFrozenTrim(_ compacted: [AgentMessage]) -> [AgentMessage] {
-        guard let state = trimState else { return compacted }
+        // [fork: tool-prune] With no frozen plan the planner still runs:
+        // de-duplication of identical tool results is unconditional and
+        // prefix-stable (Android parity).
+        guard let state = trimState else {
+            return ContextTrimPlanner.apply(compacted, state: .init(), offloader: trimOffloader()) ?? compacted
+        }
         guard trimStateSessionId == sessionId, trimStateMarkerId == cachedLatestMarker?.id,
               let applied = ContextTrimPlanner.apply(compacted, state: state, offloader: trimOffloader()) else {
             logger.info("[ctx-trim] frozen plan no longer matches the history - dropped, will re-plan")
             trimState = nil
             trimReplanPending = true
-            return compacted
+            return ContextTrimPlanner.apply(compacted, state: .init(), offloader: trimOffloader()) ?? compacted
         }
         return applied
     }
@@ -391,7 +396,8 @@ extension AIChatViewModel {
         SendPerf.detail("replan.compactedAgentHistory", since: perfStart, "entries=\(compacted.count)")
         let perfMeasure = SendPerf.now()
         let measure = trimMeasure()
-        let size = measure(applyFrozenTrim(compacted))
+        let applied = applyFrozenTrim(compacted)
+        let size = measure(applied)
         SendPerf.detail("replan.measureFrozen", since: perfMeasure, "size=\(size) frozenPlan=\(trimState != nil)")
         // The tier's compaction line, capped so it keeps a margin below the
         // hard watermark (see ContextTrimPlanner.trigger).
@@ -401,9 +407,19 @@ extension AIChatViewModel {
         SendPerf.detail("replan.policyTrigger", since: perfPolicy, "trigger=\(trigger) target=\(wm.target) pending=\(trimReplanPending)")
         let tight = wm.mode != .normal
         lastTrimPlanEscalates = false
-        if !tight, !trimReplanPending, size <= trigger { return nil }
+        // [fork: tool-prune] Continuous tool-result budget: over-budget
+        // tool results force a re-plan even far below the trigger/target.
+        // replanTrim runs before every compaction check and the caller
+        // re-measures afterwards, so a prune under the policy line avoids
+        // the summary — prune-before-compact (Android parity).
+        let toolBudget = ContextTrimPlanner.budgetForWindow(wm.window)
+        let toolTokens = ContextTrimPlanner.toolResultTokens(applied)
+        if toolTokens <= toolBudget { trimBudgetFloorToolTokens = 0 }
+        let overBudget = toolTokens > toolBudget
+            && toolTokens > trimBudgetFloorToolTokens + toolBudget / 10
+        if !tight, !trimReplanPending, !overBudget, size <= trigger { return nil }
         trimReplanPending = false
-        if !tight, size <= wm.target { return nil }
+        if !tight, !overBudget, size <= wm.target { return nil }
         // [T-ctx-trim-collapse-first] Sticky: a collapse is never undone by a
         // later re-plan that merely was not asked to collapse.
         let collapse = ContextTrimPlanner.collapseAllowed(requested: allowCollapse, tight: tight, unlock: trimCollapseUnlock,
@@ -412,7 +428,8 @@ extension AIChatViewModel {
         let options = ContextTrimPlanner.Options(stripReasoning: contextEchoesReasoning,
                                                  reasoningFloor: tight ? 0 : 1,
                                                  keepRecentIterations: tight ? 1 : 3,
-                                                 allowCollapse: collapse)
+                                                 allowCollapse: collapse,
+                                                 toolResultBudgetTokens: toolBudget)
         // In the log: `current` is the request as it stood under the old plan
         // (what crossed the trigger); `before` is the same history with no trim
         // at all, which is what a plan always starts from.
@@ -425,7 +442,8 @@ extension AIChatViewModel {
         trimStateMarkerId = cachedLatestMarker?.id
         trimStateWindow = wm.window
         lastTrimPlanEscalates = !collapse && ContextTrimPlanner.shouldEscalate(after: result.after, target: wm.target, trigger: trigger)
-        logger.info("[ctx-trim] site=\(site) mode=\(wm.mode.rawValue) window=\(wm.window) fixed=\(wm.fixed) hard=\(wm.hard) trigger=\(trigger) target=\(wm.target) current=\(size) before=\(result.before) after=\(result.after) steps=[\(result.steps.joined(separator: ", "))] collapse=\(options.allowCollapse) reached=\(result.reachedTarget) echo=\(options.stripReasoning) state=\(result.state)")
+        trimBudgetFloorToolTokens = ContextTrimPlanner.toolResultTokens(result.messages)
+        logger.info("[ctx-trim] site=\(site) mode=\(wm.mode.rawValue) window=\(wm.window) fixed=\(wm.fixed) hard=\(wm.hard) trigger=\(trigger) target=\(wm.target) toolBudget=\(toolBudget) toolTokens=\(toolTokens) current=\(size) before=\(result.before) after=\(result.after) steps=[\(result.steps.joined(separator: ", "))] collapse=\(options.allowCollapse) reached=\(result.reachedTarget) echo=\(options.stripReasoning) state=\(result.state)")
         return result
     }
 

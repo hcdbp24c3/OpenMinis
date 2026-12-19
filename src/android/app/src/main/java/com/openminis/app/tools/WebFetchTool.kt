@@ -56,7 +56,7 @@ import java.util.concurrent.TimeUnit
 object WebFetchTool {
     const val NAME = "web_fetch"
     private const val DEFAULT_MAX_CHARS = 8_000
-    private const val HARD_MAX_CHARS = 50_000
+    private const val HARD_MAX_CHARS = 32_000
 
     /** Absolute ceiling before extraction: what we are willing to hold in memory. */
     private const val MAX_BODY_BYTES = 2_000_000
@@ -132,7 +132,7 @@ object WebFetchTool {
             ),
             "max_chars" to AgentToolParam(
                 "integer",
-                "Maximum characters to return (default 8000, maximum 50000). The output says when it was cut.",
+                "Maximum characters to return (default 8000, maximum 32000). The output says when it was cut.",
             ),
             "offset" to AgentToolParam(
                 "integer",

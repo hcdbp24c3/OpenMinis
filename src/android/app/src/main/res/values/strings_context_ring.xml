@@ -25,6 +25,7 @@
     <string name="token_usage_slice_free">Free space</string>
     <string name="token_usage_breakdown_footnote">Estimated split, scaled to the measured total. The provider\'s own count can differ a little.</string>
     <string name="token_usage_largest_tool_results">Largest tool results</string>
+    <string name="token_usage_pruned_tool_results">Tool results pruned for context: %1$d (%2$d duplicates omitted)</string>
     <string name="token_usage_session_tiles">Session tokens</string>
     <string name="token_usage_fresh_input">Fresh input</string>
     <string name="token_usage_requests">Requests</string>

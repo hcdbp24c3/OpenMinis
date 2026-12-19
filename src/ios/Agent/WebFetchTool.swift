@@ -20,7 +20,7 @@ import Foundation
 enum WebFetchTool {
     static let name = "web_fetch"
     private static let defaultMaxChars = 8_000
-    private static let hardMaxChars = 50_000
+    private static let hardMaxChars = 32_000
     /// Absolute ceiling before extraction: what we are willing to hold in memory.
     private static let maxBodyBytes = 2_000_000
 
@@ -62,7 +62,7 @@ enum WebFetchTool {
                 ),
                 "max_chars": AgentToolParam(
                     type: .integer,
-                    description: "Maximum characters to return (default 8000, maximum 50000). The output says when it was cut."
+                    description: "Maximum characters to return (default 8000, maximum 32000). The output says when it was cut."
                 ),
                 "render": AgentToolParam(
                     type: .boolean,

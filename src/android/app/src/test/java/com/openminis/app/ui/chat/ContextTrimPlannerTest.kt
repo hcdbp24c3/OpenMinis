@@ -37,6 +37,14 @@ class ContextTrimPlannerTest {
 
     private fun cjk(n: Int) = "想".repeat(n)
 
+    /**
+     * Result body of [n] chars, distinct per iteration: identical bodies
+     * would (correctly) de-duplicate in apply() since [fork: tool-prune],
+     * which is not what these ladder tests are measuring.
+     */
+    private fun resultText(i: Int, n: Int): String =
+        if (n >= 8) "结".repeat(n - 4) + i.toString().padStart(4, '0') else "结".repeat(n)
+
     private fun user(text: String, id: String) =
         LLMMessage(LLMMessage.Role.USER, text, contentParts = listOf(AgentContentPart.Text(text)), dbMessageId = id)
 
@@ -60,7 +68,7 @@ class ContextTrimPlannerTest {
         )
         val carrier = LLMMessage(
             LLMMessage.Role.USER, "",
-            contentParts = listOf(AgentContentPart.ToolResult(id, tool, "结".repeat(result), imageData = image, imageMimeType = image?.let { "image/png" })),
+            contentParts = listOf(AgentContentPart.ToolResult(id, tool, resultText(i, result), imageData = image, imageMimeType = image?.let { "image/png" })),
             dbMessageId = "r$i",
         )
         return listOf(asst, carrier)
@@ -275,7 +283,7 @@ class ContextTrimPlannerTest {
             assertTrue(arg.isOffloadedArgument)
         }
         for (i in 3 until 6) {
-            assertEquals("protected tail untouched", "结".repeat(3_000), res[i].content)
+            assertEquals("protected tail untouched", resultText(i, 3_000), res[i].content)
             assertEquals("正文".repeat(1_500), uses(applied)[i].input.getString("content"))
         }
         assertTrue(off.calls.contains("call_0" to "args-file_write"))
@@ -305,7 +313,7 @@ class ContextTrimPlannerTest {
         assertTrue(r0.content.contains("[shortened for context (image omitted); full output: /var/minis/offloads/tools/shell_execute_call_0.txt]"))
         assertNull("image dropped", r0.imageData)
         assertTrue(r0.content.lines().first().length <= ContextTrimPlanner.SKELETON_CHARS)
-        assertEquals("a small result is already a skeleton", "结".repeat(20), results(applied)[1].content)
+        assertEquals("a small result is already a skeleton", resultText(1, 20), results(applied)[1].content)
         assertEquals("the call itself stays", "shell_execute", uses(applied)[0].name)
         assertWellFormed(applied)
     }
@@ -351,7 +359,7 @@ class ContextTrimPlannerTest {
         val kept = uses(with.messages).map { it.id }
         assertFalse(kept.contains("call_0"))
         assertTrue(kept.containsAll(listOf("call_17", "call_18", "call_19")))
-        assertEquals("结".repeat(1_500), results(with.messages).last().content)
+        assertEquals(resultText(19, 1_500), results(with.messages).last().content)
         assertTrue(with.messages.first().content.startsWith("请把计划表写完"))
         assertWellFormed(with.messages)
     }
@@ -451,7 +459,7 @@ class ContextTrimPlannerTest {
             measure, FakeOffloader(),
         )
         assertTrue(reasoningOf(r.messages).all { it == "" })
-        assertEquals("newest result intact", "结".repeat(2_500), results(r.messages).last().content)
+        assertEquals("newest result intact", resultText(5, 2_500), results(r.messages).last().content)
         assertTrue(r.reachedTarget)
         assertWellFormed(r.messages)
     }

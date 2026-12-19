@@ -27,6 +27,10 @@ internal object ContextBreakdown {
         val largestToolResults: List<Pair<String, Long>>,
         val estimatedTotal: Long,
         val scaledToMeasured: Boolean,
+        /** [fork: tool-prune] Results already cut to a prune placeholder. */
+        val prunedToolResults: Int = 0,
+        /** [fork: tool-prune] Results omitted as exact duplicates. */
+        val duplicateToolResults: Int = 0,
     )
 
     /**
@@ -39,6 +43,8 @@ internal object ContextBreakdown {
         windowTokens: Long,
         measuredUsed: Long,
         largestToolResults: List<Pair<String, Long>> = emptyList(),
+        prunedToolResults: Int = 0,
+        duplicateToolResults: Int = 0,
     ): Result {
         val nonFree = raw.filter { it.kind != Kind.FREE && it.tokens > 0 }
         val rawTotal = nonFree.sumOf { it.tokens }
@@ -65,6 +71,6 @@ internal object ContextBreakdown {
         } else {
             largestToolResults
         }
-        return Result(all, largest, rawTotal, scaled)
+        return Result(all, largest, rawTotal, scaled, prunedToolResults, duplicateToolResults)
     }
 }

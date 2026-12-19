@@ -2074,6 +2074,16 @@ class ChatViewModel(
     private var trimReplanPending = false
 
     /**
+     * [fork: tool-prune] Tool-result tokens left after the last budget
+     * plan. When PR cannot reach the budget (protected recent results, or
+     * many results under the prune size), the applied history stays over
+     * budget; without this floor every request would re-plan the ladder
+     * for the same answer. A budget re-plan is forced again only once
+     * tool results grow a tenth of the budget past this floor.
+     */
+    private var trimBudgetFloorToolTokens = 0
+
+    /**
      * Session in which collapse has been allowed once (after a compaction,
      * when it failed, or collapse-first). Later re-plans keep allowing it:
      * field 2026-10-07 18:20-18:26, an after-compact plan collapsed 26
@@ -2137,15 +2147,23 @@ class ChatViewModel(
         return { history -> ContextSizeMeter.calibrated(ContextSizeMeter.estimateTokens(history, echo) + fixed, ratio) }
     }
 
-    /** The frozen trim applied to a compacted history (measurement and requests share it). */
+    /**
+     * The frozen trim applied to a compacted history (measurement and
+     * requests share it). [fork: tool-prune] With no frozen plan the
+     * planner still runs: de-duplication of identical tool results is
+     * unconditional and prefix-stable. It is one scan over the parts
+     * (content hashes are memoised per part / cached by String), and the
+     * input list itself comes back when nothing is duplicated.
+     */
     private fun applyFrozenTrim(compacted: List<LLMMessage>): List<LLMMessage> {
-        val state = trimState?.takeIf { trimStateSid == activeSessionId } ?: return compacted
+        val state = trimState?.takeIf { trimStateSid == activeSessionId }
+            ?: return ContextTrimPlanner.apply(compacted, ContextTrimPlanner.State(), trimOffloader) ?: compacted
         return ContextTrimPlanner.apply(compacted, state, trimOffloader) ?: run {
             // A cut-off key is gone (history rebuilt by retry / rerun / revert): plan again.
             AppLogger.info(TAG, "[ctx-trim] frozen plan no longer matches the history — dropped, will re-plan")
             trimState = null
             trimReplanPending = true
-            compacted
+            ContextTrimPlanner.apply(compacted, ContextTrimPlanner.State(), trimOffloader) ?: compacted
         }
     }
 
@@ -2188,9 +2206,21 @@ class ChatViewModel(
         // [T-ctx-trim-trigger-margin] min(compaction line, watermark trigger).
         val trigger = ContextTrimPlanner.trigger(currentContextPolicy()?.first?.compactThreshold, wm)
         val tight = wm.mode != ContextTrimPlanner.Mode.NORMAL
-        if (!tight && !trimReplanPending && size <= trigger) return null
+        // [fork: tool-prune] Continuous tool-result budget: over-budget
+        // tool results force a re-plan even far below the trigger/target
+        // (the 47%-of-1M chat whose 388k of tool results no level touched).
+        // This runs before every compaction check (pre-send and in-loop),
+        // and the caller re-measures the applied history afterwards, so a
+        // prune that brings the request back under the policy line avoids
+        // the summary entirely — prune-before-compact.
+        val toolBudget = ContextTrimPlanner.budgetForWindow(wm.window)
+        val toolTokens = ContextTrimPlanner.toolResultTokens(applied)
+        if (toolTokens <= toolBudget) trimBudgetFloorToolTokens = 0
+        val overBudget = toolTokens > toolBudget &&
+            toolTokens > trimBudgetFloorToolTokens + toolBudget / 10
+        if (!tight && !trimReplanPending && !overBudget && size <= trigger) return null
         trimReplanPending = false
-        if (!tight && size <= wm.target) return null
+        if (!tight && !overBudget && size <= wm.target) return null
         val collapse = allowCollapse || tight || trimCollapseUnlockedSid == activeSessionId
         if (collapse) trimCollapseUnlockedSid = activeSessionId
         val options = ContextTrimPlanner.Options(
@@ -2198,6 +2228,7 @@ class ChatViewModel(
             reasoningFloor = if (tight) 0 else 1,
             keepRecentIterations = if (tight) 1 else 3,
             allowCollapse = collapse,
+            toolResultBudgetTokens = toolBudget,
         )
         val result = ContextTrimPlanner.plan(compacted, wm.target, options, measure, trimOffloader)
         trimState = result.state.takeUnless { it.isEmpty }
@@ -2205,10 +2236,14 @@ class ChatViewModel(
         trimStateWindow = wm.window
         trimStateMarkerId = markerId
         lastTrimPlanEscalates = !collapse && ContextTrimPlanner.shouldEscalate(result.after, wm.target, trigger)
+        // [fork: tool-prune] Remember what the budget plan left behind
+        // (see trimBudgetFloorToolTokens).
+        trimBudgetFloorToolTokens = ContextTrimPlanner.toolResultTokens(result.messages)
         AppLogger.info(
             TAG,
             "[ctx-trim] site=$site mode=${wm.mode} window=${wm.window} fixed=${wm.fixed} hard=${wm.hard} " +
-                "trigger=$trigger target=${wm.target} before=${result.before} after=${result.after} " +
+                "trigger=$trigger target=${wm.target} toolBudget=$toolBudget toolTokens=$toolTokens " +
+                "before=${result.before} after=${result.after} " +
                 "steps=${result.steps} collapse=${options.allowCollapse} reached=${result.reachedTarget} " +
                 "echo=${options.stripReasoning} state=${result.state}",
         )
@@ -2394,6 +2429,9 @@ class ChatViewModel(
         val tools = ContextSizeMeter.estimateFixedTokens(null, agentTools)
         var user = 0L; var assistant = 0L; var toolCalls = 0L
         var toolResults = 0L; var images = 0L; var reasoning = 0L
+        // [fork: tool-prune] Pruned/duplicate placeholders in the applied
+        // history, so the sheet can say how much was already cut.
+        var prunedResults = 0; var duplicateResults = 0
         val toolNames = mutableMapOf<String, String>()
         val results = mutableListOf<Pair<String, Long>>()
         val history = effectiveAgentHistoryUncounted()
@@ -2414,6 +2452,8 @@ class ChatViewModel(
                     is AgentContentPart.ToolResult -> {
                         toolResults += est
                         results += (toolNames[part.id] ?: "tool") to est
+                        if (ContextTrimPlanner.isPrunedPlaceholder(part.content)) prunedResults++
+                        if (ContextTrimPlanner.isDuplicatePlaceholder(part.content)) duplicateResults++
                     }
                     is AgentContentPart.ImageData -> images += est
                 }
@@ -2438,6 +2478,8 @@ class ChatViewModel(
             windowTokens = (usage?.windowTokens ?: effectiveContextWindowTokens() ?: 0).toLong(),
             measuredUsed = (usage?.usedTokens ?: 0).toLong(),
             largestToolResults = results.sortedByDescending { it.second }.take(5),
+            prunedToolResults = prunedResults,
+            duplicateToolResults = duplicateResults,
         )
     }
 

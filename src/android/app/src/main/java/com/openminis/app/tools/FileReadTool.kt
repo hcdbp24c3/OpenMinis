@@ -43,7 +43,7 @@ object FileReadTool {
             // requested value; the truncation tail below tells the agent the
             // full file size so it can paginate with offset/lines if needed.
             // iOS mirrors this cap in AIChatViewModel.executeFileRead.
-            val MAX_LENGTH_HARD_CAP = 80_000
+            val MAX_LENGTH_HARD_CAP = 50_000
             val maxLength = args.optInt("max_length", 15000).coerceAtMost(MAX_LENGTH_HARD_CAP)
             val direction = args.optString("direction", "head")
 

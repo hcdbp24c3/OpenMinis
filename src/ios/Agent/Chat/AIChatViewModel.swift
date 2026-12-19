@@ -883,6 +883,10 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// Set when the next check must re-plan even below the trigger (after a
     /// compaction, or when the frozen plan stopped matching the history).
     var trimReplanPending = false
+    /// [fork: tool-prune] Tool-result tokens left after the last budget
+    /// plan; a budget re-plan is forced again only once tool results grow
+    /// a tenth of the budget past this floor (Android parity).
+    var trimBudgetFloorToolTokens = 0
     /// [T-ctx-trim-collapse-first] Set once a re-plan was allowed to collapse;
     /// later re-plans for the same session and marker keep allowing it (see
     /// ContextTrimPlanner.CollapseUnlock).

@@ -499,6 +499,6 @@ class BrowserDevtools(
     companion object {
         private const val TAG = "BrowserDevtools"
         /** Upper bound on one evaluate result crossing the bridge (the script already limits itself to ~60k). */
-        private const val MAX_RESULT_CHARS = 200_000
+        private const val MAX_RESULT_CHARS = 64_000
     }
 }

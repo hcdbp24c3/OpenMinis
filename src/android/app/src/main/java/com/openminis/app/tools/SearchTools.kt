@@ -22,7 +22,7 @@ object SearchTools {
     const val DEFAULT_LIMIT = 100
     const val MAX_LIMIT = 500
     const val TIMEOUT_MS = 30_000L
-    const val MAX_OUTPUT_CHARS = 40_000
+    const val MAX_OUTPUT_CHARS = 24_000
 
     fun grepDefinition(): AgentToolDefinition = AgentToolDefinition(
         name = GREP,
