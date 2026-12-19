@@ -37,6 +37,29 @@ class ToolGroupRowAlignTest {
     }
 
     @Test
+    fun `the failed segment shares the header baseline and keeps its tap target`() {
+        // [T-fold-row-failed-align] "N failed" sat lower than the rest of
+        // the header: its tap target was vertical padding around the text,
+        // and inside the fixed 28 dp row the padded box is capped at the
+        // row height, so the 6 dp top padding pushed the glyphs below the
+        // centred main text instead of centring them. The target now takes
+        // the row's full height and centres the text in it.
+        assertFalse("vertical padding on the failed segment drops it below the baseline",
+            src.contains("vertical = 6.dp"))
+        val failed = src.substringAfter("text = failed,").substringBefore("} else {")
+        assertTrue(failed.contains(".fillMaxHeight()"))
+        assertTrue("tap-to-first-failed survives", failed.contains(".expandToggleClickable(onClick = onFailedTap)"))
+        assertTrue(failed.contains(".wrapContentHeight(Alignment.CenterVertically)"))
+        assertTrue(failed.contains(".padding(horizontal = 2.dp)"))
+        // Same size as the main text and the separator, so centring both in
+        // the same 28 dp row puts them on one baseline.
+        val header = src.substringBefore("fun ToolGroupMoreRow(")
+        assertTrue(header.split("fontSize = 13.sp").size - 1 == 3)
+        assertTrue(header.contains("verticalAlignment = Alignment.CenterVertically"))
+        assertTrue(header.contains(".height(28.dp)"))
+    }
+
+    @Test
     fun `it turns about its own centre`() {
         val chevron = src.substringAfter("private fun FoldChevron(")
         assertTrue(chevron.contains(".graphicsLayer { rotationZ = angle }"))
