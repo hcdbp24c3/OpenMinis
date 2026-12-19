@@ -247,5 +247,10 @@ private fun detailFooter(engine: WebSearchSettings.Engine): String = when (engin
     WebSearchSettings.Engine.BING_LOCAL -> stringResource(R.string.web_search_bing_local_detail)
     WebSearchSettings.Engine.SEARXNG -> stringResource(R.string.web_search_searxng_detail)
     WebSearchSettings.Engine.CUSTOM -> stringResource(R.string.web_search_custom_detail)
-    else -> stringResource(R.string.web_search_keyed_detail, engine.displayName)
+    else -> if (engine.keylessTier) {
+        "${engine.displayName} works free without a key (metered free tier, used by Auto). " +
+            "Adding an API key raises the limits; outside Auto the key is used when present."
+    } else {
+        stringResource(R.string.web_search_keyed_detail, engine.displayName)
+    }
 }

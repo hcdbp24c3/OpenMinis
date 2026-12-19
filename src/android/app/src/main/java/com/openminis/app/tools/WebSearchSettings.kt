@@ -47,15 +47,24 @@ object WebSearchSettings {
         val needsKey: Boolean = false,
         val defaultUrl: String? = null,
         val urlKey: String? = null,
+        /**
+         * A metered free tier answers without a key (MCP / keyless REST), so
+         * the engine works unconfigured and Auto can ask it for free; a key
+         * only raises the limits. See [WebSearchAuto.resolveTier].
+         */
+        val keylessTier: Boolean = false,
     ) {
         DDG("ddg", "DuckDuckGo HTML"),
         BING_LOCAL("bing_local", "Bing (HTML, no key)"),
+        MOJEEK("mojeek", "Mojeek (HTML, no key)"),
+        WIKIPEDIA("wikipedia", "Wikipedia (no key)"),
+        KEENABLE("keenable", "Keenable (free, no key)", keylessTier = true),
         SEARXNG("searxng", "SearXNG"),
         CUSTOM("custom", "Custom"),
-        TAVILY("tavily", "Tavily", needsKey = true, defaultUrl = "https://api.tavily.com/search"),
+        TAVILY("tavily", "Tavily", needsKey = true, defaultUrl = "https://api.tavily.com/search", keylessTier = true),
         BING("bing", "Bing Web Search API", needsKey = true, defaultUrl = "https://api.bing.microsoft.com/v7.0/search"),
         BRAVE("brave", "Brave Search", needsKey = true, defaultUrl = "https://api.search.brave.com/res/v1/web/search"),
-        EXA("exa", "Exa", needsKey = true, defaultUrl = "https://api.exa.ai/search", urlKey = "exa_url"),
+        EXA("exa", "Exa", needsKey = true, defaultUrl = "https://api.exa.ai/search", urlKey = "exa_url", keylessTier = true),
         JINA("jina", "Jina Search", needsKey = true, defaultUrl = "https://s.jina.ai/", urlKey = "jina_url"),
         BOCHA("bocha", "Bocha", needsKey = true, defaultUrl = "https://api.bochaai.com/v1/web-search"),
         ZHIPU("zhipu", "Zhipu Web Search", needsKey = true, defaultUrl = "https://open.bigmodel.cn/api/paas/v4/web_search"),
@@ -63,15 +72,15 @@ object WebSearchSettings {
         LINKUP("linkup", "LinkUp", needsKey = true, defaultUrl = "https://api.linkup.so/v1/search"),
         METASO("metaso", "Metaso", needsKey = true, defaultUrl = "https://metaso.cn/api/v1/search"),
         OLLAMA("ollama", "Ollama Cloud", needsKey = true, defaultUrl = "https://ollama.com/api/web_search"),
-        PARALLEL("parallel", "Parallel", needsKey = true, defaultUrl = "https://api.parallel.ai/v1/search"),
+        PARALLEL("parallel", "Parallel", needsKey = true, defaultUrl = "https://api.parallel.ai/v1/search", keylessTier = true),
         PERPLEXITY("perplexity", "Perplexity", needsKey = true, defaultUrl = "https://api.perplexity.ai/search"),
         QUERIT("querit", "Querit", needsKey = true, defaultUrl = "https://api.querit.ai/v1/search"),
         SERPER("serper", "Serper (Google)", needsKey = true, defaultUrl = "https://google.serper.dev/search"),
         STEPFUN("stepfun", "StepFun", needsKey = true, defaultUrl = "https://api.stepfun.com/v1/search", urlKey = "stepfun_url"),
-        TINYFISH("tinyfish", "TinyFish", needsKey = true, defaultUrl = "https://api.search.tinyfish.ai", urlKey = "tinyfish_url"),
+        TINYFISH("tinyfish", "TinyFish", needsKey = true, defaultUrl = "https://api.search.tinyfish.ai", urlKey = "tinyfish_url", keylessTier = true),
         YOU("you", "You.com", needsKey = true, defaultUrl = "https://ydc-index.io/v1/search"),
-        FIRECRAWL("firecrawl", "Firecrawl", needsKey = true, defaultUrl = "https://api.firecrawl.dev/v2/search", urlKey = "firecrawl_url"),
-        ANYSEARCH("anysearch", "AnySearch", needsKey = true, defaultUrl = "https://api.anysearch.com/v1/search", urlKey = "anysearch_url"),
+        FIRECRAWL("firecrawl", "Firecrawl", needsKey = true, defaultUrl = "https://api.firecrawl.dev/v2/search", urlKey = "firecrawl_url", keylessTier = true),
+        ANYSEARCH("anysearch", "AnySearch", needsKey = true, defaultUrl = "https://api.anysearch.com/v1/search", urlKey = "anysearch_url", keylessTier = true),
         DOUBAO("doubao", "Doubao", needsKey = true, defaultUrl = "https://open.feedcoopapi.com/search_api/web_search"),
         KIMI("kimi", "Kimi", needsKey = true, defaultUrl = "https://api.moonshot.cn/v1/tools/web_search"),
         GROK("grok", "Grok (xAI)", needsKey = true, defaultUrl = "https://api.x.ai/v1/responses", urlKey = "grok_url"),
@@ -293,7 +302,12 @@ object WebSearchSettings {
         }.apply()
     }
 
-    /** [WebSearchMulti.MODE_FALLBACK] (default) or [WebSearchMulti.MODE_PARALLEL]. */
+    /**
+     * [WebSearchMulti.MODE_AUTO] (default when never chosen),
+     * [WebSearchMulti.MODE_FALLBACK] or [WebSearchMulti.MODE_PARALLEL]. An
+     * explicitly stored mode is always honoured; only an absent one becomes
+     * Auto, so an existing install that picked fallback/parallel keeps it.
+     */
     fun mode(context: Context): String =
         WebSearchMulti.normalizeMode(prefs(context).getString(KEY_MODE, null))
 
@@ -324,12 +338,38 @@ object WebSearchSettings {
         prefs(context).edit().putBoolean(KEY_LAST_RESORT, enabled).apply()
     }
 
-    /** True when [engine] has what it needs to be asked (a key, or its URL). */
+    /** True when [engine] has what it needs to be asked (a key, its URL, or a free tier). */
     fun isConfigured(context: Context, engine: Engine): Boolean = when {
         engine == Engine.SEARXNG -> searxngUrl(context).isNotBlank()
         engine == Engine.CUSTOM -> customUrl(context).isNotBlank()
+        engine.keylessTier -> true
         engine.needsKey -> keys(context, engine).isNotEmpty()
         else -> true
+    }
+
+    /** Whether [engine] can answer without spending keyed quota right now. */
+    fun isFreeCapable(context: Context, engine: Engine): Boolean = when {
+        engine == Engine.SEARXNG -> searxngUrl(context).isNotBlank()
+        engine == Engine.CUSTOM -> false
+        engine.keylessTier -> true
+        else -> !engine.needsKey
+    }
+
+    // ── web_fetch reader fallback ───────────────────────────────────────────
+
+    const val KEY_READER_FALLBACK = "reader_fallback"
+
+    /**
+     * Whether `web_fetch` may escalate a shell / bot-walled / PDF page to a
+     * public reader service (Jina Reader, Parallel fetch). On by default;
+     * only ever the bare public URL is sent — never headers, bodies or
+     * private hosts (see WebFetchTool.readerEligible).
+     */
+    fun readerFallbackEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_READER_FALLBACK, true)
+
+    fun setReaderFallbackEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_READER_FALLBACK, enabled).apply()
     }
 
     /**

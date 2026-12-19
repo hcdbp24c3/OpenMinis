@@ -3125,7 +3125,7 @@
     <string name="agent_tools_web_fetch">Tải nội dung từ web</string>
     <string name="agent_tools_web_fetch_footer">Tải một URL và đọc dưới dạng văn bản, markdown, HTML thô hoặc JSON đã định dạng — với tiêu đề tùy chỉnh, nội dung POST và tùy chọn kết xuất bằng trình duyệt thật cho các trang cần JavaScript. Rẻ hơn điều khiển trình duyệt và an toàn hơn dùng curl từ terminal (các máy chủ riêng tư và siêu dữ liệu bị chặn).</string>
     <string name="settings_web_search">Tìm kiếm trên web</string>
-    <string name="settings_web_search_subtitle">Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG, hoặc tùy chỉnh</string>
+    <string name="settings_web_search_subtitle">Auto tìm kiếm miễn phí, hoặc Tavily, Exa, Brave, Parallel, Firecrawl, SearXNG…</string>
     <string name="web_search_engine_header">Công cụ tìm kiếm</string>
     <string name="web_search_engine_footer">Nhấn vào một công cụ để cấu hình. DuckDuckGo không cần khóa. SearXNG cần URL của một thực thể. Bing cần khóa API. Tùy chỉnh dùng mẫu URL có {query}. Tìm kiếm thất bại sẽ chuyển sang DuckDuckGo, rồi gợi ý browser_use.</string>
     <string name="web_search_engine_ddg">DuckDuckGo HTML</string>

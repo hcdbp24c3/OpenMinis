@@ -152,7 +152,8 @@ class WebSearchMultiTest {
         assertNotEquals(fallback, WebSearchMulti.cacheScope("fallback", listOf("brave", "ddg")))
         assertNotEquals(fallback, WebSearchMulti.cacheScope("fallback", listOf("ddg")))
         assertEquals(fallback, WebSearchMulti.cacheScope("FALLBACK", listOf("ddg", "brave")))
-        assertEquals(fallback, WebSearchMulti.cacheScope("something else", listOf("ddg", "brave")))
+        assertNotEquals(fallback, WebSearchMulti.cacheScope("something else", listOf("ddg", "brave")))
+        assertTrue(WebSearchMulti.cacheScope("something else", listOf("ddg", "brave")).startsWith("auto:"))
         assertFalse(fallback.contains("|"))
         val plain = WebSearchTool.SearchOptions()
         assertNotEquals(
@@ -164,8 +165,11 @@ class WebSearchMultiTest {
     @Test
     fun `mode and timeout normalise to safe values`() {
         assertEquals("parallel", WebSearchMulti.normalizeMode(" Parallel "))
-        assertEquals("fallback", WebSearchMulti.normalizeMode(null))
-        assertEquals("fallback", WebSearchMulti.normalizeMode("x"))
+        // Absent/unknown = never chosen = Auto; explicit choices are preserved.
+        assertEquals("auto", WebSearchMulti.normalizeMode(null))
+        assertEquals("auto", WebSearchMulti.normalizeMode("x"))
+        assertEquals("fallback", WebSearchMulti.normalizeMode(" Fallback "))
+        assertEquals("auto", WebSearchMulti.normalizeMode("auto"))
         assertEquals(WebSearchMulti.MIN_TIMEOUT_SECONDS, WebSearchMulti.clampTimeoutSeconds(0))
         assertEquals(WebSearchMulti.MAX_TIMEOUT_SECONDS, WebSearchMulti.clampTimeoutSeconds(999))
         assertEquals(12, WebSearchMulti.clampTimeoutSeconds(12))
@@ -454,11 +458,18 @@ class WebSearchMultiTest {
     }
 
     @Test
-    fun `without a context the setup is the old default chain`() {
+    fun `without a context the setup is auto over the free pool`() {
         val s = WebSearchTool.resolveSetup(null)
         assertEquals(listOf("ddg", "bing_local"), s.enabled)
         assertFalse(s.parallel)
         assertTrue(s.lastResort)
+        assertEquals(WebSearchMulti.MODE_AUTO, s.mode)
+        // The free pool needs no keys and no URLs: dual free tiers + scraped engines.
+        assertTrue(s.autoPool.free.containsAll(
+            listOf("parallel", "firecrawl", "tinyfish", "anysearch", "keenable", "exa", "tavily", "bing_local"),
+        ))
+        assertFalse(s.autoPool.free.contains("searxng"))
+        assertTrue(s.autoPool.keyed.isEmpty())
     }
 
     // ── the tool keeps its contract ─────────────────────────────────────────

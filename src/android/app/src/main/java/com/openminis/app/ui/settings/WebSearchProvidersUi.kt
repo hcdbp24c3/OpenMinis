@@ -46,9 +46,13 @@ internal fun webSearchProviderStatus(
     configured: Boolean,
     keyCount: Int,
     needsUrl: Boolean,
+    keylessTier: Boolean = false,
 ): String = when {
     needsUrl -> if (configured) "Configured" else "Not configured — needs a URL"
-    !needsKey -> "No API key needed"
+    keylessTier && keyCount <= 0 -> "Free, no key needed"
+    keylessTier && keyCount == 1 -> "Free tier + API key"
+    keylessTier -> "Free tier + $keyCount keys, rotated"
+    !needsKey -> "Free, no key needed"
     keyCount <= 0 -> "Not configured — needs an API key"
     keyCount == 1 -> "Configured"
     else -> "$keyCount keys, rotated"
@@ -60,6 +64,7 @@ private fun statusFor(context: android.content.Context, engine: WebSearchSetting
         configured = WebSearchSettings.isConfigured(context, engine),
         keyCount = if (engine.needsKey) WebSearchSettings.keys(context, engine).size else 0,
         needsUrl = engine == WebSearchSettings.Engine.SEARXNG || engine == WebSearchSettings.Engine.CUSTOM,
+        keylessTier = engine.keylessTier,
     )
 
 /**
@@ -76,26 +81,44 @@ internal fun WebSearchProvidersPage(
     var mode by remember { mutableStateOf(WebSearchSettings.mode(context)) }
     var timeout by remember { mutableStateOf(WebSearchSettings.parallelTimeoutSeconds(context)) }
     var lastResort by remember { mutableStateOf(WebSearchSettings.lastResortEnabled(context)) }
+    var readerFallback by remember { mutableStateOf(WebSearchSettings.readerFallbackEnabled(context)) }
 
     val enabled = entries.filter { it.enabled }
     val disabled = entries.filter { !it.enabled }
     val parallel = mode == WebSearchMulti.MODE_PARALLEL
+    val auto = mode == WebSearchMulti.MODE_AUTO
 
     SettingsSection(
         header = "Mode",
-        footer = if (parallel) {
-            "Parallel asks every enabled provider at the same time (at most " +
+        footer = when {
+            auto -> "Auto picks from the free no-key pool (Parallel, Firecrawl, TinyFish, AnySearch, " +
+                "Keenable, Exa and Tavily free tiers, Bing/DuckDuckGo/Mojeek/Wikipedia, your SearXNG) by " +
+                "query language, recency and observed speed/success, asks the first few at once and merges. " +
+                "Configured API keys are only spent when the free results are thin — unless you enabled that " +
+                "provider below, which promotes it. The on/off list is a preference in Auto, not a hard limit; " +
+                "use Fallback or Parallel for exact control. Free tiers are metered per IP and can rate-limit."
+            parallel -> "Parallel asks every enabled provider at the same time (at most " +
                 "${WebSearchMulti.MAX_PARALLEL_PROVIDERS}), merges the lists and marks each result with the " +
                 "providers that returned it. A provider that fails or is slower than the timeout is left out. " +
                 "Every search spends quota on every enabled keyed provider."
-        } else {
-            "Fallback asks the first enabled provider and moves to the next one only when it fails or returns nothing."
+            else -> "Fallback asks the first enabled provider and moves to the next one only when it fails or returns nothing. " +
+                "Providers marked free work without a key; a key only raises their limits."
         },
     ) {
         ModeRow(
+            title = "Auto (free first)",
+            subtitle = "Best free providers for the query, merged; keys only when thin",
+            selected = auto,
+            showDivider = true,
+        ) {
+            mode = WebSearchMulti.MODE_AUTO
+            WebSearchSettings.setMode(context, mode)
+            WebSearchTool.clearSearchCache()
+        }
+        ModeRow(
             title = "Fallback in order",
             subtitle = "One provider per search; the next one only on failure",
-            selected = !parallel,
+            selected = mode == WebSearchMulti.MODE_FALLBACK,
             showDivider = true,
         ) {
             mode = WebSearchMulti.MODE_FALLBACK
@@ -143,7 +166,11 @@ internal fun WebSearchProvidersPage(
     SettingsSection(
         header = "Enabled providers",
         footer = if (enabled.isEmpty()) {
-            "Nothing is enabled, so DuckDuckGo is used. Turn on a provider below."
+            if (auto) {
+                "Nothing is enabled; Auto still uses the free pool. Enable a keyed provider to promote it."
+            } else {
+                "Nothing is enabled, so DuckDuckGo is used. Turn on a provider below."
+            }
         } else {
             "Order matters: the top provider is asked first (fallback) and wins ties (parallel). " +
                 "Tap a provider for its keys, URL and a Test button."
@@ -227,6 +254,23 @@ internal fun WebSearchProvidersPage(
             showDivider = false,
         )
     }
+
+    SettingsSection(
+        footer = "When web_fetch gets a JavaScript shell, a bot-wall (403) or a PDF, it retries through a " +
+            "public reader service (Jina Reader, then Parallel fetch) and labels the result. Only the bare " +
+            "public URL is sent — never headers, POST bodies, credentialed URLs or private hosts.",
+    ) {
+        SettingsSwitchRow(
+            title = "Reader fallback for web_fetch",
+            subtitle = "Jina Reader / Parallel fetch for shells, 403s and PDFs",
+            checked = readerFallback,
+            onCheckedChange = {
+                readerFallback = it
+                WebSearchSettings.setReaderFallbackEnabled(context, it)
+            },
+            showDivider = false,
+        )
+    }
 }
 
 @Composable
@@ -270,7 +314,7 @@ internal fun WebSearchProviderTestSection(engine: WebSearchSettings.Engine) {
 
     SettingsSection(
         footer = "Sends one small search (“wikipedia”) to this provider with the saved settings. " +
-            "It uses one request of the provider's quota.",
+            "Free providers are tested on their free tier; keyed ones use one request of quota.",
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

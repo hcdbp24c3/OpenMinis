@@ -2777,7 +2777,7 @@
     <!-- [T-android-web-search] Web search: engine selection and credentials for
          the web_search agent tool. Ported from tall-1997/OpenMinis-Linux (GPL-3). -->
 <string name="settings_web_search">Web search</string>
-<string name="settings_web_search_subtitle">Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG, or custom</string>
+<string name="settings_web_search_subtitle">Auto free search, or Tavily, Exa, Brave, Parallel, Firecrawl, SearXNG…</string>
 <string name="web_search_engine_header">Engine</string>
 <string name="web_search_engine_footer">Tap an engine to configure it. DuckDuckGo needs no key. SearXNG needs an instance URL. Bing needs an API key. Custom uses a URL template with {query}. Failed searches fall back to DuckDuckGo, then suggest browser_use.</string>
 <string name="web_search_engine_ddg">DuckDuckGo HTML</string>
