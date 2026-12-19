@@ -150,8 +150,15 @@ class ContextTrimWiringTest {
         val replan = body("private fun replanTrim(", "private fun summaryWouldFreeLittle(")
         assertTrue("trigger = min(compaction line, watermark trigger)",
             replan.contains("val trigger = ContextTrimPlanner.trigger(currentContextPolicy()?.first?.compactThreshold, wm)"))
-        assertTrue("normal mode only re-plans over the trigger or after a compaction",
-            replan.contains("if (!tight && !trimReplanPending && size <= trigger) return null"))
+        assertTrue("normal mode only re-plans over the trigger, after a compaction, or over the tool-result budget",
+            replan.contains("if (!tight && !trimReplanPending && !overBudget && size <= trigger) return null"))
+        assertTrue("the budget comes from the window",
+            replan.contains("val toolBudget = ContextTrimPlanner.budgetForWindow(wm.window)"))
+        assertTrue("the budget reaches the planner",
+            replan.contains("toolResultBudgetTokens = toolBudget,"))
+        assertTrue("dedup runs even with no frozen plan",
+            body("private fun applyFrozenTrim(", "private fun replanTrim(")
+                .contains("ContextTrimPlanner.apply(compacted, ContextTrimPlanner.State(), trimOffloader)"))
         assertTrue("normal mode never empties the newest step's reasoning", replan.contains("reasoningFloor = if (tight) 0 else 1,"))
         assertTrue(replan.contains("keepRecentIterations = if (tight) 1 else 3"))
         assertTrue("tight windows may always collapse", replan.contains("val collapse = allowCollapse || tight ||"))

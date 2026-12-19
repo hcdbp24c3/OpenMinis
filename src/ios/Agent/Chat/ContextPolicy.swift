@@ -931,16 +931,19 @@ enum ContextTrimPlanner {
     /// nil = level off.
     struct State: Equatable, CustomStringConvertible {
         var reasoningBefore: String? = nil
+        /// [fork: tool-prune] Iterations before this key get PR placeholders.
+        var pruneBefore: String? = nil
         var shrinkBefore: String? = nil
         var skeletonBefore: String? = nil
         var collapseBefore: String? = nil
 
         var isEmpty: Bool {
-            reasoningBefore == nil && shrinkBefore == nil && skeletonBefore == nil && collapseBefore == nil
+            reasoningBefore == nil && pruneBefore == nil && shrinkBefore == nil
+                && skeletonBefore == nil && collapseBefore == nil
         }
         var description: String {
             func s(_ k: String?) -> String { k.map { String($0.prefix(14)) } ?? "-" }
-            return "L1<\(s(reasoningBefore)) L2L3<\(s(shrinkBefore)) SK<\(s(skeletonBefore)) L4<\(s(collapseBefore))"
+            return "L1<\(s(reasoningBefore)) PR<\(s(pruneBefore)) L2L3<\(s(shrinkBefore)) SK<\(s(skeletonBefore)) L4<\(s(collapseBefore))"
         }
     }
 
@@ -953,6 +956,12 @@ enum ContextTrimPlanner {
         var reasoningFloor = 1
         var keepRecentIterations = 3
         var allowCollapse = false
+        /// [fork: tool-prune] Aggregate tool-result budget in estimated
+        /// tokens; 0 = off (the old ladder, unchanged). Over budget, `plan`
+        /// lowers its effective target so the PR level fires far below the
+        /// watermark target, aiming at ~80% of the budget. Android parity:
+        /// ContextTrimPlanner.Options.toolResultBudgetTokens.
+        var toolResultBudgetTokens = 0
     }
 
     struct Result {
@@ -969,6 +978,34 @@ enum ContextTrimPlanner {
     static let shrinkChars = 2_000
     static let skeletonChars = 200
     static let indexMaxLines = 60
+
+    /// [fork: tool-prune] Results longer than this are PR-pruned in older iterations.
+    static let pruneChars = 4_096
+    /// [fork: tool-prune] Identical results at least this long are de-duplicated.
+    static let dedupMinChars = 2_000
+    static let prunedMarker = "[tool result pruned for context:"
+    static let duplicateMarker = "[duplicate tool result omitted:"
+
+    static func isPrunedPlaceholder(_ text: String) -> Bool { text.contains(prunedMarker) }
+    static func isDuplicatePlaceholder(_ text: String) -> Bool {
+        text.drop(while: { $0.isWhitespace }).hasPrefix(duplicateMarker)
+    }
+
+    /// [fork: tool-prune] Aggregate tool-result budget for a window: 20% of
+    /// it, clamped to [32k, 160k].
+    static func budgetForWindow(_ window: Int) -> Int {
+        min(max(window / 5, 32_000), 160_000)
+    }
+
+    /// [fork: tool-prune] Estimated tokens of every tool result in `messages`.
+    static func toolResultTokens(_ messages: [AgentMessage]) -> Int {
+        messages.reduce(0) { sum, m in
+            sum + m.parts.reduce(0) { partSum, part in
+                if case .toolResult = part { return partSum + ContextSizeMeter.estimateTokens(part) }
+                return partSum
+            }
+        }
+    }
 
     // MARK: Iterations
 
@@ -1039,11 +1076,14 @@ enum ContextTrimPlanner {
 
     // MARK: Apply
 
-    /// Re-applies `state`; nil when one of its keys is gone (the caller re-plans).
+    /// Re-applies `state`; nil when one of its keys is gone (the caller
+    /// re-plans). [fork: tool-prune] De-duplication runs even for an empty
+    /// state; with no duplicates the input is returned unchanged.
     static func apply(_ messages: [AgentMessage], state: State, offloader: Offloader) -> [AgentMessage]? {
-        if state.isEmpty { return messages }
+        if state.isEmpty { return dedup(messages) }
         let its = iterations(messages)
-        guard let rB = cut(state.reasoningBefore, its), let shB = cut(state.shrinkBefore, its),
+        guard let rB = cut(state.reasoningBefore, its), let prB = cut(state.pruneBefore, its),
+              let shB = cut(state.shrinkBefore, its),
               let skB = cut(state.skeletonBefore, its), let cB = cut(state.collapseBefore, its) else { return nil }
 
         var iterOf: [Int: Int] = [:]
@@ -1068,25 +1108,63 @@ enum ContextTrimPlanner {
                 if idx == it.assistantIdx { collapsed.append(it) }
                 continue
             }
-            out.append(transform(m, n: n, rB: rB, shB: shB, skB: skB, offloader: offloader))
+            out.append(transform(m, n: n, rB: rB, prB: prB, shB: shB, skB: skB, offloader: offloader))
         }
-        guard !collapsed.isEmpty else { return out }
+        guard !collapsed.isEmpty else { return dedup(out) }
         let index = indexText(collapsed.map { it in (messages[it.assistantIdx], it.carrierIdx.map { messages[$0] }) })
         if indexHostAt >= 0 {
             out[indexHostAt].parts.append(.text(index))
         } else {
             out.insert(AgentMessage(role: .user, parts: [.text(index)]), at: 0)
         }
-        return out
+        return dedup(out)
     }
 
-    private static func transform(_ m: AgentMessage, n: Int, rB: Int, shB: Int, skB: Int, offloader: Offloader) -> AgentMessage {
+    /// [fork: tool-prune] Identical tool-result content (>= `dedupMinChars`)
+    /// keeps its FIRST occurrence byte-identical; later copies become a
+    /// one-line note. Prefix-stable as the history grows. Runs on the
+    /// transformed list, so a collapsed-away first copy does not shadow a
+    /// surviving later one.
+    private static func dedup(_ messages: [AgentMessage]) -> [AgentMessage] {
+        // (length, hash) -> first occurrence; content compared on a hit, so
+        // a hash collision can never drop real text.
+        var seen: [String: (name: String, content: String)] = [:]
+        var out: [AgentMessage]? = nil
+        for (idx, m) in messages.enumerated() {
+            var parts: [AgentContentPart]? = nil
+            for (pi, part) in m.parts.enumerated() {
+                guard case .toolResult(let id, let name, let content, let isError, let img, let mime, let url, let imgPath, let readback) = part,
+                      content.count >= dedupMinChars, !isStub(content) else { continue }
+                let key = "\(content.count)|\(content.hashValue)"
+                if let first = seen[key] {
+                    if first.content == content {
+                        if parts == nil { parts = m.parts }
+                        parts?[pi] = .toolResult(
+                            id: id, name: name,
+                            content: "\(duplicateMarker) identical to an earlier \(first.name) result, \(content.count) chars]",
+                            isError: isError, imageData: img, imageMimeType: mime,
+                            pageURL: url, imageLinuxPath: imgPath, isOffloadReadback: readback)
+                    }
+                    // Same (length, hash), different text: leave it whole.
+                } else {
+                    seen[key] = (name, content)
+                }
+            }
+            if let parts {
+                if out == nil { out = messages }
+                out?[idx].parts = parts
+            }
+        }
+        return out ?? messages
+    }
+
+    private static func transform(_ m: AgentMessage, n: Int, rB: Int, prB: Int, shB: Int, skB: Int, offloader: Offloader) -> AgentMessage {
         var msg = m
         if n < rB, m.role == .assistant, let rc = m.reasoningContent, !rc.isEmpty {
             msg.reasoningContent = ""
         }
-        let skeleton = n < skB, shrink = n < shB
-        guard skeleton || shrink else { return msg }
+        let skeleton = n < skB, shrink = n < shB, prune = n < prB
+        guard skeleton || shrink || prune else { return msg }
         // Levels stack: a skeleton is built on the shrunk part, so it is never
         // larger than what shrink alone produced.
         msg.parts = msg.parts.map { part in
@@ -1095,7 +1173,11 @@ enum ContextTrimPlanner {
                 let shrunk = shrink ? shortenArgs(part, limit: shrinkChars, offloader: offloader) : part
                 return skeleton ? shortenArgs(shrunk, limit: skeletonChars, offloader: offloader) : shrunk
             case .toolResult:
-                let shrunk = shrink ? shrinkResult(part, offloader: offloader) : part
+                // [fork: tool-prune] PR first; its placeholder is under
+                // shrinkChars and recognised as a stub, so L2L3/SK leave
+                // it (and its spill path) alone.
+                let pruned = prune ? pruneResult(part, offloader: offloader) : part
+                let shrunk = shrink ? shrinkResult(pruned, offloader: offloader) : pruned
                 return skeleton ? skeletonResult(shrunk, offloader: offloader) : shrunk
             default:
                 return part
@@ -1104,7 +1186,11 @@ enum ContextTrimPlanner {
         return msg
     }
 
-    static func isStub(_ text: String) -> Bool { AIChatViewModel.isOffloadedStub(text) }
+    static func isStub(_ text: String) -> Bool {
+        AIChatViewModel.isOffloadedStub(text)
+            // [fork: tool-prune] Our own placeholders are not real content.
+            || isPrunedPlaceholder(text) || isDuplicatePlaceholder(text)
+    }
 
     /// The existing result stub, byte for byte what offloadContextIfNeeded writes.
     static func resultStub(tokens: Int, bytes: Int, path: String) -> String {
@@ -1114,6 +1200,47 @@ enum ContextTrimPlanner {
     private static func savedPath(in text: String) -> String? {
         guard let r = text.range(of: #"saved to: (\S+)"#, options: .regularExpression) else { return nil }
         return String(text[r].dropFirst("saved to: ".count))
+    }
+
+    /// [fork: tool-prune] The PR placeholder: first non-empty line, up to
+    /// three error-ish lines, the tail, and a marker naming the omitted
+    /// size and the spill path. A failed spill keeps head+tail inline and
+    /// says the middle is gone — never a path that does not exist.
+    /// Idempotent: placeholders and stubs are left untouched.
+    private static func pruneResult(_ part: AgentContentPart, offloader: Offloader) -> AgentContentPart {
+        guard case .toolResult(let id, let name, let content, let isError, let img, let mime, let url, let imgPath, let readback) = part else { return part }
+        guard content.count > pruneChars, !isStub(content), !readback else { return part }
+        let text: String
+        if let path = offloader(content, id, name), !path.isEmpty {
+            let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let firstIdx = lines.firstIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            let first = firstIdx.map { String(lines[$0].trimmingCharacters(in: .whitespaces).prefix(200)) } ?? ""
+            let errors = lines.enumerated()
+                .filter { i, l in
+                    i != firstIdx && ["error", "failed", "exception", "exit code"]
+                        .contains { l.lowercased().contains($0) }
+                }
+                .prefix(3)
+                .map { String($0.element.trimmingCharacters(in: .whitespaces).prefix(200)) }
+            let tail = String(content.suffix(512))
+            let kept = ([first] + errors).joined(separator: "\n")
+                + ((first.isEmpty && errors.isEmpty) ? "" : "\n") + tail
+            let omitted = max(content.count - kept.count, 0)
+            let omittedTokens = max(ContextSizeMeter.estimateTokens(content) - ContextSizeMeter.estimateTokens(kept), 0)
+            text = kept + "\n\(prunedMarker) \(omitted) chars (~\(omittedTokens) tokens) omitted; "
+                + "full output: \(path) — file_read/grep it if needed]"
+        } else {
+            let head = String(content.prefix(1_024))
+            let tail = String(content.suffix(512))
+            let omitted = content.count - head.count - tail.count
+            let omittedTokens = max(ContextSizeMeter.estimateTokens(content)
+                - ContextSizeMeter.estimateTokens(head) - ContextSizeMeter.estimateTokens(tail), 0)
+            text = head + "\n\(prunedMarker) \(omitted) chars (~\(omittedTokens) tokens) omitted and could not be saved; "
+                + "re-run narrower if needed]\n" + tail
+        }
+        guard text.count < content.count else { return part }
+        return .toolResult(id: id, name: name, content: text, isError: isError, imageData: img, imageMimeType: mime,
+                           pageURL: url, imageLinuxPath: imgPath, isOffloadReadback: readback)
     }
 
     private static func shrinkResult(_ part: AgentContentPart, offloader: Offloader) -> AgentContentPart {
@@ -1242,20 +1369,37 @@ enum ContextTrimPlanner {
         let its = iterations(messages)
         let before = measure(messages)
         var steps: [String] = []
-        if before <= target || its.isEmpty {
-            return Result(state: State(), messages: messages, before: before, after: before, target: target, steps: steps)
+        // [fork: tool-prune] Continuous tool-result budget (Android
+        // parity): over budget, aim below the watermark target by the
+        // excess over 80% of the budget so PR fires far below the compact
+        // line. The restore pass checks the same effective target.
+        let budget = options.toolResultBudgetTokens
+        let toolTokens = budget > 0 ? toolResultTokens(messages) : 0
+        let effectiveTarget = (budget > 0 && toolTokens > budget)
+            ? min(target, before - (toolTokens - budget * 4 / 5))
+            : target
+        if before <= effectiveTarget || its.isEmpty {
+            // De-duplication still applies (see apply); state stays empty.
+            let deduped = apply(messages, state: State(), offloader: offloader) ?? messages
+            return Result(state: State(), messages: deduped, before: before,
+                          after: measure(deduped), target: effectiveTarget, steps: steps)
         }
 
         let older = max(its.count - min(max(options.keepRecentIterations, 0), its.count), 0)
-        let labels = ["L1", "L2L3", "SK", "L4"]
+        // A budget-only plan stops after PR (Android parity).
+        let budgetOnly = before <= target && effectiveTarget < target
+        let labels = ["L1", "PR", "L2L3", "SK", "L4"]
         let maxExtent = [
             options.stripReasoning ? max(its.count - max(options.reasoningFloor, 0), 0) : 0,
-            older, older,
-            options.allowCollapse ? older : 0,
+            budget > 0 ? older : 0,
+            budgetOnly ? 0 : older,
+            budgetOnly ? 0 : older,
+            (options.allowCollapse && !budgetOnly) ? older : 0,
         ]
         func stateOf(_ ext: [Int]) -> State {
-            State(reasoningBefore: keyFor(ext[0], its), shrinkBefore: keyFor(ext[1], its),
-                  skeletonBefore: keyFor(ext[2], its), collapseBefore: keyFor(ext[3], its))
+            State(reasoningBefore: keyFor(ext[0], its), pruneBefore: keyFor(ext[1], its),
+                  shrinkBefore: keyFor(ext[2], its), skeletonBefore: keyFor(ext[3], its),
+                  collapseBefore: keyFor(ext[4], its))
         }
         var memo: [[Int]: ([AgentMessage], Int)] = [:]
         func eval(_ ext: [Int]) -> ([AgentMessage], Int) {
@@ -1265,14 +1409,14 @@ enum ContextTrimPlanner {
             memo[ext] = value
             return value
         }
-        var extent = [0, 0, 0, 0]
+        var extent = [0, 0, 0, 0, 0]
         /// Smallest n in [lo, hi] for level `li` that fits, others as in `extent`; assumes hi fits.
         func smallest(_ li: Int, _ lo: Int, _ hi: Int) -> Int {
             var a = lo, b = hi
             while a < b {
                 let mid = (a + b) / 2
                 var e = extent; e[li] = mid
-                if eval(e).1 <= target { b = mid } else { a = mid + 1 }
+                if eval(e).1 <= effectiveTarget { b = mid } else { a = mid + 1 }
             }
             return b
         }
@@ -1286,7 +1430,7 @@ enum ContextTrimPlanner {
             let fullSize = eval(full).1
             // A level with nothing to take here (no reasoning, no large output) is skipped, not logged.
             if fullSize >= size { continue }
-            if fullSize > target {
+            if fullSize > effectiveTarget {
                 extent[li] = maxExtent[li]
                 steps.append("\(labels[li])(n=\(extent[li])/\(its.count)):\(size - fullSize)")
                 size = fullSize
@@ -1301,11 +1445,11 @@ enum ContextTrimPlanner {
         // Restore: the level that closed the gap may have freed more than the
         // earlier ones needed to give up. Most informative first: skeleton,
         // then offload, then reasoning.
-        if size <= target, last > 0 {
+        if size <= effectiveTarget, last > 0 {
             for li in (0..<last).reversed() where extent[li] != 0 {
                 let was = extent[li]
                 var zero = extent; zero[li] = 0
-                extent[li] = eval(zero).1 <= target ? 0 : smallest(li, 0, was)
+                extent[li] = eval(zero).1 <= effectiveTarget ? 0 : smallest(li, 0, was)
                 if extent[li] == was { continue }
                 let m = eval(extent).1
                 steps.append("\(labels[li])-restore(n=\(extent[li])/\(its.count)):\(size - m)")
@@ -1313,6 +1457,6 @@ enum ContextTrimPlanner {
             }
         }
         let (current, after) = eval(extent)
-        return Result(state: stateOf(extent), messages: current, before: before, after: after, target: target, steps: steps)
+        return Result(state: stateOf(extent), messages: current, before: before, after: after, target: effectiveTarget, steps: steps)
     }
 }

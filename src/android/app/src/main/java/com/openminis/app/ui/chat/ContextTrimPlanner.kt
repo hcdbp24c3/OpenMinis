@@ -20,6 +20,15 @@ import org.json.JSONObject
  * Levels (each applies only to iterations older than the protected tail):
  *  - L1  reasoning_content of older assistant turns emptied, keeping the last
  *        K (2 -> 1 -> 0). DeepSeek accepts the empty field.
+ *  - PR  [fork: tool-prune] tool results over [PRUNE_CHARS] in older
+ *        iterations cut to a compact placeholder (first line, error lines,
+ *        tail, spill path) — but only when the caller sets a tool-result
+ *        budget ([Options.toolResultBudgetTokens]) and the history's tool
+ *        results exceed it. This is the continuous budget dsh does NOT
+ *        have: dsh prunes only at its compact threshold, so a 1M-window
+ *        chat could sit at 47% with 388k tokens of medium tool results
+ *        untouched. Here the budget fires on its own, well below the
+ *        compact line, oldest first.
  *  - L2  large tool results moved to disk, replaced by the offload stub.
  *  - L3  large tool arguments (file_write bodies ...) replaced by the
  *        neutral value `[omitted]`, with a note in front of the call's
@@ -28,6 +37,12 @@ import org.json.JSONObject
  *  - SK  "skeleton": older iterations keep the call and a one-line result.
  *  - L4  oldest iterations collapsed into an index line each (only when the
  *        caller allows it - after a model summary had its chance).
+ *
+ * [fork: tool-prune] [apply] also de-duplicates identical tool results
+ * (>= [DEDUP_MIN_CHARS]): the FIRST occurrence stays byte-identical, later
+ * copies become a one-line omission note. That runs even with an empty
+ * [State] and is prefix-stable as the history grows, so it never breaks
+ * the provider's prefix cache for the part already sent.
  *
  * The result is described by a [State] of cut-off keys (tool-call ids), not by
  * the trimmed list: re-applying the same State to a history that only grew
@@ -154,6 +169,8 @@ internal object ContextTrimPlanner {
      */
     data class State(
         val reasoningBefore: String? = null,
+        /** [fork: tool-prune] Iterations before this key get PR placeholders. */
+        val pruneBefore: String? = null,
         val shrinkBefore: String? = null,
         val skeletonBefore: String? = null,
         val collapseBefore: String? = null,
@@ -166,7 +183,8 @@ internal object ContextTrimPlanner {
         val keepIntact: Set<String> = emptySet(),
     ) {
         val isEmpty: Boolean
-            get() = reasoningBefore == null && shrinkBefore == null && skeletonBefore == null && collapseBefore == null
+            get() = reasoningBefore == null && pruneBefore == null && shrinkBefore == null &&
+                skeletonBefore == null && collapseBefore == null
     }
 
     /**
@@ -180,6 +198,15 @@ internal object ContextTrimPlanner {
         val reasoningFloor: Int = 1,
         val keepRecentIterations: Int = 3,
         val allowCollapse: Boolean = false,
+        /**
+         * [fork: tool-prune] Aggregate tool-result budget in estimated
+         * tokens; 0 = off (the old ladder, unchanged). When the history's
+         * tool results exceed it, [plan] lowers its effective target so
+         * the PR level fires even far below the watermark target, aiming
+         * to bring tool results to ~80% of the budget (hysteresis, so it
+         * does not re-plan on every request).
+         */
+        val toolResultBudgetTokens: Int = 0,
     )
 
     data class Result(
@@ -201,6 +228,33 @@ internal object ContextTrimPlanner {
     const val SHRINK_CHARS = 2_000
     const val SKELETON_CHARS = 200
     const val INDEX_MAX_LINES = 60
+
+    /** [fork: tool-prune] Results longer than this are PR-pruned in older iterations. */
+    const val PRUNE_CHARS = 4_096
+
+    /** [fork: tool-prune] Identical results at least this long are de-duplicated. */
+    const val DEDUP_MIN_CHARS = 2_000
+
+    const val PRUNED_MARKER = "[tool result pruned for context:"
+    const val DUPLICATE_MARKER = "[duplicate tool result omitted:"
+
+    fun isPrunedPlaceholder(text: String): Boolean = text.contains(PRUNED_MARKER)
+    fun isDuplicatePlaceholder(text: String): Boolean = text.trimStart().startsWith(DUPLICATE_MARKER)
+
+    /**
+     * [fork: tool-prune] Aggregate tool-result budget for a window: 20% of
+     * it, clamped to [32k, 160k] — a 1M window still caps tool results at
+     * 160k tokens, a 128k window at 32k (the floor, ~25%).
+     */
+    fun budgetForWindow(window: Int): Int =
+        (window / 5).coerceIn(32_000, 160_000)
+
+    /** [fork: tool-prune] Estimated tokens of every tool result in [messages]. */
+    fun toolResultTokens(messages: List<LLMMessage>): Int =
+        messages.sumOf { m ->
+            m.contentParts.filterIsInstance<AgentContentPart.ToolResult>()
+                .sumOf { com.openminis.app.data.ContextSizeMeter.estimateTokens(it) }
+        }
 
     // ── Iterations ──────────────────────────────────────────────────────
 
@@ -255,11 +309,16 @@ internal object ContextTrimPlanner {
 
     // ── Apply ───────────────────────────────────────────────────────────
 
-    /** Re-applies [state]; null when one of its keys is gone (the caller re-plans). */
+    /**
+     * Re-applies [state]; null when one of its keys is gone (the caller
+     * re-plans). [fork: tool-prune] De-duplication runs even for an empty
+     * state; with no duplicates the input list itself is returned.
+     */
     fun apply(messages: List<LLMMessage>, state: State, offloader: Offloader): List<LLMMessage>? {
-        if (state.isEmpty) return messages
+        if (state.isEmpty) return dedup(messages, offloader)
         val its = iterations(messages)
         val rB = cut(state.reasoningBefore, its) ?: return null
+        val prB = cut(state.pruneBefore, its) ?: return null
         val shB = cut(state.shrinkBefore, its) ?: return null
         val skB = cut(state.skeletonBefore, its) ?: return null
         val cB = cut(state.collapseBefore, its) ?: return null
@@ -285,11 +344,11 @@ internal object ContextTrimPlanner {
                 if (idx == it.assistantIdx) collapsed += it
                 continue
             }
-            out += transform(m, n, rB, shB, skB, state.keepIntact, notesById, offloader)
+            out += transform(m, n, rB, prB, shB, skB, state.keepIntact, notesById, offloader)
         }
-        if (collapsed.isEmpty()) return out
+        if (collapsed.isEmpty()) return dedup(out, offloader)
         val index = indexText(collapsed.map { messages[it.assistantIdx] to it.carrierIdx.map { c -> messages[c] } })
-        return if (indexHostAt >= 0) {
+        val indexed = if (indexHostAt >= 0) {
             val host = out[indexHostAt]
             out[indexHostAt] = host.copy(
                 content = host.content + "\n\n" + index,
@@ -299,12 +358,57 @@ internal object ContextTrimPlanner {
         } else {
             out.apply { add(0, LLMMessage(role = LLMMessage.Role.USER, content = index, contentParts = listOf(AgentContentPart.Text(index)))) }
         }
+        return dedup(indexed, offloader)
+    }
+
+    /**
+     * [fork: tool-prune] Identical tool-result content (>= [DEDUP_MIN_CHARS])
+     * keeps its FIRST occurrence byte-identical; later copies become a
+     * one-line note. Prefix-stable: growing the history never changes a
+     * decision already made for the old part. Runs on the transformed list,
+     * so a collapsed-away first copy does not shadow a surviving later one.
+     * Returns [messages] itself when nothing was duplicated.
+     */
+    private fun dedup(messages: List<LLMMessage>, offloader: Offloader): List<LLMMessage> {
+        // (length, hash) -> first occurrence's (name, content); content is
+        // compared on a hash hit, so a collision can never drop real text.
+        val seen = HashMap<Long, Pair<String, String>>()
+        var out: ArrayList<LLMMessage>? = null
+        for ((idx, m) in messages.withIndex()) {
+            var parts: MutableList<AgentContentPart>? = null
+            for ((pi, part) in m.contentParts.withIndex()) {
+                if (part !is AgentContentPart.ToolResult) continue
+                val content = part.content
+                if (content.length < DEDUP_MIN_CHARS || isStub(content)) continue
+                val key = memos(offloader).dedupHash.get(part) {
+                    (content.length.toLong() shl 32) or (content.hashCode().toLong() and 0xFFFF_FFFFL)
+                }
+                val first = seen[key]
+                if (first == null) {
+                    seen[key] = part.name to content
+                } else if (first.second == content) {
+                    if (parts == null) parts = m.contentParts.toMutableList()
+                    parts[pi] = part.copy(
+                        content = "$DUPLICATE_MARKER identical to an earlier ${first.first} result, ${content.length} chars]",
+                    )
+                }
+                // Same (length, hash), different text: a hash collision.
+                // Leave it whole and keep the first entry; a true copy of
+                // THIS text will simply not de-duplicate.
+            }
+            if (parts != null) {
+                if (out == null) out = ArrayList(messages)
+                out[idx] = m.copy(contentParts = parts)
+            }
+        }
+        return out ?: messages
     }
 
     private fun transform(
         m: LLMMessage,
         n: Int,
         rB: Int,
+        prB: Int,
         shB: Int,
         skB: Int,
         keepIntact: Set<String>,
@@ -313,11 +417,12 @@ internal object ContextTrimPlanner {
     ): LLMMessage {
         val skeleton = n < skB
         val shrink = n < shB
+        val prune = n < prB
         var msg = m
         if (n < rB && m.role == LLMMessage.Role.ASSISTANT && !m.reasoningContent.isNullOrEmpty()) {
             msg = msg.copy(reasoningContent = "")
         }
-        if (!skeleton && !shrink) return msg
+        if (!skeleton && !shrink && !prune) return msg
         // Levels stack: a skeleton is built on top of the shrunk part, so it is
         // never larger than what shrink alone produced.
         // [PERF-261122-01] Memoized per part: a send re-applies the frozen plan
@@ -344,7 +449,11 @@ internal object ContextTrimPlanner {
                     out
                 }
                 is AgentContentPart.ToolResult -> {
-                    val shrunk = if (shrink) memos(offloader).shrinkResult.get(part) { shrinkResult(it, offloader) } else part
+                    // [fork: tool-prune] PR first: its placeholder is under
+                    // SHRINK_CHARS, so L2L3 leaves it (and its spill path)
+                    // alone; SK recognises it as a stub (see isStub).
+                    val pruned = if (prune) memos(offloader).pruneResult.get(part) { pruneResult(it, offloader) } else part
+                    val shrunk = if (shrink) memos(offloader).shrinkResult.get(pruned) { shrinkResult(it, offloader) } else pruned
                     val shortened = if (skeleton) memos(offloader).skeletonResult.get(shrunk) { skeletonResult(it, offloader) } else shrunk
                     // [FIX-261125-37] Its call's shortened arguments are named
                     // here, after the result's own trimming, so the note is never cut.
@@ -417,12 +526,26 @@ internal object ContextTrimPlanner {
         }
     }
 
+    /** [fork: tool-prune] One derived value per part, weak keys like [PartMemo]. */
+    private class ValueMemo<P : AgentContentPart, V : Any> {
+        private val map = java.util.WeakHashMap<P, V>()
+        fun get(part: P, compute: (P) -> V): V {
+            synchronized(map) { map[part] }?.let { return it }
+            val value = compute(part)
+            synchronized(map) { map[part] = value }
+            return value
+        }
+    }
+
     private class Memos {
         val shrinkArgs = ArgsMemo()
         val skeletonArgs = ArgsMemo()
         val noted = NotedMemo()
         val shrinkResult = PartMemo<AgentContentPart.ToolResult>()
         val skeletonResult = PartMemo<AgentContentPart.ToolResult>()
+        val pruneResult = PartMemo<AgentContentPart.ToolResult>()
+        /** (length, content hash) packed, per result part, for [dedup]. */
+        val dedupHash = ValueMemo<AgentContentPart.ToolResult, Long>()
     }
 
     /**
@@ -437,7 +560,11 @@ internal object ContextTrimPlanner {
     }
 
     private fun isStub(text: String) =
-        text.trimStart().startsWith(ContextOffload.OFFLOADED_PREFIX) || ContextOffload.isOffloadPlaceholder(text)
+        text.trimStart().startsWith(ContextOffload.OFFLOADED_PREFIX) || ContextOffload.isOffloadPlaceholder(text) ||
+            // [fork: tool-prune] Our own placeholders are not real content
+            // either: never re-prune/re-shrink them, never replay one as an
+            // argument value, never keep one as an intact example.
+            isPrunedPlaceholder(text) || isDuplicatePlaceholder(text)
 
     private fun approxTokens(text: String) = com.openminis.app.data.ContextSizeMeter.estimateTokens(text)
 
@@ -465,6 +592,52 @@ internal object ContextTrimPlanner {
         val text = if (!path.isNullOrEmpty()) ContextOffload.stub(approxTokens(part.content), bytes, path)
         else part.content.take(SHRINK_CHARS / 2) + "\n… [${part.content.length - SHRINK_CHARS / 2} chars omitted from context]"
         return part.copy(content = text)
+    }
+
+    private val PRUNE_ERROR_LINE = Regex("(?i)error|failed|exception|exit code")
+
+    /**
+     * [fork: tool-prune] The PR placeholder: first non-empty line, up to
+     * three error-ish lines, the tail, and a marker naming the omitted size
+     * and the spill path — enough for the model to know what happened and
+     * where the full text is, at ~1.5k chars instead of the whole result.
+     * Adapted from dsh's prune-before-compact cut (head + marker + tail),
+     * keeping error lines because shell/test output puts the verdict there.
+     * A failed spill keeps head+tail inline and says the middle is gone —
+     * never a path that does not exist. Idempotent: placeholders and stubs
+     * are left untouched.
+     */
+    private fun pruneResult(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult =
+        keepingNote(part) { pruneResultBody(it, offloader) }
+
+    private fun pruneResultBody(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult {
+        val content = part.content
+        if (content.length <= PRUNE_CHARS || isStub(content)) return part
+        val path = offloader.offload(content, part.id, part.name)
+        val text = if (!path.isNullOrEmpty()) {
+            val lines = content.lineSequence().toList()
+            val firstIdx = lines.indexOfFirst { it.isNotBlank() }
+            val first = if (firstIdx >= 0) lines[firstIdx].trim().take(200) else ""
+            val errors = lines.withIndex()
+                .filter { (i, l) -> i != firstIdx && PRUNE_ERROR_LINE.containsMatchIn(l) }
+                .take(3)
+                .map { it.value.trim().take(200) }
+            val tail = content.takeLast(512)
+            val kept = (listOf(first) + errors).joinToString("\n") +
+                (if (first.isEmpty() && errors.isEmpty()) "" else "\n") + tail
+            val omitted = (content.length - kept.length).coerceAtLeast(0)
+            val omittedTokens = (approxTokens(content) - approxTokens(kept)).coerceAtLeast(0)
+            kept + "\n$PRUNED_MARKER $omitted chars (~$omittedTokens tokens) omitted; " +
+                "full output: $path — file_read/grep it if needed]"
+        } else {
+            val head = content.take(1_024)
+            val tail = content.takeLast(512)
+            val omitted = content.length - head.length - tail.length
+            val omittedTokens = (approxTokens(content) - approxTokens(head) - approxTokens(tail)).coerceAtLeast(0)
+            head + "\n$PRUNED_MARKER $omitted chars (~$omittedTokens tokens) omitted and could not be saved; " +
+                "re-run narrower if needed]\n" + tail
+        }
+        return if (text.length >= content.length) part else part.copy(content = text)
     }
 
     private fun skeletonResult(part: AgentContentPart.ToolResult, offloader: Offloader): AgentContentPart.ToolResult =
@@ -632,7 +805,9 @@ internal object ContextTrimPlanner {
      * extent and hands over to the next one. A restore pass then shrinks the
      * earlier, full-extent levels back as far as the result still fits - so
      * as much context as possible survives. [measure] returns measured tokens
-     * for a history (fixed cost included).
+     * for a history (fixed cost included). [Result.target] is the effective
+     * target actually aimed at (lower than [target] under a tool-result
+     * budget, see [Options.toolResultBudgetTokens]).
      */
     fun plan(
         messages: List<LLMMessage>,
@@ -644,14 +819,39 @@ internal object ContextTrimPlanner {
         val its = iterations(messages)
         val before = measure(messages)
         val steps = mutableListOf<String>()
-        if (before <= target || its.isEmpty()) return Result(State(), messages, before, before, target, steps)
+        // [fork: tool-prune] Continuous tool-result budget: when tool
+        // results alone exceed it, the plan aims lower than the watermark
+        // target by the excess over 80% of the budget, so PR fires (and
+        // re-planning stops) well below the compact line. The restore pass
+        // below checks against this same effective target, so it cannot
+        // undo the prune back over budget. Budget 0 = old behaviour.
+        val budget = options.toolResultBudgetTokens
+        val toolTokens = if (budget > 0) toolResultTokens(messages) else 0
+        val effectiveTarget = if (budget > 0 && toolTokens > budget) {
+            minOf(target, before - (toolTokens - (budget * 4 / 5)))
+        } else {
+            target
+        }
+        if (before <= effectiveTarget || its.isEmpty()) {
+            // De-duplication still applies (see apply); state stays empty.
+            val deduped = apply(messages, State(), offloader) ?: messages
+            return Result(State(), deduped, before, measure(deduped), effectiveTarget, steps)
+        }
 
         val older = (its.size - options.keepRecentIterations.coerceIn(0, its.size)).coerceAtLeast(0)
+        // A plan that exists ONLY for the budget (total size already fits
+        // the watermark target) stops after PR: skeleton/collapse at half
+        // a window would trade far more context than the budget asks for.
+        // Results PR cannot cut (<= PRUNE_CHARS each) simply stay, and the
+        // caller's hysteresis keeps that from re-planning every request.
+        val budgetOnly = before <= target && effectiveTarget < target
         val levels = listOf(
             Level("L1", if (options.stripReasoning) (its.size - options.reasoningFloor.coerceAtLeast(0)).coerceAtLeast(0) else 0) { s, k -> s.copy(reasoningBefore = k) },
-            Level("L2L3", older) { s, k -> s.copy(shrinkBefore = k) },
-            Level("SK", older) { s, k -> s.copy(skeletonBefore = k) },
-            Level("L4", if (options.allowCollapse) older else 0) { s, k -> s.copy(collapseBefore = k) },
+            // PR only exists under a budget; without one the ladder is the old one.
+            Level("PR", if (budget > 0) older else 0) { s, k -> s.copy(pruneBefore = k) },
+            Level("L2L3", if (budgetOnly) 0 else older) { s, k -> s.copy(shrinkBefore = k) },
+            Level("SK", if (budgetOnly) 0 else older) { s, k -> s.copy(skeletonBefore = k) },
+            Level("L4", if (options.allowCollapse && !budgetOnly) older else 0) { s, k -> s.copy(collapseBefore = k) },
         )
         val extent = IntArray(levels.size)
         // [FIX-261125-37] Chosen once per plan, frozen in the State.
@@ -669,7 +869,7 @@ internal object ContextTrimPlanner {
             while (a < b) {
                 val mid = (a + b) / 2
                 val e = extent.copyOf().also { it[li] = mid }
-                if (eval(e).second <= target) b = mid else a = mid + 1
+                if (eval(e).second <= effectiveTarget) b = mid else a = mid + 1
             }
             return b
         }
@@ -685,7 +885,7 @@ internal object ContextTrimPlanner {
             val fullSize = eval(full).second
             // A level with nothing to take here (no reasoning, no large output) is skipped, not logged.
             if (fullSize >= size) continue
-            if (fullSize > target) {
+            if (fullSize > effectiveTarget) {
                 extent[li] = lv.max
                 steps += "${label(li)}:${size - fullSize}"
                 size = fullSize
@@ -700,12 +900,12 @@ internal object ContextTrimPlanner {
         // Restore: the level that closed the gap may have freed more than the
         // earlier ones needed to give up. Most informative first: skeleton,
         // then offload, then reasoning.
-        if (size <= target && last > 0) {
+        if (size <= effectiveTarget && last > 0) {
             for (li in (0 until last).reversed()) {
                 if (extent[li] == 0) continue
                 val was = extent[li]
                 val zero = extent.copyOf().also { it[li] = 0 }
-                extent[li] = if (eval(zero).second <= target) 0 else smallest(li, 0, was)
+                extent[li] = if (eval(zero).second <= effectiveTarget) 0 else smallest(li, 0, was)
                 if (extent[li] == was) continue
                 val m = eval(extent).second
                 steps += "${levels[li].label}-restore(n=${extent[li]}/${its.size}):${size - m}"
@@ -713,6 +913,6 @@ internal object ContextTrimPlanner {
             }
         }
         val (current, after) = eval(extent)
-        return Result(stateOf(extent), current, before, after, target, steps)
+        return Result(stateOf(extent), current, before, after, effectiveTarget, steps)
     }
 }

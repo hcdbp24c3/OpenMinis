@@ -18,12 +18,12 @@ object TerminalSanitizer {
      * [T-android-longsession-sanitize-pretrim / GH#326] Ceiling applied to
      * [sanitize]'s INPUT, before its multi-pass rewrite.
      *
-     * Sized at 8x the 50 000-char output cap rather than close to it, because
+     * Sized at 12.5x the 32 000-char output cap rather than close to it, because
      * the trim happens before escape-stripping: the margin has to absorb
      * whatever the passes are about to delete, so that a result which would
      * have fitted under the final cap after cleaning is never shortened by
      * this. 400k chars is ~800 KB — bounded work for the passes, while still
-     * far more text than the 50k that ultimately survives.
+     * far more text than the 32k that ultimately survives.
      */
     internal const val PRE_SANITIZE_MAX_CHARS = 400_000
 
@@ -42,7 +42,7 @@ object TerminalSanitizer {
         // (foldCarriageReturns builds a StringBuilder, then two Regex.replace,
         // a .filter, and a .lines()/joinToString), so peak transient memory is
         // several times the raw output — while the caller throws all but
-        // [truncateIfNeeded]'s 50k away one line later. A command that dumps a
+        // [truncateIfNeeded]'s 32k away one line later. A command that dumps a
         // large file or a runaway build log therefore allocates hundreds of MB
         // of char[] for a result that was always going to be discarded, and
         // those large contiguous allocations are served by the allocator's
@@ -53,7 +53,7 @@ object TerminalSanitizer {
         // visible result is unchanged in every realistic case: sanitising can
         // only ever SHRINK the text (it deletes escapes and control bytes), so
         // any input already under the margin is untouched, and for a larger one
-        // the head/tail this keeps still bracket far more than the 50k that
+        // the head/tail this keeps still bracket far more than the 32k that
         // survives. Only the discarded middle of an enormous dump is affected,
         // and that middle was never going to be shown.
         return sanitizeCaptured(truncateIfNeeded(raw, PRE_SANITIZE_MAX_CHARS))
@@ -94,7 +94,7 @@ object TerminalSanitizer {
     /**
      * Truncate output if it exceeds maxChars, keeping head and tail.
      */
-    fun truncateIfNeeded(output: String, maxChars: Int = 50_000): String {
+    fun truncateIfNeeded(output: String, maxChars: Int = 32_000): String {
         if (output.length <= maxChars) return output
 
         val keepEach = maxChars / 2

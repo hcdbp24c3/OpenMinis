@@ -439,7 +439,7 @@ object SshTools {
         val (expr, pathErr) = pathExpr(path, dir)
         if (expr == null) return ToolExecutionResult(pathErr.orEmpty(), false, toolTitle = title)
         val offset = args.optInt("offset", 1).coerceAtLeast(1)
-        val maxLength = args.optInt("max_length", 15000).coerceAtMost(80_000)
+        val maxLength = args.optInt("max_length", 15000).coerceAtMost(50_000)
         val direction = args.optString("direction", "head")
         val lines = if (args.has("lines")) args.optInt("lines") else null
         if (lines != null && lines < 0) return ToolExecutionResult("Error: 'lines' must not be negative", false, toolTitle = title)

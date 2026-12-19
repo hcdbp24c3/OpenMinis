@@ -30,7 +30,13 @@ final class ContextTrimPlannerTests: XCTestCase {
     private func off() -> P.Offloader { FakeOffloader().fn }
 
     private func cjk(_ n: Int) -> String { String(repeating: "想", count: n) }
-    private func res(_ n: Int) -> String { String(repeating: "结", count: n) }
+    /// Result body of `n` chars, distinct per iteration: identical bodies
+    /// would (correctly) de-duplicate in apply since [fork: tool-prune],
+    /// which is not what these ladder tests measure. Android parity.
+    private func res(_ i: Int, _ n: Int) -> String {
+        n >= 8 ? String(repeating: "结", count: n - 4) + String(format: "%04d", i)
+               : String(repeating: "结", count: n)
+    }
 
     private func user(_ text: String, _ id: String) -> AgentMessage {
         var m = AgentMessage(role: .user, parts: [.text(text)])
@@ -49,7 +55,7 @@ final class ContextTrimPlannerTests: XCTestCase {
         asst.dbMessageId = "a\(i)"
         asst.reasoningContent = reasoning > 0 ? cjk(reasoning) : nil
         var carrier = AgentMessage(role: .user, parts: [
-            .toolResult(id: id, name: tool, content: res(result), isError: false, imageData: image,
+            .toolResult(id: id, name: tool, content: res(i, result), isError: false, imageData: image,
                         imageMimeType: image == nil ? nil : "image/png", isOffloadReadback: readback),
         ])
         carrier.dbMessageId = "r\(i)"
@@ -308,7 +314,7 @@ final class ContextTrimPlannerTests: XCTestCase {
             XCTAssertTrue(u[i].offloaded)
         }
         for i in 3..<6 {
-            XCTAssertEqual(r[i].content, res(3_000), "protected tail untouched")
+            XCTAssertEqual(r[i].content, res(i, 3_000), "protected tail untouched")
             XCTAssertEqual(u[i].input["content"] as? String, body)
             XCTAssertFalse(u[i].offloaded)
         }
@@ -340,7 +346,7 @@ final class ContextTrimPlannerTests: XCTestCase {
         let fake = FakeOffloader()
         let its = P.iterations(history)
         let shrunk = P.apply(history, state: P.State(shrinkBefore: its[1].key), offloader: fake.fn)!
-        XCTAssertEqual(results(shrunk)[0].content, res(3_000), "L2 leaves it alone")
+        XCTAssertEqual(results(shrunk)[0].content, res(0, 3_000), "L2 leaves it alone")
         let skeleton = P.apply(history, state: P.State(skeletonBefore: its[1].key), offloader: fake.fn)!
         XCTAssertTrue(results(skeleton)[0].content.contains("full output kept in the chat history"))
         XCTAssertLessThan(results(skeleton)[0].content.count, 400)
@@ -359,7 +365,7 @@ final class ContextTrimPlannerTests: XCTestCase {
         XCTAssertTrue(r0.content.contains("[shortened for context (image omitted); full output: /var/minis/offloads/tools/shell_execute_call_0.txt]"))
         XCTAssertNil(r0.imageBytes, "image dropped")
         XCTAssertLessThanOrEqual(r0.content.split(separator: "\n")[0].count, P.skeletonChars)
-        XCTAssertEqual(results(applied)[1].content, res(20), "a small result is already a skeleton")
+        XCTAssertEqual(results(applied)[1].content, res(1, 20), "a small result is already a skeleton")
         XCTAssertEqual(uses(applied)[0].name, "shell_execute", "the call itself stays")
         assertWellFormed(applied)
     }
@@ -445,7 +451,7 @@ final class ContextTrimPlannerTests: XCTestCase {
         let kept = uses(with.messages).map(\.id)
         XCTAssertFalse(kept.contains("call_0"))
         XCTAssertTrue(kept.contains("call_17") && kept.contains("call_18") && kept.contains("call_19"))
-        XCTAssertEqual(results(with.messages).last!.content, res(1_500))
+        XCTAssertEqual(results(with.messages).last!.content, res(19, 1_500))
         XCTAssertTrue(text(with.messages[0]).hasPrefix("请把计划表写完"))
         assertWellFormed(with.messages)
     }
@@ -519,7 +525,7 @@ final class ContextTrimPlannerTests: XCTestCase {
         let again = P.apply(grown, state: r.state, offloader: off())!
         XCTAssertEqual(dump(Array(again.prefix(r.messages.count))), dump(r.messages), "prefix cache keeps hitting")
         XCTAssertEqual(again.last { $0.role == .assistant }?.reasoningContent, cjk(2_000), "new turns arrive untouched")
-        XCTAssertEqual(results(again).suffix(2).map(\.content), [res(50), res(50)])
+        XCTAssertEqual(results(again).suffix(2).map(\.content), [res(12, 50), res(13, 50)])
     }
 
     func testAFullExtentLevelDoesNotReachIterationsAddedLater() {
@@ -557,7 +563,7 @@ final class ContextTrimPlannerTests: XCTestCase {
                        options: P.Options(stripReasoning: true, reasoningFloor: 0, keepRecentIterations: 1, allowCollapse: true),
                        measure: measure, offloader: off())
         XCTAssertTrue(reasoningOf(r.messages).allSatisfy { $0 == "" })
-        XCTAssertEqual(results(r.messages).last!.content, res(2_500), "newest result intact")
+        XCTAssertEqual(results(r.messages).last!.content, res(5, 2_500), "newest result intact")
         XCTAssertTrue(r.reachedTarget)
         assertWellFormed(r.messages)
     }
@@ -578,7 +584,7 @@ final class ContextTrimPlannerTests: XCTestCase {
         XCTAssertTrue(r.reachedTarget, "after=\(r.after)")
         XCTAssertTrue(text(r.messages[0]).hasPrefix("请把计划表写完"), "the user's request is kept")
         XCTAssertEqual(Array(uses(r.messages).map(\.id).suffix(3)), ["call_197", "call_198", "call_199"])
-        XCTAssertEqual(Array(results(r.messages).suffix(3)).map(\.content), [res(3_000), res(3_000), res(3_000)],
+        XCTAssertEqual(Array(results(r.messages).suffix(3)).map(\.content), [res(197, 3_000), res(198, 3_000), res(199, 3_000)],
                        "newest three iterations intact")
         XCTAssertEqual(r.messages.last { $0.role == .assistant }?.reasoningContent, cjk(15_000),
                        "the newest step keeps its reasoning")
@@ -595,6 +601,62 @@ final class ContextTrimPlannerTests: XCTestCase {
         XCTAssertGreaterThan(measure(P.apply(history, state: fewer, offloader: off())!), target)
         XCTAssertEqual(uses(r.messages).count, 200, "no step was removed")
         assertWellFormed(r.messages)
+    }
+
+    // MARK: - [fork: tool-prune] budget prune + dedup (Android parity)
+
+    func testBudgetForWindowClamps() {
+        XCTAssertEqual(P.budgetForWindow(1_000_000), 160_000)
+        XCTAssertEqual(P.budgetForWindow(256_000), 51_200)
+        XCTAssertEqual(P.budgetForWindow(128_000), 32_000)
+    }
+
+    func testBudgetPrunesMediumResultsFarBelowTheTarget() {
+        // 113 distinct ~13.8k-char results, the field shape: total under
+        // the 1M watermark target, tool results far over the 160k budget.
+        let sentence = "lorem ipsum dolor sit amet consectetur adipiscing elit "
+        func medium(_ i: Int) -> [AgentMessage] {
+            var asst = AgentMessage(role: .assistant, parts: [
+                .toolUse(id: "call_\(i)", name: "shell_execute", input: ["command": "run \(i)"])])
+            asst.dbMessageId = "a\(i)"
+            var carrier = AgentMessage(role: .user, parts: [
+                .toolResult(id: "call_\(i)", name: "shell_execute",
+                            content: "step \(i) output\n" + String(repeating: sentence, count: 250) + "\nstep \(i) done",
+                            isError: false)])
+            carrier.dbMessageId = "r\(i)"
+            return [asst, carrier]
+        }
+        let history = [user("do the long task", "u0")] + (0..<113).flatMap(medium)
+        let wm = P.watermarks(window: 1_000_000, fixed: 21_000, maxOutput: 16_384)!
+        XCTAssertLessThan(measure(history), wm.target)
+        XCTAssertGreaterThan(P.toolResultTokens(history), 300_000)
+        var options = opts(strip: false)
+        options.toolResultBudgetTokens = P.budgetForWindow(wm.window)
+        let r = P.plan(history, target: wm.target, options: options, measure: measure, offloader: off())
+        XCTAssertTrue(r.steps.contains { $0.hasPrefix("PR(") }, "steps=\(r.steps)")
+        XCTAssertLessThanOrEqual(P.toolResultTokens(r.messages), 140_000)
+        let pruned = results(r.messages).filter { P.isPrunedPlaceholder($0.content) }
+        XCTAssertTrue((60...110).contains(pruned.count), "pruned=\(pruned.count)")
+        XCTAssertTrue(pruned.allSatisfy { $0.content.contains("full output: /var/minis/offloads/tools/") })
+        XCTAssertFalse(P.isPrunedPlaceholder(results(r.messages).last!.content), "newest stays whole")
+    }
+
+    func testIdenticalResultsKeepTheFirstCopyWhole() {
+        let same = String(repeating: "z", count: 5_000)
+        func iter(_ i: Int, _ content: String) -> [AgentMessage] {
+            var asst = AgentMessage(role: .assistant, parts: [
+                .toolUse(id: "call_\(i)", name: "shell_execute", input: ["command": "run \(i)"])])
+            asst.dbMessageId = "a\(i)"
+            var carrier = AgentMessage(role: .user, parts: [
+                .toolResult(id: "call_\(i)", name: "shell_execute", content: content, isError: false)])
+            carrier.dbMessageId = "r\(i)"
+            return [asst, carrier]
+        }
+        let history = [user("task", "u0")] + iter(0, same) + iter(1, same)
+        let applied = P.apply(history, state: P.State(), offloader: off())!
+        XCTAssertEqual(results(applied)[0].content, same)
+        XCTAssertEqual(results(applied)[1].content,
+                       "[duplicate tool result omitted: identical to an earlier shell_execute result, 5000 chars]")
     }
 
     func testPlanningTwiceGivesTheSameState() {

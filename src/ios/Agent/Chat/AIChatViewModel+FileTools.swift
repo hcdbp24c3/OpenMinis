@@ -446,7 +446,7 @@ extension AIChatViewModel {
                 tail: ((dict["direction"] as? String)?.lowercased() ?? "head") == "tail",
                 offset: max(1, (dict["offset"] as? Int) ?? 1),
                 lines: dict["lines"] as? Int,
-                maxChars: min((dict["max_length"] as? Int) ?? Self.kMaxToolResultChars, 80_000))
+                maxChars: min((dict["max_length"] as? Int) ?? Self.kMaxToolResultChars, 50_000))
             switch await Self.readNetworkFile(entry, path: inner, toolPath: path, request: ask, limit: Self.networkFileReadLimit) {
             case .failure(let message):
                 return FileToolResult(output: message, success: false)
@@ -474,9 +474,9 @@ extension AIChatViewModel {
         // happily inline a 400 KB base64 image into a tool_result —
         // observed on Android as a 43 s StaticLayout / LineBreaker stall
         // when that 800 KB string later renders as a single message bubble.
-        // Mirror the Android FileReadTool 80 KB cap so both platforms refuse
+        // Mirror the Android FileReadTool 50 KB cap so both platforms refuse
         // the same oversized reads regardless of the agent-supplied value.
-        let kMaxFileReadChars = 80_000
+        let kMaxFileReadChars = 50_000
         let requested = (dict["max_length"] as? Int) ?? Self.kMaxToolResultChars
         let maxLength = min(requested, kMaxFileReadChars)
         let direction = (dict["direction"] as? String)?.lowercased() ?? "head"

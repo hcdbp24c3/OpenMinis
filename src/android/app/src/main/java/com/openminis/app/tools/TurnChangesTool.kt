@@ -12,7 +12,7 @@ import org.json.JSONObject
  */
 object TurnChangesTool {
     const val NAME = "turn_changes"
-    const val MAX_PATCH_CHARS = 30_000
+    const val MAX_PATCH_CHARS = 16_000
 
     fun definition(): AgentToolDefinition = AgentToolDefinition(
         name = NAME,

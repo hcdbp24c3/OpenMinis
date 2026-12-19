@@ -53,8 +53,8 @@ object RepoDigestTool {
     private const val RAW_ROOT = "https://raw.githubusercontent.com"
     private const val DEFAULT_MAX_FILES = 40
     private const val HARD_MAX_FILES = 200
-    private const val DEFAULT_MAX_CHARS = 60_000
-    private const val HARD_MAX_CHARS = 200_000
+    private const val DEFAULT_MAX_CHARS = 32_000
+    private const val HARD_MAX_CHARS = 64_000
     private const val MAX_FILE_BYTES = 300_000
 
     private val client: OkHttpClient by lazy {
@@ -123,7 +123,7 @@ object RepoDigestTool {
                 enumValues = listOf("tree", "files", "file"),
             ),
             "max_files" to AgentToolParam("integer", "How many files to include (default 40, maximum 200)."),
-            "max_chars" to AgentToolParam("integer", "Total character budget for the digest (default 60000, maximum 200000)."),
+            "max_chars" to AgentToolParam("integer", "Total character budget for the digest (default 32000, maximum 64000)."),
         ),
         required = listOf("tool_title", "url"),
         propertyOrdering = listOf("tool_title", "url", "ref", "path", "include", "exclude", "format"),

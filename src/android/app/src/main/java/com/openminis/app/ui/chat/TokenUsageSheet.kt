@@ -289,6 +289,17 @@ fun TokenUsageSheet(
                             }
                         }
                     }
+                    if (bd.prunedToolResults > 0 || bd.duplicateToolResults > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.token_usage_pruned_tool_results,
+                                bd.prunedToolResults, bd.duplicateToolResults,
+                            ),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = stringResource(R.string.token_usage_breakdown_footnote),

@@ -21,8 +21,8 @@ enum RepoDigestTool {
     private static let rawRoot = "https://raw.githubusercontent.com"
     private static let defaultMaxFiles = 40
     private static let hardMaxFiles = 200
-    private static let defaultMaxChars = 60_000
-    private static let hardMaxChars = 200_000
+    private static let defaultMaxChars = 32_000
+    private static let hardMaxChars = 64_000
     private static let maxFileBytes = 300_000
 
     struct Execution {
@@ -97,7 +97,7 @@ enum RepoDigestTool {
                     enumValues: ["tree", "files", "file"]
                 ),
                 "max_files": AgentToolParam(type: .integer, description: "How many files to include (default 40, maximum 200)."),
-                "max_chars": AgentToolParam(type: .integer, description: "Total character budget for the digest (default 60000, maximum 200000)."),
+                "max_chars": AgentToolParam(type: .integer, description: "Total character budget for the digest (default 32000, maximum 64000)."),
             ],
             required: ["tool_title", "url"],
             propertyOrdering: ["tool_title", "url", "ref", "path", "include", "exclude", "format"]

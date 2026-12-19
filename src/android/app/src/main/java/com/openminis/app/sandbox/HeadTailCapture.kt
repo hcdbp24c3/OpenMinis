@@ -6,7 +6,7 @@ package com.openminis.app.sandbox
  * The shell readers used to append everything a command printed to one
  * StringBuilder and hand the whole string on, although
  * [TerminalSanitizer.sanitize] cuts its input down to
- * [TerminalSanitizer.PRE_SANITIZE_MAX_CHARS] first and only ~50k ever reaches
+ * [TerminalSanitizer.PRE_SANITIZE_MAX_CHARS] first and only ~32k ever reaches
  * the model. A command printing tens of MB (a grep through minified bundles,
  * `yes | head -c 60000000`) therefore grew a char[] of hundreds of MB, doubled
  * it on every growth step and copied it again in toString() - an
