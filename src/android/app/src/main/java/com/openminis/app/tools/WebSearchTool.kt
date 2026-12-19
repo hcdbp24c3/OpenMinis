@@ -783,27 +783,7 @@ object WebSearchTool {
                     parseText = { text, n -> WebSearchAuto.parseTextBlocks(text, n) },
                 )
 
-                WebSearchSettings.Engine.SEARXNG -> {
-                    val base = context?.let { WebSearchSettings.searxngUrl(it) }.orEmpty().trimEnd('/')
-                    if (base.isEmpty()) return Attempt(emptyList(), "SearXNG URL is not configured")
-                    val endpoint = if (base.endsWith("/search")) base else "$base/search"
-                    val headers = linkedMapOf<String, String>()
-                    // [T-android-web-search] Kelivo's SearXNG supports an instance
-                    // behind HTTP Basic auth; blank means anonymous.
-                    val auth = context?.let { WebSearchSettings.searxngAuth(it) }.orEmpty()
-                    if (auth.isNotEmpty()) {
-                        val token = android.util.Base64.encodeToString(
-                            auth.toByteArray(StandardCharsets.UTF_8),
-                            android.util.Base64.NO_WRAP,
-                        )
-                        headers["Authorization"] = "Basic $token"
-                    }
-                    val timeRange = if (recency != null) "&time_range=$recency" else ""
-                    val body = fetchUrl("$endpoint?q=${enc(query)}&format=json$timeRange", headers, context)
-                        ?: return Attempt(emptyList(), "empty response from SearXNG")
-                    val parsed = parseSearxJson(body, max)
-                    Attempt(parsed, if (parsed.isEmpty()) "SearXNG returned no results" else null)
-                }
+                WebSearchSettings.Engine.SEARXNG -> searchSearxng(query, max, context, options, recency)
 
                 WebSearchSettings.Engine.CUSTOM -> {
                     val template = context?.let { WebSearchSettings.customUrl(it) }.orEmpty()
@@ -1504,6 +1484,183 @@ object WebSearchTool {
         "You are a search assistant. Answer with the facts you retrieved and cite them."
 
     // ── Generic parsers ────────────────────────────────────────────────────
+
+    /**
+     * [T-searxng-instance] One SearXNG instance, JSON first, HTML second.
+     *
+     * Most public instances disable `format=json` (it must be listed in the
+     * instance's `search.formats`, and many operators leave it out), which
+     * answers 403 — and bot protection answers 429 to datacenter IPs. The
+     * old code only ever asked for JSON, so pasting a perfectly good
+     * instance root (https://www.isci.si/) failed with a bare status. Now:
+     * JSON, and on a refusal or a non-JSON body, the HTML results page of
+     * the same instance; the error names the actual cause either way.
+     */
+    private fun searchSearxng(
+        query: String,
+        max: Int,
+        context: Context?,
+        options: SearchOptions,
+        recency: String?,
+    ): Attempt {
+        val raw = context?.let { WebSearchSettings.searxngUrl(it) }.orEmpty()
+        if (raw.isBlank()) return Attempt(emptyList(), "SearXNG URL is not configured")
+        val jsonUrl = searxngSearchUrl(raw, query, recency, "json")
+            ?: return Attempt(emptyList(), "SearXNG URL is not a valid http(s) address — paste the instance root, e.g. https://searx.example")
+        val headers = linkedMapOf<String, String>()
+        // [T-android-web-search] Kelivo's SearXNG supports an instance
+        // behind HTTP Basic auth; blank means anonymous.
+        val auth = context?.let { WebSearchSettings.searxngAuth(it) }.orEmpty()
+        if (auth.isNotEmpty()) {
+            val token = android.util.Base64.encodeToString(
+                auth.toByteArray(StandardCharsets.UTF_8),
+                android.util.Base64.NO_WRAP,
+            )
+            headers["Authorization"] = "Basic $token"
+        }
+        headers.putAll(scrapeHeaders(options))
+
+        var jsonError: SearchHttpException? = null
+        var jsonNote: String? = null
+        try {
+            val body = fetchUrl(jsonUrl, headers + ("Accept" to "application/json"), context)
+            if (body != null) {
+                val trimmed = body.trimStart()
+                if (trimmed.startsWith("{")) {
+                    val parsed = parseSearxJson(body, max)
+                    if (parsed.isNotEmpty()) return Attempt(parsed, null)
+                    jsonNote = "SearXNG returned no results"
+                } else {
+                    // A 200 that is not JSON is a bot-check / login page.
+                    jsonNote = "SearXNG answered with a web page instead of JSON (bot check or login?)"
+                }
+            } else {
+                jsonNote = "empty response from SearXNG"
+            }
+        } catch (e: SearchHttpException) {
+            jsonError = e
+            // 429 is the instance's limiter speaking; the HTML page is
+            // behind the same limiter, so do not spend a second request.
+            if (e.code == 429) {
+                return Attempt(
+                    emptyList(),
+                    "SearXNG instance rate-limited this client (HTTP 429) — its bot protection " +
+                        "is refusing requests from this network; try again later or use another instance",
+                    e.code,
+                    e.retryAfterMs,
+                )
+            }
+        }
+
+        // HTML fallback: instances without JSON in search.formats still
+        // serve the normal results page.
+        val htmlUrl = searxngSearchUrl(raw, query, recency, "html") ?: return Attempt(emptyList(), jsonNote)
+        return try {
+            val html = fetchUrl(htmlUrl, headers, context)
+            val parsed = if (html == null) emptyList() else parseSearxHtml(html, max)
+            when {
+                parsed.isNotEmpty() -> Attempt(parsed, null)
+                jsonError != null -> Attempt(
+                    emptyList(),
+                    searxngRefusal(jsonError.code),
+                    jsonError.code,
+                    jsonError.retryAfterMs,
+                )
+                else -> Attempt(emptyList(), jsonNote ?: "SearXNG returned no results")
+            }
+        } catch (e: SearchHttpException) {
+            Attempt(emptyList(), searxngRefusal(e.code), e.code, e.retryAfterMs)
+        }
+    }
+
+    /** Why an instance refused, in words the user can act on. */
+    internal fun searxngRefusal(code: Int): String = when (code) {
+        429 -> "SearXNG instance rate-limited this client (HTTP 429) — its bot protection " +
+            "is refusing requests from this network; try again later or use another instance"
+        401 -> "SearXNG instance needs credentials (HTTP 401) — set the basic-auth field, or use a public instance"
+        403 -> "SearXNG instance refused the request (HTTP 403) — JSON format is usually disabled " +
+            "on public instances and this one blocks the HTML page too; use another instance or your own"
+        404 -> "SearXNG search path not found (HTTP 404) — check the instance URL"
+        in 500..599 -> "SearXNG instance error (HTTP $code)"
+        else -> "SearXNG instance answered HTTP $code"
+    }
+
+    /**
+     * [T-searxng-instance] The `/search` URL for whatever the user pasted:
+     * instance root (`https://www.isci.si/`), a subpath install
+     * (`https://host/searxng`), the endpoint itself (`.../search`), or a
+     * full search URL with stale params (q/format/time_range replaced,
+     * other params kept). A missing scheme is read as https. Null when
+     * there is no usable http(s) host.
+     */
+    internal fun searxngSearchUrl(raw: String, query: String, recency: String?, format: String): String? {
+        var text = raw.trim()
+        if (text.isEmpty()) return null
+        if (!text.contains("://")) text = "https://$text"
+        val uri = try {
+            java.net.URI(text)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host ?: return null
+        val authority = buildString {
+            if (!uri.rawUserInfo.isNullOrEmpty()) append(uri.rawUserInfo).append('@')
+            append(host)
+            if (uri.port > 0) append(':').append(uri.port)
+        }
+        var path = uri.rawPath.orEmpty().trimEnd('/')
+        if (!path.endsWith("/search")) path = "$path/search"
+        val kept = uri.rawQuery.orEmpty().split('&')
+            .filter { it.isNotEmpty() }
+            .filter {
+                val name = it.substringBefore('=').lowercase()
+                name != "q" && name != "format" && name != "time_range"
+            }
+        val params = kept + listOfNotNull(
+            "q=" + enc(query),
+            "format=$format",
+            recency?.let { "time_range=$it" },
+        )
+        return "$scheme://$authority$path?${params.joinToString("&")}"
+    }
+
+    /**
+     * [T-searxng-instance] The simple theme's results page: one
+     * `<article class="result …">` per hit, title link in the `<h3>`,
+     * snippet in `<p class="content">`. Internal links (preferences,
+     * cached pages, the search box itself) are not results.
+     */
+    internal fun parseSearxHtml(html: String, max: Int = MAX_RESULTS): List<Result> {
+        if (max <= 0) return emptyList()
+        val out = ArrayList<Result>(max)
+        val seen = HashSet<String>()
+        val article = Regex(
+            """<article[^>]*class="[^"]*\bresult\b[^"]*"[^>]*>([\s\S]*?)</article>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val titleLink = Regex(
+            """<h3[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val content = Regex(
+            """<p[^>]*class="[^"]*\bcontent\b[^"]*"[^>]*>([\s\S]*?)</p>""",
+            RegexOption.IGNORE_CASE,
+        )
+        for (block in article.findAll(html)) {
+            val inner = block.groupValues[1]
+            val link = titleLink.find(inner) ?: continue
+            val url = HtmlText.decodeEntities(link.groupValues[1]).trim()
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            val title = stripTags(link.groupValues[2])
+            if (title.isBlank() || !seen.add(url)) continue
+            val snippet = content.find(inner)?.let { stripTags(it.groupValues[1]) }.orEmpty()
+            out += Result(title, url, snippet)
+            if (out.size >= max) break
+        }
+        return out
+    }
 
     internal fun parseSearxJson(json: String, max: Int = MAX_RESULTS): List<Result> {
         val out = ArrayList<Result>(max)

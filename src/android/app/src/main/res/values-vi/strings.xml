@@ -3148,7 +3148,7 @@
     <string name="web_search_not_configured">Chưa cấu hình</string>
     <string name="web_search_key_saved">Đã lưu khóa API</string>
     <string name="web_search_ddg_detail">Tìm kiếm HTML không cần thông tin xác thực. Công cụ mặc định.</string>
-    <string name="web_search_searxng_detail">Thực thể SearXNG công khai hoặc tự lưu trữ. Dán điểm cuối tìm kiếm hoặc gốc của trang.</string>
+    <string name="web_search_searxng_detail">Instance SearXNG công khai hoặc tự host. Dán gốc instance (vd https://searx.example) — app thử JSON trước, rồi tới trang HTML. Nhiều instance công khai giới hạn tốc độ (HTTP 429) hoặc tắt JSON; nút Test sẽ nói rõ.</string>
     <string name="web_search_bing_detail">Khóa đăng ký Microsoft Bing Web Search v7.</string>
     <string name="web_search_custom_url">URL tìm kiếm</string>
     <string name="web_search_custom_key">Khóa API (tùy chọn)</string>

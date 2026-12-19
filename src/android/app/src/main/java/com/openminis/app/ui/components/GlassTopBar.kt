@@ -57,6 +57,15 @@ import com.openminis.app.ui.theme.ChatColors
 internal class GlassBarScope(val top: Dp, private val backdrop: ChatBackdrop?) {
     /** Grows the node up behind the bar and records it for the bar's blur. */
     fun Modifier.behindTopBar(): Modifier = extendBeyondParent(top).chatBackdropSource(backdrop)
+
+    /**
+     * Tell the glass the page is scrolling, so it sheds its stacked blur
+     * bands while the list moves (glassScrollPolicy), as the chat does.
+     * Read in draw only; flipping it never recomposes the page.
+     */
+    fun setScrolling(scrolling: Boolean) {
+        backdrop?.scrolling = scrolling
+    }
 }
 
 /** A transparent bar: [GlassBarBody]'s scrim, drawn under it, is its surface. */

@@ -16,6 +16,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +86,19 @@ internal fun WebSearchProvidersPage(
 
     val enabled = entries.filter { it.enabled }
     val disabled = entries.filter { !it.enabled }
+    // [T-websearch-scroll-jump] Statuses read SharedPreferences per engine;
+    // computing them inline re-read 30 engines on every recomposition of
+    // this page (scroll frames included, via the glass bar). Once per
+    // entries change is enough: a key/URL edit happens on the detail page,
+    // which also toggles entries or returns through a fresh composition.
+    val statuses = remember(entries) {
+        entries.associate { entry ->
+            entry.id to WebSearchSettings.Engine.entries
+                .firstOrNull { it.id == entry.id }
+                ?.let { statusFor(context, it) }
+                .orEmpty()
+        }
+    }
     val parallel = mode == WebSearchMulti.MODE_PARALLEL
     val auto = mode == WebSearchMulti.MODE_AUTO
 
@@ -179,9 +193,13 @@ internal fun WebSearchProvidersPage(
         enabled.forEachIndexed { index, entry ->
             val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == entry.id }
             if (engine != null) {
+              // [T-websearch-scroll-jump] Stable identity per provider, so
+              // toggling/reordering moves rows instead of rebinding the
+              // row (and its Switch) that happens to sit at that index.
+              key(entry.id) {
                 SettingsRow(
                     title = "${index + 1}. ${engine.displayName}",
-                    subtitle = statusFor(context, engine),
+                    subtitle = statuses[entry.id].orEmpty(),
                     showChevron = false,
                     showDivider = index < enabled.lastIndex,
                     onClick = { onOpen(engine) },
@@ -210,6 +228,7 @@ internal fun WebSearchProvidersPage(
                         }
                     },
                 )
+              }
             }
         }
     }
@@ -218,9 +237,10 @@ internal fun WebSearchProvidersPage(
         disabled.forEachIndexed { index, entry ->
             val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == entry.id }
             if (engine != null) {
+              key(entry.id) {
                 SettingsRow(
                     title = engine.displayName,
-                    subtitle = statusFor(context, engine),
+                    subtitle = statuses[entry.id].orEmpty(),
                     showChevron = false,
                     showDivider = index < disabled.lastIndex,
                     onClick = { onOpen(engine) },
@@ -233,6 +253,7 @@ internal fun WebSearchProvidersPage(
                         )
                     },
                 )
+              }
             }
         }
     }
