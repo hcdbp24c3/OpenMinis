@@ -2,6 +2,7 @@ package com.openminis.app.ui.settings
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +51,12 @@ fun WebSearchSettingsScreen(onBack: () -> Unit) {
     var customKey by remember { mutableStateOf(WebSearchSettings.customKey(context)) }
     var customHeader by remember { mutableStateOf(WebSearchSettings.customKeyHeader(context)) }
     var detail by remember { mutableStateOf<WebSearchSettings.Engine?>(null) }
+    // [T-websearch-scroll-jump] One scroll state per page. The list and the
+    // provider detail used to share the scaffold's single state: opening a
+    // provider (a short page) clamped the shared offset to that page's
+    // max, so coming back landed at the top of the 30-row list.
+    val listScroll = rememberScrollState()
+    val detailScroll = rememberScrollState()
 
     BackHandler(enabled = detail != null) { detail = null }
 
@@ -64,6 +71,7 @@ fun WebSearchSettingsScreen(onBack: () -> Unit) {
         } else {
             null
         },
+        scrollState = if (detail == null) listScroll else detailScroll,
     ) {
         val current = detail
         if (current == null) {
@@ -95,7 +103,7 @@ fun WebSearchSettingsScreen(onBack: () -> Unit) {
                     CredentialField(
                         label = stringResource(R.string.web_search_searxng_url),
                         value = searx,
-                        placeholder = "https://searx.example/search",
+                        placeholder = "https://searx.example",
                     ) {
                         searx = it
                         WebSearchSettings.setSearxngUrl(context, it)

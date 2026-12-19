@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -39,6 +40,8 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +89,11 @@ fun SettingsScaffold(
     centerTitle: Boolean = false,
     floatingActionButton: @Composable (() -> Unit)? = null,
     scrollable: Boolean = true,
+    // [T-websearch-scroll-jump] A caller with two pages in one scaffold
+    // (list + detail) hoists one ScrollState per page: sharing one state
+    // let the short detail page clamp the list's offset to its own max,
+    // so returning landed at the top. Null keeps the scaffold's own.
+    scrollState: ScrollState? = null,
     // [T-android-storage-usage-cache] Optional bottom action bar (e.g. a
     // selection mode's actions). Null keeps every existing caller unchanged.
     bottomBar: @Composable (() -> Unit)? = null,
@@ -138,12 +146,21 @@ fun SettingsScaffold(
         // [UI-261113-16] A scrolling page runs behind the bar (GlassBarBody). A
         // page that scrolls on its own (scrollable = false) keeps the body
         // below the bar, which then only shows the background colour.
-        val scroll = rememberScrollState()
+        val ownScroll = rememberScrollState()
+        val scroll = scrollState ?: ownScroll
         com.openminis.app.ui.components.GlassBarBody(
             padding = padding,
             modifier = Modifier.imePadding(),
             contentBehind = { if (scrollable) scroll.value > 0 else false },
         ) { bar ->
+            // [T-websearch-scroll-jump] Feed the glass the scroll state, as
+            // ChatScreen does: without it every settings page kept all
+            // three blur bands redrawing the recorded column on every
+            // scroll frame, which on the longest page (Web search, 30
+            // provider rows) dropped frames and ghosted rows mid-fling.
+            LaunchedEffect(scroll, bar) {
+                snapshotFlow { scroll.isScrollInProgress }.collect { bar.setScrolling(it) }
+            }
             if (scrollable) {
                 Column(
                     modifier = with(bar) { Modifier.fillMaxSize().behindTopBar() }

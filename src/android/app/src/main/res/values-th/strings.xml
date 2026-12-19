@@ -1949,7 +1949,7 @@
 <string name="web_search_not_configured">Not configured</string>
 <string name="web_search_key_saved">API key saved</string>
 <string name="web_search_ddg_detail">HTML search with no credentials. Default engine.</string>
-<string name="web_search_searxng_detail">Public or self-hosted SearXNG instance. Paste the search endpoint or site origin.</string>
+<string name="web_search_searxng_detail">Public or self-hosted SearXNG instance. Paste the instance root (e.g. https://searx.example) — JSON is tried first, then the HTML results page. Many public instances rate-limit (HTTP 429) or disable JSON; Test says which.</string>
 <string name="web_search_bing_detail">Microsoft Bing Web Search v7 subscription key.</string>
 <string name="web_search_custom_url">Search URL</string>
 <string name="web_search_custom_key">API key (optional)</string>
