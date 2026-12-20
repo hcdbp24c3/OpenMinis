@@ -148,33 +148,80 @@ object ThemePresets {
     /** Black or white, whichever reads on [argb]. */
     fun onColor(argb: Long): Long = if (luminance(argb) > 0.55) 0xFF111111 else 0xFFFFFFFF
 
+    /** WCAG contrast ratio between two ARGB colours (1.0 = identical). */
+    fun contrastRatio(a: Long, b: Long): Double {
+        fun lin(argb: Long): Double {
+            fun channel(shift: Int): Double {
+                val c = ((argb shr shift) and 0xFF) / 255.0
+                return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        val la = lin(a)
+        val lb = lin(b)
+        val (hi, lo) = if (la >= lb) la to lb else lb to la
+        return (hi + 0.05) / (lo + 0.05)
+    }
+
+    /**
+     * [audit-p1] [fg] adjusted until it reads on [bg] at [minRatio], by
+     * blending toward whichever of black/white can reach the ratio. A
+     * custom palette with text ≈ background used to make the whole app
+     * unreadable, settings included, with no way back but guessing.
+     */
+    fun ensureContrast(fg: Long, bg: Long, minRatio: Double = 4.5): Long {
+        if (contrastRatio(fg, bg) >= minRatio) return fg
+        val towardBlack = contrastRatio(0xFF000000, bg) >= contrastRatio(0xFFFFFFFF, bg)
+        val end = if (towardBlack) 0xFF000000 else 0xFFFFFFFF
+        var lo = 0.0
+        var hi = 1.0
+        repeat(24) {
+            val mid = (lo + hi) / 2
+            if (contrastRatio(blend(fg, end, mid), bg) >= minRatio) hi = mid else lo = mid
+        }
+        return blend(fg, end, hi)
+    }
+
     /**
      * A full token set from the four colours the user picks. The dark variant
      * is the same hues pulled toward black with light text, so one custom
      * palette works in both modes.
      */
     fun customTokens(primary: Long, background: Long, surface: Long, text: Long, dark: Boolean): DesignTokens {
+        // [audit-p1] Contrast guard: text must read on both background and
+        // surface, primary/link must read on background. The picks are
+        // honoured as far as readability allows, never past it.
+        val safeText = ensureContrast(ensureContrast(text, background), surface)
+        val safePrimary = ensureContrast(primary, background, minRatio = 3.0)
         return if (!dark) {
             DesignTokens(
-                primary = primary,
-                onPrimary = onColor(primary),
+                primary = safePrimary,
+                onPrimary = onColor(safePrimary),
                 background = background,
                 surface = surface,
                 surfaceElevated = blend(surface, background, 0.35),
-                text = text,
-                secondaryText = blend(text, background, 0.35),
-                outline = blend(text, background, 0.78),
-                userBubble = blend(primary, surface, 0.82),
-                codeBg = blend(text, 0xFF000000, 0.25),
-                codeText = blend(primary, 0xFFFFFFFF, 0.45),
-                link = primary,
-                fab = blend(primary, background, 0.45),
+                text = safeText,
+                secondaryText = ensureContrast(blend(safeText, background, 0.35), background, minRatio = 3.0),
+                outline = blend(safeText, background, 0.78),
+                userBubble = blend(safePrimary, surface, 0.82),
+                codeBg = blend(safeText, 0xFF000000, 0.25),
+                codeText = ensureContrast(
+                    blend(safePrimary, 0xFFFFFFFF, 0.45),
+                    blend(safeText, 0xFF000000, 0.25),
+                    minRatio = 3.0,
+                ),
+                link = ensureContrast(safePrimary, surface, minRatio = 3.0),
+                fab = blend(safePrimary, background, 0.45),
             )
         } else {
             val bg = blend(background, 0xFF000000, 0.93)
             val surf = blend(surface, 0xFF000000, 0.86)
-            val darkText = blend(text, 0xFFFFFFFF, 0.88)
-            val darkPrimary = blend(primary, 0xFFFFFFFF, 0.22)
+            val darkText = ensureContrast(
+                ensureContrast(blend(text, 0xFFFFFFFF, 0.88), bg), surf,
+            )
+            val darkPrimary = ensureContrast(
+                blend(primary, 0xFFFFFFFF, 0.22), bg, minRatio = 3.0,
+            )
             DesignTokens(
                 primary = darkPrimary,
                 onPrimary = onColor(darkPrimary),
@@ -182,7 +229,7 @@ object ThemePresets {
                 surface = surf,
                 surfaceElevated = blend(surf, 0xFFFFFFFF, 0.10),
                 text = darkText,
-                secondaryText = blend(darkText, bg, 0.35),
+                secondaryText = ensureContrast(blend(darkText, bg, 0.35), bg, minRatio = 3.0),
                 outline = blend(darkText, bg, 0.72),
                 userBubble = blend(primary, surf, 0.55),
                 codeBg = blend(surf, 0xFF000000, 0.35),
@@ -195,6 +242,10 @@ object ThemePresets {
 
     /** The chat palette derived from [tokens] — same source as the scheme. */
     fun chatPaletteFor(tokens: DesignTokens, dark: Boolean): ChatPalette {
+        // [audit-p1] The default preset must reproduce the shipped palette
+        // exactly; deriving it shifted text/inline-code/tool colours.
+        val shipped = preset(DEFAULT_ID).let { if (dark) it.dark else it.light }
+        if (tokens == shipped) return if (dark) DarkChatPalette else LightChatPalette
         fun c(argb: Long) = Color(argb)
         fun alpha(argb: Long, a: Double) = Color((argb and 0xFFFFFF) or ((a * 255).toLong() shl 24))
         val chatBg = if (dark) tokens.background else tokens.surface

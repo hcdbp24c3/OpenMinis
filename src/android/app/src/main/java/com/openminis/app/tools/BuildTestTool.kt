@@ -108,6 +108,11 @@ object BuildTestTool {
                 false, toolTitle = title,
             )
         }
+        // [audit-p1] Local sandbox only: in an SSH conversation this would
+        // detect/run/report on the wrong project.
+        if (BuildTest.isRemote(context, sessionId)) {
+            return ToolExecutionResult(BuildTest.REMOTE_MESSAGE, false, toolTitle = title)
+        }
         return when (args.optString("action", "").trim().lowercase()) {
             "detect" -> {
                 val (dir, detected) = BuildTest.detectFor(context, sessionId)

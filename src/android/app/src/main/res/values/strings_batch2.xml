@@ -10,6 +10,7 @@
     <string name="build_test_no_project">No project directory set for this chat yet. Ask the agent to work in a project folder first.</string>
     <string name="build_test_detecting">Detecting project commands…</string>
     <string name="build_test_none_detected">No build/test commands detected in this project.</string>
+    <string name="build_test_remote_ssh">This conversation runs on an SSH host, so Build &amp; Test (local sandbox) would build the wrong project. Run the build/test command with shell_execute on the host instead.</string>
     <string name="build_test_run">Run</string>
     <string name="build_test_running">Running…</string>
     <string name="build_test_passed">Passed: %1$s (exit %2$d, %3$ds)</string>

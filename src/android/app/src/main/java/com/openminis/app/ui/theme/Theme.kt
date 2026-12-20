@@ -160,6 +160,12 @@ private val MinisShapes = Shapes(
  * preset or custom palette tints settings and chat together.
  */
 fun colorSchemeFor(tokens: ThemePresets.DesignTokens, dark: Boolean): androidx.compose.material3.ColorScheme {
+    // [audit-p1] Default preset = the shipped scheme, byte for byte. The
+    // derivation below is for the other presets / custom palettes; running
+    // the default through it changed secondary/tertiary/container colours.
+    val shipped = ThemePresets.preset(ThemePresets.DEFAULT_ID)
+        .let { if (dark) it.dark else it.light }
+    if (tokens == shipped) return if (dark) DarkColorScheme else LightColorScheme
     fun c(argb: Long) = Color(argb)
     val secondary = ThemePresets.blend(tokens.primary, tokens.text, 0.45)
     val tertiary = ThemePresets.blend(tokens.primary, tokens.background, 0.35)

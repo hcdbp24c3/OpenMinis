@@ -42,6 +42,17 @@ internal fun ElementPickerOverlay(
             // ~60s of picking time; after that the banner is stale anyway.
             repeat(150) {
                 delay(400)
+                // [audit-p1] A reload/redirect drops the injected handler
+                // with the old document: re-arm instead of polling a dead
+                // page until the timeout.
+                val state = suspendCancellableCoroutine<String?> { cont ->
+                    webView.evaluateJavascript(ElementPicker.STATE_JS) { value ->
+                        if (cont.isActive) cont.resume(value)
+                    }
+                }
+                if (state?.contains("gone") == true) {
+                    webView.evaluateJavascript(ElementPicker.INSTALL_JS, null)
+                }
                 val raw = suspendCancellableCoroutine<String?> { cont ->
                     webView.evaluateJavascript(ElementPicker.POLL_JS) { value ->
                         if (cont.isActive) cont.resume(value)

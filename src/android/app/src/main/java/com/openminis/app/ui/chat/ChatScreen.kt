@@ -9079,6 +9079,7 @@ fun ChatScreen(
     previewUrl?.let { url ->
         com.openminis.app.ui.components.UrlPreviewSheet(
             url = url,
+            ownerSessionId = sessionId,
             onDismiss = { previewUrl = null },
             // [FEAT-261111-08] Float: the page goes to its icon, same WebView.
             onFloat = com.openminis.app.ui.floating.FloatingEntry.webFloater,
@@ -9113,6 +9114,7 @@ fun ChatScreen(
             com.openminis.app.ui.preview.WebPreviewFullscreenScreen(
                 holder = holder,
                 fallbackTitle = htmlPreviewFallbackTitle,
+                ownerSessionId = sessionId,
                 onCollapseToSheet = {
                     holder.detach()
                     htmlPreviewFullscreen = false

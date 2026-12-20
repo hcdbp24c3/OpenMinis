@@ -107,6 +107,8 @@ fun WebPreviewBottomSheet(
     /** Non-null enables the "Add to Home screen" menu item; binds the
      *  pinned shortcut to this session so it re-opens here. */
     pinSessionId: String? = null,
+    /** [audit-p1] Chat owning this preview; element picks land there. */
+    ownerSessionId: String? = pinSessionId,
     /**
      * [FEAT-261111-08] Non-null shows the Floating Window button, and a long
      * pull down (past [com.openminis.app.ui.floating.FloatingPullRules]) floats
@@ -327,7 +329,7 @@ fun WebPreviewBottomSheet(
                         onPicked = { picked ->
                             picking = false
                             if (com.openminis.app.ui.chat.ElementPickerAttach.attach(
-                                    context, holder.webView, picked,
+                                    context, holder.webView, picked, ownerSessionId,
                                 )
                             ) {
                                 onDismiss()

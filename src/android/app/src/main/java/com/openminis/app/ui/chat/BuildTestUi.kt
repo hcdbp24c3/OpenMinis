@@ -62,8 +62,14 @@ internal fun BuildTestDialog(sessionId: String, onDismiss: () -> Unit) {
     val running by BuildTest.running.collectAsState()
     val result = results[sessionId]
     val isRunning = sessionId in running
+    // [audit-p1] SSH conversation: the dashboard is local-sandbox only.
+    val remote = remember(sessionId) { BuildTest.isRemote(context, sessionId) }
 
     LaunchedEffect(sessionId) {
+        if (remote) {
+            loaded = true
+            return@LaunchedEffect
+        }
         val (d, list) = withContext(Dispatchers.IO) { BuildTest.detectFor(context, sessionId) }
         dir = d
         detected = list
@@ -86,7 +92,12 @@ internal fun BuildTestDialog(sessionId: String, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!loaded) {
+                if (remote) {
+                    Text(
+                        stringResource(R.string.build_test_remote_ssh),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else if (!loaded) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp))
                         Text(stringResource(R.string.build_test_detecting))

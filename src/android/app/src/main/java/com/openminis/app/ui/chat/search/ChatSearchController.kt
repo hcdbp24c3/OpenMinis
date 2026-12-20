@@ -387,7 +387,12 @@ internal class ChatSearchController(
                 val j = jump ?: return@launch
                 val snapshot = rows
                 if (snapshot.isEmpty()) return@launch // onRows pumps again
-                val target = withContext(background) { ChatSearchJump.target(snapshot, j.terms, j.messageId) }
+                val target = withContext(background) {
+                    ChatSearchJump.targetWithFallback(
+                        snapshot, j.terms, j.messageId,
+                        canLoadOlder = j.canLoadOlder(),
+                    )
+                }
                 if (jump !== j) return@launch
                 if (target != null) {
                     jump = null

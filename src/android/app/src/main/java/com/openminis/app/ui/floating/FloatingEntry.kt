@@ -18,8 +18,16 @@ object FloatingEntry {
     val canFloat: Boolean get() = FloatingStore.canFloatInActiveChat
 
     /** A web page's preview floats (same holder, so no reload). False: keep the preview. */
-    fun floatWeb(holder: com.openminis.app.ui.preview.WebViewHolder, isHtml: Boolean, fullscreen: Boolean, title: String): Boolean =
-        FloatingStore.openInActiveChat(FloatingWebContent(holder, isHtml, title, fullscreen))
+    fun floatWeb(
+        holder: com.openminis.app.ui.preview.WebViewHolder,
+        isHtml: Boolean,
+        fullscreen: Boolean,
+        title: String,
+        ownerSessionId: String? = com.openminis.app.ui.chat.ChatViewModelStore.activeSessionId,
+    ): Boolean =
+        FloatingStore.openInActiveChat(
+            FloatingWebContent(holder, isHtml, title, fullscreen, ownerSessionId),
+        )
 
     /** The link sheet's Float action, or null when floating is not possible now. */
     val webFloater: ((com.openminis.app.ui.preview.WebViewHolder) -> Boolean)?

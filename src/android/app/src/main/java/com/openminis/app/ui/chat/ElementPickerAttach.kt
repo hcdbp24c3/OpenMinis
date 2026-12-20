@@ -17,15 +17,23 @@ import java.io.FileOutputStream
  * the [ElementPicker.promptBlock] text appended to the draft, plus a cropped
  * screenshot of the element as an image attachment when the WebView can be
  * drawn. Best-effort on the screenshot — the selector/text block always
- * lands. Target chat resolution mirrors [AddToChatInput]: the chat on
- * screen, since previews are drawn over their own chat.
+ * lands. [audit-p1] The target is the chat that owns the preview
+ * ([attach]'s sessionId, captured when the preview opened), never
+ * whichever chat happens to be globally active when the pick lands: in
+ * split view / after a float, those differ and the pick went to the
+ * wrong composer.
  */
 object ElementPickerAttach {
     private const val TAG = "ElementPicker"
 
     /** True when the pick landed in a composer (the preview should close). */
-    fun attach(context: Context, webView: WebView, picked: ElementPicker.Picked): Boolean {
-        val viewModel = ChatViewModelStore.activeSessionId
+    fun attach(
+        context: Context,
+        webView: WebView,
+        picked: ElementPicker.Picked,
+        ownerSessionId: String?,
+    ): Boolean {
+        val viewModel = ownerSessionId
             ?.let { runCatching { ChatViewModelStore.existing(it) }.getOrNull() }
         if (viewModel == null) {
             Toast.makeText(

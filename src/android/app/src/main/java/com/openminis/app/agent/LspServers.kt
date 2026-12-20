@@ -55,6 +55,11 @@ object LspServers {
 
     const val MAX_SERVERS = 12
     const val TIMEOUT_MS = 45_000L
+    /** [audit-p1] Worst-case client waits must fit inside [TIMEOUT_MS]:
+     *  initialize 12 + request 15 + diagnostics 8+1 + shutdown 1.5 + exit
+     *  1.5 = 39s. (They used to sum to 51s, so the tool timeout killed the
+     *  client before it could answer.) */
+    const val CLIENT_BUDGET_MS = 39_000L
     const val MAX_RESULTS = 100
     const val MAX_OUTPUT_CHARS = 24_000
 
@@ -187,6 +192,24 @@ object LspServers {
      * the first catalogue entry. A plugin server with no extensions claimed
      * serves everything its languageIds name, and nothing else.
      */
+    /**
+     * [audit-p1] The first candidate whose binary is actually installed.
+     * [pick] alone returned the first catalogue entry (pyright) even when
+     * only pylsp was installed, so the query failed instead of using it.
+     */
+    fun pickInstalled(
+        path: String,
+        pluginServers: List<Server>,
+        installed: Set<String>,
+    ): Server? = candidates(path, pluginServers).firstOrNull { it.command in installed }
+
+    /** Probe command for arbitrary server commands (plugin + catalogue). */
+    fun probeCommandFor(commands: List<String>): String =
+        commands.distinct().joinToString("\n") { cmd ->
+            "command -v " + SessionProject.shellQuote(cmd) + " >/dev/null 2>&1 && echo " +
+                SessionProject.shellQuote(cmd)
+        } + "\n"
+
     fun pick(path: String, pluginServers: List<Server>): Server? {
         val ext = extensionOf(path)
         if (ext.isEmpty()) return null
@@ -405,6 +428,11 @@ def send(obj):
 
 messages = []
 cond = threading.Condition()
+# [audit-p1] Index of the next unconsumed message, shared across wait_for
+# calls. Each call used to rescan from 0, so a diagnostics refinement
+# (second publishDiagnostics) was never seen: the first publish matched
+# again every time.
+seen_box = [0]
 def reader():
     stream = proc.stdout
     while True:
@@ -446,12 +474,11 @@ threading.Thread(target=reader, daemon=True).start()
 
 def wait_for(pred, timeout):
     deadline = time.time() + timeout
-    seen = 0
     while True:
         with cond:
-            while seen < len(messages):
-                msg = messages[seen]
-                seen += 1
+            while seen_box[0] < len(messages):
+                msg = messages[seen_box[0]]
+                seen_box[0] += 1
                 if msg.get("__eof"):
                     return None
                 # Server -> client requests: answer the harmless ones,
@@ -495,7 +522,7 @@ send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "workspace": {"configuration": True, "applyEdit": False},
     },
 }})
-init = wait_for(lambda m: m.get("id") == 1, 20)
+init = wait_for(lambda m: m.get("id") == 1, 12)
 if init is None:
     try: proc.kill()
     except Exception: pass
@@ -516,7 +543,7 @@ if method:
     if method == "textDocument/references":
         params["context"] = {"includeDeclaration": True}
     send({"jsonrpc": "2.0", "id": 2, "method": method, "params": params})
-    resp = wait_for(lambda m: m.get("id") == 2, 25)
+    resp = wait_for(lambda m: m.get("id") == 2, 15)
     if resp is None:
         answer = {"error": "server did not answer %s in time" % method}
     elif "error" in resp:
@@ -568,7 +595,7 @@ if method:
 else:
     # Diagnostics arrive as publishDiagnostics notifications after didOpen.
     diags = []
-    deadline = time.time() + 12
+    deadline = time.time() + 8
     while time.time() < deadline:
         msg = wait_for(
             lambda m: m.get("method") == "textDocument/publishDiagnostics"
@@ -577,11 +604,15 @@ else:
         if msg is None:
             break
         diags = (msg.get("params") or {}).get("diagnostics") or []
-        # One more short window: servers often publish, then refine.
-        more = wait_for(
-            lambda m: m.get("method") == "textDocument/publishDiagnostics"
-            and (m.get("params") or {}).get("uri") == uri, 1.5)
-        if more is not None:
+        # Short refinement windows: servers often publish, then refine.
+        # Keep taking the newest publish until a window passes quietly.
+        refine_deadline = time.time() + 3
+        while time.time() < refine_deadline:
+            more = wait_for(
+                lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                and (m.get("params") or {}).get("uri") == uri, 1.0)
+            if more is None:
+                break
             diags = (more.get("params") or {}).get("diagnostics") or diags
         break
     out = []
@@ -596,10 +627,10 @@ else:
     answer = {"diagnostics": out}
 
 send({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": None})
-wait_for(lambda m: m.get("id") == 3, 3)
+wait_for(lambda m: m.get("id") == 3, 1.5)
 send({"jsonrpc": "2.0", "method": "exit", "params": None})
 try:
-    proc.wait(timeout=3)
+    proc.wait(timeout=1.5)
 except Exception:
     try: proc.kill()
     except Exception: pass

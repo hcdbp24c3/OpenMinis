@@ -47,6 +47,15 @@ object GoalLoop {
 
     enum class StopReason {
         CHECK_PASSED, OBJECTIVE_MET, TURN_LIMIT, TOKEN_LIMIT, TIME_LIMIT, CANCELLED,
+        // [audit-p1] The turn itself failed (provider/auth/rate-limit):
+        // resubmitting would just fail again up to the turn cap.
+        ERROR,
+        // [audit-p1] The user declined the check command at the shell
+        // approval gate, so it never ran.
+        CHECK_DECLINED,
+        // [audit-p1] The app died with the goal marked running; on the
+        // next launch it is a zombie, not a live loop.
+        INTERRUPTED,
     }
 
     enum class Status { ACTIVE, STOPPED }
@@ -57,6 +66,9 @@ object GoalLoop {
         /** Session input+output tokens when the goal started; usage is the delta. */
         val tokensBaseline: Long = 0L,
         val tokensUsed: Long = 0L,
+        /** [audit-p1] Floor estimate from turn text, for providers that
+         *  report no usage: without it --tokens could never fire. */
+        val estimatedTokensUsed: Long = 0L,
         val startedAtMs: Long = 0L,
         val status: Status = Status.ACTIVE,
         val stopReason: StopReason? = null,
@@ -169,8 +181,11 @@ object GoalLoop {
         checkExit: Int?,
         lastAssistantText: String,
         cancelled: Boolean,
+        // [audit-p1] The turn ended in a provider/auth/rate-limit error.
+        turnError: Boolean = false,
     ): StopReason? {
         if (cancelled) return StopReason.CANCELLED
+        if (turnError) return StopReason.ERROR
         if (state.spec.checkCommand != null) {
             if (checkExit == 0) return StopReason.CHECK_PASSED
         } else if (containsDoneMarker(lastAssistantText)) {
@@ -178,13 +193,31 @@ object GoalLoop {
         }
         if (state.turnsUsed >= state.spec.maxTurns) return StopReason.TURN_LIMIT
         val maxTokens = state.spec.maxTokens
-        if (maxTokens != null && state.tokensUsed >= maxTokens) return StopReason.TOKEN_LIMIT
+        if (maxTokens != null && effectiveTokens(state) >= maxTokens) return StopReason.TOKEN_LIMIT
         val maxMinutes = state.spec.maxMinutes
         if (maxMinutes != null && nowMs - state.startedAtMs >= maxMinutes * 60_000L) {
             return StopReason.TIME_LIMIT
         }
         return null
     }
+
+    /** Reported usage, floored by the text estimate. [audit-p1] */
+    fun effectiveTokens(state: State): Long =
+        maxOf(state.tokensUsed, state.estimatedTokensUsed)
+
+    /** Rough token estimate for [chars] of turn text (~4 chars/token). */
+    fun estimateTokens(chars: Long): Long = (chars.coerceAtLeast(0) + 3) / 4
+
+    /**
+     * [audit-p1] A goal persisted ACTIVE but not live in this process was
+     * killed with the app: it must not block a new goal forever.
+     */
+    fun revive(state: State, liveInThisProcess: Boolean): State =
+        if (state.isActive && !liveInThisProcess) {
+            state.copy(status = Status.STOPPED, stopReason = StopReason.INTERRUPTED, reported = false)
+        } else {
+            state
+        }
 
     /** The first turn's prompt. */
     fun firstPrompt(spec: Spec): String =
@@ -224,15 +257,18 @@ object GoalLoop {
             StopReason.TOKEN_LIMIT -> "token limit reached (${state.spec.maxTokens})"
             StopReason.TIME_LIMIT -> "time limit reached (${state.spec.maxMinutes} min)"
             StopReason.CANCELLED -> "cancelled"
+            StopReason.ERROR -> "the turn failed (provider error); fix that, then start the goal again"
+            StopReason.CHECK_DECLINED -> "the check command was declined at approval, so it was not run"
+            StopReason.INTERRUPTED -> "interrupted (the app stopped while it was running)"
             null -> "stopped"
         }
         return "Goal stopped: $reason. " +
-            "${state.turnsUsed} turn(s), ${state.tokensUsed} tokens. Objective: ${state.spec.objective}"
+            "${state.turnsUsed} turn(s), ${effectiveTokens(state)} tokens. Objective: ${state.spec.objective}"
     }
 
     fun statusLine(state: State): String =
         "Goal ${if (state.isActive) "running" else "stopped"}: ${state.spec.objective} · " +
-            "turn ${state.turnsUsed}/${state.spec.maxTurns} · ${state.tokensUsed} tokens" +
+            "turn ${state.turnsUsed}/${state.spec.maxTurns} · ${effectiveTokens(state)} tokens" +
             (state.spec.maxTokens?.let { "/$it" } ?: "") +
             (state.spec.checkCommand?.let { " · check: $it" } ?: "") +
             (state.stopReason?.let { " · ${it.name.lowercase().replace('_', ' ')}" } ?: "")
@@ -240,6 +276,9 @@ object GoalLoop {
     // --------------------------------------------------------------- storage
 
     private val _states = MutableStateFlow<Map<String, State>>(emptyMap())
+
+    /** [audit-p1] Sessions whose goal this process is actually driving. */
+    private val liveSessions = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     val states: StateFlow<Map<String, State>> = _states.asStateFlow()
 
     private fun prefs(context: Context) =
@@ -254,6 +293,7 @@ object GoalLoop {
         put("turnsUsed", state.turnsUsed)
         put("tokensBaseline", state.tokensBaseline)
         put("tokensUsed", state.tokensUsed)
+        put("estimatedTokensUsed", state.estimatedTokensUsed)
         put("startedAtMs", state.startedAtMs)
         put("status", state.status.name)
         state.stopReason?.let { put("stopReason", it.name) }
@@ -278,6 +318,7 @@ object GoalLoop {
                 turnsUsed = o.optInt("turnsUsed", 0).coerceAtLeast(0),
                 tokensBaseline = o.optLong("tokensBaseline", 0L),
                 tokensUsed = o.optLong("tokensUsed", 0L).coerceAtLeast(0),
+                estimatedTokensUsed = o.optLong("estimatedTokensUsed", 0L).coerceAtLeast(0),
                 startedAtMs = o.optLong("startedAtMs", 0L),
                 status = runCatching { Status.valueOf(o.optString("status", "STOPPED")) }
                     .getOrDefault(Status.STOPPED),
@@ -294,17 +335,27 @@ object GoalLoop {
     fun get(context: Context, sessionId: String): State? {
         if (sessionId.isEmpty()) return null
         _states.value[sessionId]?.let { return it }
-        val loaded = try {
+        val decoded = try {
             decode(prefs(context).getString(sessionId, null))
         } catch (_: Exception) {
             null
+        } ?: return null
+        // [audit-p1] First sight in this process and not driven by it:
+        // a leftover ACTIVE row is a zombie from a killed app.
+        val loaded = revive(decoded, liveInThisProcess = sessionId in liveSessions)
+        _states.value = _states.value + (sessionId to loaded)
+        if (loaded !== decoded) {
+            try {
+                prefs(context).edit().putString(sessionId, encode(loaded)).apply()
+            } catch (_: Exception) {
+            }
         }
-        if (loaded != null) _states.value = _states.value + (sessionId to loaded)
         return loaded
     }
 
     fun put(context: Context, sessionId: String, state: State) {
         if (sessionId.isEmpty()) return
+        if (state.isActive) liveSessions.add(sessionId) else liveSessions.remove(sessionId)
         _states.value = _states.value + (sessionId to state)
         try {
             prefs(context).edit().putString(sessionId, encode(state)).apply()
@@ -321,6 +372,7 @@ object GoalLoop {
     }
 
     fun forget(context: Context, sessionId: String) {
+        liveSessions.remove(sessionId)
         _states.value = _states.value - sessionId
         try {
             prefs(context).edit().remove(sessionId).apply()

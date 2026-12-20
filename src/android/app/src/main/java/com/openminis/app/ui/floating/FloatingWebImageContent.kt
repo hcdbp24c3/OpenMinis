@@ -34,6 +34,9 @@ class FloatingWebContent(
     val isHtml: Boolean,
     val fallbackTitle: String,
     fullscreen: Boolean = false,
+    /** [audit-p1] Chat that owned the preview when it floated: element
+     *  picks land there, not in whichever chat is active later. */
+    val ownerSessionId: String? = null,
 ) : FloatingContent() {
     override val kind = FloatingKind.WEB
 
@@ -64,6 +67,7 @@ class FloatingWebContent(
             com.openminis.app.ui.preview.WebPreviewFullscreenScreen(
                 holder = holder,
                 fallbackTitle = fallbackTitle,
+                ownerSessionId = ownerSessionId,
                 onCollapseToSheet = {
                     holder.detach()
                     fullscreen = false
@@ -75,6 +79,7 @@ class FloatingWebContent(
             com.openminis.app.ui.preview.WebPreviewBottomSheet(
                 holder = holder,
                 fallbackTitle = fallbackTitle,
+                ownerSessionId = ownerSessionId,
                 onExpandFullscreen = { fullscreen = true },
                 onDismiss = onClose,
                 onFloat = onCollapse,

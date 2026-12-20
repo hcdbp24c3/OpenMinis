@@ -83,6 +83,9 @@ internal class ChatProgressMarkerCache {
                         ChatProgressRailModel.Marker(
                             message.id,
                             ChatProgressRailModel.preview(message.content),
+                            message.content.take(
+                                ChatProgressRailModel.Marker.SEARCH_TEXT_MAX_CHARS,
+                            ),
                         )
                     } else {
                         null

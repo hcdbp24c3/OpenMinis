@@ -84,6 +84,8 @@ object FileGuardNotifier {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
+            // [audit-p1] Waiting-for-answer notification: WAITING toggle.
+            .setSilent(EventSounds.isSilent(app, EventSounds.Event.WAITING))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             // The question is refused after two minutes on screen; the

@@ -29,6 +29,23 @@ internal object FallbackNoticeBlocks {
      *   The notice is never part of what a turn stores, so nothing else
      *   changes for the turn.
      */
+    /**
+     * [audit-p1] Roll back a failed attempt's blocks (text, thinking and
+     * tool_use alike) before the fallback model retries, exactly as the
+     * same-model retry does. Without it the dead attempt's tool_use blocks
+     * stayed in the bubble and were persisted with no tool_result — ghost
+     * tool cards in the UI and a history the next request must sanitise.
+     * Blocks before [turnStart] (earlier turns, already in history) stay.
+     * Returns how many blocks were removed.
+     */
+    fun rollbackAttempt(blocks: MutableList<AssistantBlock>, turnStart: Int): Int =
+        synchronized(blocks) {
+            val from = turnStart.coerceIn(0, blocks.size)
+            val removed = blocks.size - from
+            while (blocks.size > from) blocks.removeAt(blocks.size - 1)
+            removed
+        }
+
     fun put(blocks: MutableList<AssistantBlock>, turnStart: Int, notice: AssistantBlock): Int =
         synchronized(blocks) {
             var removedBefore = 0

@@ -146,6 +146,16 @@ class ChatViewModel(
             classProviderNow === classProviderAtSend
 
         /**
+         * [audit-p1] An explicit-chain member outside the session's group
+         * serves this run only: it must not silently become the live
+         * session's model (class provider, top bar, active entry, persisted
+         * binding) for every later turn. Group members and non-chain
+         * candidates keep the existing adopt behaviour.
+         */
+        internal fun chainFallbackStaysLocal(fromExplicitChain: Boolean, inSelectedGroup: Boolean): Boolean =
+            fromExplicitChain && !inSelectedGroup
+
+        /**
          * [T-android-switch-model-next-request] Whether the loop should adopt
          * the user's pick now: a switch is pending and the picker has already
          * put a different provider in place. Kept pending while the picker has
@@ -4918,6 +4928,18 @@ class ChatViewModel(
     @Volatile
     private var goalAwaitingTurn = false
 
+    // [audit-p1] Error state when the goal turn was submitted, so an error
+    // left by an earlier turn is not read as this turn failing (and a fresh
+    // provider/auth/rate-limit error stops the loop instead of resubmitting
+    // into the same failure up to the turn cap).
+    @Volatile
+    private var goalTurnErrorBaseline: Pair<String?, String?> = null to null
+
+    private fun currentTurnError(): Pair<String?, String?> {
+        val last = _messages.value.lastOrNull { it.role == "assistant" }
+        return last?.id to last?.error
+    }
+
     @Suppress("unused")
     private val goalWatcher = viewModelScope.launch {
         var wasStreaming = false
@@ -5027,6 +5049,32 @@ class ChatViewModel(
 
     private fun submitGoalTurn(prompt: String) {
         goalAwaitingTurn = true
+        goalTurnErrorBaseline = currentTurnError()
+        // [audit-p1] The time limit must bite during a long turn, not only
+        // after it: at the deadline, stop the turn (cancelStream also
+        // cancels the goal, so no continuation is submitted).
+        val goalState = com.openminis.app.agent.GoalLoop.get(context, activeSessionId)
+        val maxMinutes = goalState?.spec?.maxMinutes
+        if (goalState != null && goalState.isActive && maxMinutes != null) {
+            val deadline = goalState.startedAtMs + maxMinutes * 60_000L
+            viewModelScope.launch {
+                val wait = deadline - System.currentTimeMillis()
+                if (wait > 0) kotlinx.coroutines.delay(wait)
+                val latest = com.openminis.app.agent.GoalLoop.get(context, activeSessionId)
+                if (latest?.isActive == true && goalAwaitingTurn &&
+                    System.currentTimeMillis() >= deadline
+                ) {
+                    com.openminis.app.agent.GoalLoop.put(
+                        context, activeSessionId,
+                        latest.copy(
+                            status = com.openminis.app.agent.GoalLoop.Status.STOPPED,
+                            stopReason = com.openminis.app.agent.GoalLoop.StopReason.TIME_LIMIT,
+                        ),
+                    )
+                    cancelStream()
+                }
+            }
+        }
         // [audit-p0b] Turn snapshot resets in the send funnel (see above).
         val outcome = submitPrompt(prompt)
         if (outcome is SubmitOutcome.Rejected) {
@@ -5069,26 +5117,71 @@ class ChatViewModel(
             reportGoalStop()
             return
         }
+        // [audit-p1] A failed turn stops the loop: no check run, no
+        // continuation resubmitted into the same provider failure.
+        val endError = currentTurnError()
+        val turnError = endError.second != null && endError != goalTurnErrorBaseline
         viewModelScope.launch {
             val stats = loadSessionTokenStats()
+            val lastTextForEstimate = _messages.value.lastOrNull { it.role == "assistant" }?.let { msg ->
+                msg.content + msg.toolBlocks.joinToString("") { it.content }
+            }.orEmpty()
             var updated = state.copy(
                 turnsUsed = state.turnsUsed + 1,
                 tokensUsed = (stats.input + stats.output - state.tokensBaseline).coerceAtLeast(0),
+                // [audit-p1] Floor for providers reporting no usage.
+                estimatedTokensUsed = state.estimatedTokensUsed +
+                    com.openminis.app.agent.GoalLoop.estimateTokens(lastTextForEstimate.length.toLong()),
             )
             var checkTail: String? = null
             var checkExit: Int? = null
+            var checkDeclined = false
             val check = updated.spec.checkCommand
-            if (check != null) {
+            if (check != null && !turnError &&
+                com.openminis.app.agent.BuildTest.isRemote(context, activeSessionId)
+            ) {
+                // [audit-p1] The check would run in the local sandbox, not
+                // on the SSH host where the goal's work happens.
+                checkDeclined = true
+                appendSystemInfo(
+                    text = "Goal check not run: this conversation is on an SSH host and the " +
+                        "check command would run in the local sandbox instead.",
+                    iconKind = "goal",
+                )
+            } else if (check != null && !turnError) {
                 val dir = com.openminis.app.agent.SessionProject.get(context, activeSessionId)
                     ?: com.openminis.app.agent.SessionProject.DEFAULT_DIR
-                val (exit, tail) = try {
-                    com.openminis.app.agent.BuildTest.runCheck(activeSessionId, dir, check)
+                // [audit-p1] The check command goes through the same shell
+                // approval as shell_execute, every time: a network check
+                // (`--check git push`) prompts and is never grant-covered,
+                // and a goal cancelled while the turn ran never reaches it
+                // (the !isActive branch above already returned).
+                val refusal = try {
+                    com.openminis.app.agent.ShellApproval.check(
+                        context = context,
+                        command = check,
+                        dir = dir,
+                        isSubAgent = false,
+                        grantDir = dir,
+                        sessionId = activeSessionId,
+                    )
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
                 } catch (_: Exception) {
-                    -1 to ""
+                    "approval check failed"
                 }
-                checkExit = exit
-                checkTail = tail
-                updated = updated.copy(lastCheckExit = exit)
+                if (refusal != null) {
+                    checkDeclined = true
+                } else {
+                    val (exit, tail) = try {
+                        com.openminis.app.agent.BuildTest.runCheck(activeSessionId, dir, check)
+                    } catch (_: Exception) {
+                        -1 to ""
+                    }
+                    checkExit = exit
+                    checkTail = tail
+                    updated = updated.copy(lastCheckExit = exit)
+                }
             }
             // The user may have cancelled while the check ran.
             val latest = goal.get(context, activeSessionId)
@@ -5099,13 +5192,18 @@ class ChatViewModel(
                     .filter { it.kind == "text" }
                     .joinToString("\n") { it.content }
             }.orEmpty()
-            val stop = goal.stopReasonAfterTurn(
-                state = updated,
-                nowMs = System.currentTimeMillis(),
-                checkExit = checkExit,
-                lastAssistantText = lastText,
-                cancelled = cancelled,
-            )
+            val stop = if (checkDeclined && !cancelled) {
+                com.openminis.app.agent.GoalLoop.StopReason.CHECK_DECLINED
+            } else {
+                goal.stopReasonAfterTurn(
+                    state = updated,
+                    nowMs = System.currentTimeMillis(),
+                    checkExit = checkExit,
+                    lastAssistantText = lastText,
+                    cancelled = cancelled,
+                    turnError = turnError,
+                )
+            }
             if (stop != null) {
                 goal.put(
                     context, activeSessionId,
@@ -5458,6 +5556,13 @@ class ChatViewModel(
                 // FallbackStrategy.always. Reusing it is what keeps compact and
                 // normal turns agreeing about what "worth switching" means.
                 var summary = ""
+                // [audit-p1] If compact falls back to an explicit-chain
+                // model outside the group, that model serves the summary
+                // only: snapshot the session binding and restore it after,
+                // unless the user picked another model meanwhile.
+                var chainRestore: (() -> Unit)? = null
+                var chainProvider: LLMProvider? = null
+                try {
                 run {
                     val strategy = _selectedGroupId.value
                         ?.let { gid ->
@@ -5498,6 +5603,26 @@ class ChatViewModel(
                             if (next == null) throw e
                             tried.add(next.entryId)
                             val from = currentModel?.displayName ?: "?"
+                            val gid0 = _selectedGroupId.value
+                            val inGroup0 = gid0 != null &&
+                                providerRepository.group(gid0)?.memberEntryIds?.contains(next.entryId) == true
+                            if (chainRestore == null &&
+                                chainFallbackStaysLocal(next.fromExplicitChain, inGroup0)
+                            ) {
+                                val prevProvider = currentProvider
+                                val prevModel = currentModel
+                                val prevEntry = _activeEntryId.value
+                                val prevName = _modelName.value
+                                val prevProviderName = _providerName.value
+                                chainRestore = {
+                                    currentProvider = prevProvider
+                                    currentModel = prevModel
+                                    _activeEntryId.value = prevEntry
+                                    _modelName.value = prevName
+                                    _providerName.value = prevProviderName
+                                }
+                            }
+                            if (chainRestore != null) chainProvider = next.provider
                             withContext(Dispatchers.Main) {
                                 adoptFallbackCandidate(next)
                                 _compactProgress.value = _compactProgress.value
@@ -5514,6 +5639,12 @@ class ChatViewModel(
                             // replacement before it issues a single request.
                             compactCallsIssued.set(0)
                         }
+                    }
+                }
+                } finally {
+                    val restore = chainRestore
+                    if (restore != null && currentProvider === chainProvider) {
+                        withContext(Dispatchers.Main) { restore() }
                     }
                 }
                 if (summary.isEmpty()) {
@@ -9048,6 +9179,9 @@ class ChatViewModel(
     private data class FallbackCandidate(
         val provider: LLMProvider,
         val entryId: String,
+        // [audit-p1] Came from the user's explicit fallback chain, which
+        // may name models outside the session's group.
+        val fromExplicitChain: Boolean = false,
     )
 
     /**
@@ -9066,12 +9200,23 @@ class ChatViewModel(
     ): Boolean {
         val next = nextCandidate.provider
         val userSwitchedMidTurn = !fallbackMayRebindSession(currentProvider, classProviderAtSend)
-        if (userSwitchedMidTurn) {
+        // [audit-p1] Chain member outside the group: turn-local, like a
+        // mid-turn user switch. The loop's own provider already moved.
+        val groupId0 = _selectedGroupId.value
+        val inGroup0 = groupId0 != null &&
+            providerRepository.group(groupId0)?.memberEntryIds?.contains(nextCandidate.entryId) == true
+        val chainStaysLocal = chainFallbackStaysLocal(nextCandidate.fromExplicitChain, inGroup0)
+        if (userSwitchedMidTurn || chainStaysLocal) {
             AppLogger.info(
                 TAG_STREAM,
                 "[SwitchModel] fallback to ${next.model.displayName} stays turn-local — " +
-                    "user switched model mid-turn, binding kept",
+                    if (chainStaysLocal) {
+                        "explicit-chain member outside the session group, binding kept"
+                    } else {
+                        "user switched model mid-turn, binding kept"
+                    },
             )
+            if (isRealModelChange) _fallbackTrigger.value++
         } else {
             // Also update class-level provider so the next sendMessage() starts from here
             currentProvider = next
@@ -9120,7 +9265,7 @@ class ChatViewModel(
                 persistBinding("""{"type":"entry","entryId":"${newEntry.id}"}""")
             }
         }
-        return !userSwitchedMidTurn
+        return !userSwitchedMidTurn && !chainStaysLocal
     }
 
     private fun buildFallbackProviders(primaryProvider: LLMProvider): List<FallbackCandidate> {
@@ -9213,7 +9358,7 @@ class ChatViewModel(
             val provider = try {
                 ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
             } catch (_: Exception) { continue }
-            out.add(FallbackCandidate(provider = provider, entryId = entry.id))
+            out.add(FallbackCandidate(provider = provider, entryId = entry.id, fromExplicitChain = true))
         }
         return out
     }
@@ -9344,7 +9489,10 @@ class ChatViewModel(
                 providerRepository.group(gid)?.memberEntryIds?.contains(newEntry.id) == true
             if (inGroup) {
                 persistBinding("""{"type":"group","groupId":"$gid","lastEntryId":"${newEntry.id}"}""")
-            } else if (gid == null) {
+            } else if (gid == null && !candidate.fromExplicitChain) {
+                // [audit-p1] A chain member outside any group never becomes
+                // the persisted binding; the compact caller restores the
+                // live binding after the summary (see compact loop).
                 persistBinding("""{"type":"entry","entryId":"${newEntry.id}"}""")
             }
         }
@@ -14712,6 +14860,19 @@ class ChatViewModel(
                             com.openminis.app.data.ModelFallbackPolicy.modelLabel(
                                 currentProvider.model.displayName, currentProvider.model.id,
                             )
+                        // [audit-p1] Roll back the failed attempt's blocks
+                        // (partial text/thinking/tool_use) like the same-model
+                        // retry does, before the notice goes in. They were
+                        // left in the bubble and persisted as tool_use with
+                        // no result. The tool inputs of the dead attempt go
+                        // with them so buildTurnParts cannot resurrect them.
+                        toolCalls.forEach { (id, _, _) -> allToolInputs.remove(id) }
+                        FallbackNoticeBlocks.rollbackAttempt(allToolBlocks, turnStartBlockIndex)
+                        pendingChunkSb.setLength(0)
+                        lastUiUpdateMs = 0L
+                        lastFlushedLen = 0
+                        lastFileToolInputMs = 0L
+                        lastOtherToolInputMs = 0L
                         // [FIX-261114-47] The stream goes on inside this turn,
                         // so the turn's start moves with the blocks.
                         turnStartBlockIndex = FallbackNoticeBlocks.put(allToolBlocks, turnStartBlockIndex, AssistantBlock(
@@ -14722,15 +14883,13 @@ class ChatViewModel(
                             toolStatus = ToolBlockStatus.SUCCESS,
                         ))
                         uncommittedBlocksFrom = assistantId to turnStartBlockIndex
-                        // [T-android-fallback-text-rewind] Same as the retry-
-                        // rollback path above: preserve this turn's streamed text
-                        // (`turnTextSb`) on screen while we switch providers.
-                        // `accumulatedText` hasn't folded it in yet, so bare
-                        // `accumulatedText` would rewind the visible reply. The new
-                        // provider streams into a fresh `turnTextSb` (reset just
-                        // below) and re-publishes `accumulatedText + newTurnText`.
+                        // [audit-p1] The failed attempt's text was rolled
+                        // back with its blocks above; publishing it here
+                        // would keep a ghost prefix the history no longer
+                        // holds. The new provider streams into a fresh
+                        // `turnTextSb` (reset just below).
                         withContext(Dispatchers.Main) {
-                            updateAssistantMessage(assistantId, accumulatedText + turnTextSb.toString(), true, allToolBlocks)
+                            updateAssistantMessage(assistantId, accumulatedText, true, allToolBlocks)
                         }
                         // Reset turn state for retry with new provider
                         turnTextSb.setLength(0)
@@ -15271,6 +15430,10 @@ class ChatViewModel(
                             com.openminis.app.data.ModelFallbackPolicy.modelLabel(
                                 next.model.displayName, next.model.id,
                             )
+                        // [audit-p1] Drop the empty attempt's blocks
+                        // (thinking/text fragments) before the next member
+                        // answers, as in the error path.
+                        FallbackNoticeBlocks.rollbackAttempt(allToolBlocks, turnStartBlockIndex)
                         // [FIX-261115-10] The same helper as the error path. Its
                         // result is not needed: the next iteration takes the
                         // turn's start from the list again.
@@ -21036,6 +21199,14 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
      *   of the shell pool so background processes survive.
      */
     fun cancelStream(keepBackground: Boolean = false) {
+        // [audit-p1] Stop during a /goal turn stops the goal too. Before
+        // this, the watcher read the streaming edge as "turn finished" and
+        // submitted the continuation (and ran the check) right after Stop.
+        // The TIME_LIMIT timer marks the goal stopped before calling here,
+        // so requestCancel correctly leaves that reason alone.
+        if (goalAwaitingTurn) {
+            com.openminis.app.agent.GoalLoop.requestCancel(context, activeSessionId)
+        }
         // [PAR-261101-21] Recorded before anything is torn down.
         if (!helperCutByBudget) com.openminis.app.network.StreamTraceRegistry.noteUserStop()
         com.openminis.app.diagnostics.JankDiag.onCancelStreamStart()

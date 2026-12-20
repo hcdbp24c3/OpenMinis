@@ -91,6 +91,10 @@ class ConfigConfirmNotifier(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+            // [audit-p1] Shell/config approval waits on the user: the
+            // WAITING sound toggle governs it, like user-ask. It used to
+            // ring regardless of the toggle.
+            .setSilent(EventSounds.isSilent(context, EventSounds.Event.WAITING))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .build()
