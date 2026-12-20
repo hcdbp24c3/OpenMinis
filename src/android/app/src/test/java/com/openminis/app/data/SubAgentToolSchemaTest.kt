@@ -103,7 +103,7 @@ class SubAgentToolSchemaTest {
         assertEquals(
             listOf(
                 "tool_title", "action", "task", "agent", "model_choice", "context",
-                "max_minutes", "wait", "progress_report", "job_id", "message",
+                "max_minutes", "wait", "progress_report", "isolation", "job_id", "message",
                 "minutes", "child_session_id",
             ),
             subAgentTool()!!.propertyOrdering,
@@ -116,6 +116,9 @@ class SubAgentToolSchemaTest {
         assertNotNull("status/steer/cancel need job_id", p["job_id"])
         assertNotNull("steer needs message", p["message"])
         assertNotNull("resume needs child_session_id", p["child_session_id"])
+        // [batch4-worktree] Isolation is an enum so a typo cannot silently
+        // run shared when the model asked for a worktree.
+        assertEquals(listOf("shared", "worktree"), p["isolation"]!!.enumValues)
     }
 
     // ── Back-compat: the rename must not orphan shipped transcripts ─────────

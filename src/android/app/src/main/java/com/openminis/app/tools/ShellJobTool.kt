@@ -192,7 +192,12 @@ object ShellJobTool {
         PlanMode.refusal(context, fsSessionId, "shell_execute", argsJson)?.let {
             return ToolExecutionResult(it, false, toolTitle = title)
         }
-        val projectDir = SessionProject.resolveForShell(context = context, sessionId = fsSessionId, cwdArg = null, persist = false)
+        // [batch4-worktree] An explicit cwd (a worktree child's is injected
+        // by the dispatcher remap) wins over the parent project default.
+        val projectDir = SessionProject.resolveForShell(
+            context = context, sessionId = fsSessionId,
+            cwdArg = args.optString("cwd", "").ifBlank { null }, persist = false,
+        )
         val dir = projectDir.dir ?: SessionProject.DEFAULT_DIR
         // The same gate, with the same remembered grants, as shell_execute.
         ShellApproval.check(

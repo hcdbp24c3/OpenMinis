@@ -126,7 +126,10 @@ object LspTool {
         }
         val title = args.optString("tool_title", NAME).ifBlank { NAME }
         val actionRaw = args.optString("action", "").trim().lowercase()
-        val dir = SessionProject.get(context, fsSessionId) ?: SessionProject.DEFAULT_DIR
+        // [batch4-worktree] Explicit cwd (injected for a worktree child)
+        // is the server root; otherwise the conversation's project.
+        val dir = args.optString("cwd", "").ifBlank { null }
+            ?: SessionProject.get(context, fsSessionId) ?: SessionProject.DEFAULT_DIR
         val pluginServers = withContext(Dispatchers.IO) { Plugins.lspServers(context) }
 
         if (actionRaw == "status") {

@@ -58,8 +58,10 @@ object ShadowGit {
 
     private val MUTATING_TOOLS = setOf("file_write", "file_edit", "apply_patch", "file_undo")
 
-    /** One conversation's turn: whether a snapshot is still owed, and where the last one was taken. */
-    data class Turn(val pending: Boolean, val dir: String? = null)
+    /** One conversation's turn: whether a snapshot is still owed, and where the last one was taken.
+     *  [userMessageId] is the user message that started the turn, once known
+     *  ([noteTurnMessage]); it keys the [MessageRewind] checkpoint. */
+    data class Turn(val pending: Boolean, val dir: String? = null, val userMessageId: String? = null)
 
     data class FileChange(val path: String, val added: Int, val removed: Int, val binary: Boolean)
 
@@ -101,13 +103,18 @@ object ShadowGit {
             "GIT_CONFIG_KEY_1=core.quotepath GIT_CONFIG_VALUE_1=false\n" +
             "cd " + SessionProject.shellQuote(dir) + " || exit 97\n"
 
-    fun snapshotScript(sessionId: String, dir: String): String =
+    fun snapshotScript(sessionId: String, dir: String, checkpointRef: String? = null): String =
         preamble(sessionId, dir) +
             "if [ ! -d \"\$GIT_DIR\" ]; then mkdir -p \"\$GIT_DIR\" && git init -q || exit 96; fi\n" +
             "git add -A . >/dev/null 2>&1\n" +
             "t=\$(git write-tree) || exit 95\n" +
             "c=\$(git commit-tree \"\$t\" -m snapshot) || exit 95\n" +
             "git update-ref $REF \"\$c\" || exit 95\n" +
+            // [batch4-rewind] Pin the same snapshot as this turn's checkpoint,
+            // so a later rewind to the turn's message can restore it even
+            // after later turns moved REF on.
+            (if (checkpointRef == null) "" else
+                "git update-ref " + SessionProject.shellQuote(checkpointRef) + " \"\$c\" || exit 95\n") +
             "echo \"$MARK_SNAPSHOT \$c\"\n"
 
     fun diffScript(sessionId: String, dir: String): String =
@@ -310,6 +317,26 @@ object ShadowGit {
         _turns.update { it + (sessionId to Turn(pending = true)) }
     }
 
+    /**
+     * [batch4-rewind] The user message that started the pending turn, noted
+     * at tool dispatch (the id does not exist yet when [onUserTurn] runs).
+     * A sub agent mutating on the parent's behalf still lands on the
+     * parent's checkpoint, because the delegation itself was dispatched
+     * from the parent turn that noted it.
+     */
+    fun noteTurnMessage(sessionId: String, userMessageId: String?) {
+        if (sessionId.isEmpty() || userMessageId.isNullOrEmpty()) return
+        _turns.update { turns ->
+            val turn = turns[sessionId]
+            when {
+                turn == null -> turns + (sessionId to Turn(pending = true, userMessageId = userMessageId))
+                turn.pending && turn.userMessageId != userMessageId ->
+                    turns + (sessionId to turn.copy(userMessageId = userMessageId))
+                else -> turns
+            }
+        }
+    }
+
     /** The directory of this conversation's current snapshot, or null when it has none. */
     fun snapshotDir(sessionId: String): String? {
         val turn = _turns.value[sessionId] ?: return null
@@ -340,15 +367,30 @@ object ShadowGit {
             val dir = targetDir(toolName, argsJson, SessionProject.get(context, fsSessionId)) ?: return
             // Settle the turn before running git, so a slow or failing snapshot
             // is attempted once per turn, not once per tool call.
-            _turns.update { it + (fsSessionId to Turn(pending = false, dir = null)) }
+            val checkpointRef = turn?.userMessageId?.let { MessageRewind.checkpointRef(it) }
+            _turns.update { it + (fsSessionId to Turn(pending = false, dir = null, userMessageId = turn?.userMessageId)) }
             val result = ExecutionCoordinator.execute(
                 sessionId = shellSessionId,
-                command = snapshotScript(fsSessionId, dir),
+                command = snapshotScript(fsSessionId, dir, checkpointRef),
                 timeout = SNAPSHOT_TIMEOUT_MS,
                 fsSessionId = fsSessionId,
             )
             if (result.exitCode == 0 && result.output.contains(MARK_SNAPSHOT)) {
-                _turns.update { it + (fsSessionId to Turn(pending = false, dir = dir)) }
+                _turns.update { it + (fsSessionId to Turn(pending = false, dir = dir, userMessageId = turn?.userMessageId)) }
+                // [batch4-rewind] Record the checkpoint for this turn's message.
+                val messageId = turn?.userMessageId
+                if (messageId != null && checkpointRef != null) {
+                    val commit = result.output.lineSequence()
+                        .firstOrNull { it.trim().startsWith("$MARK_SNAPSHOT ") }
+                        ?.trim()?.removePrefix("$MARK_SNAPSHOT ")?.trim().orEmpty()
+                    MessageRewind.record(
+                        context, fsSessionId,
+                        MessageRewind.Checkpoint(
+                            userMessageId = messageId, dir = dir, commit = commit,
+                            ref = checkpointRef, atMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

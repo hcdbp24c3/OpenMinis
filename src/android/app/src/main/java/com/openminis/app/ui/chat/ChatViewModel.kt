@@ -3254,6 +3254,10 @@ class ChatViewModel(
                 agentName = subAgent.name.takeIf { !subAgent.isBuiltIn },
                 agentInstructions = subAgent.instructions,
                 budgetMinutes = budgetMinutes,
+                // [batch4-worktree] A resumed isolated child goes back into
+                // its worktree (still RUNNING; a merged/kept one is done).
+                worktree = com.openminis.app.agent.WorktreeAgents.storedForChild(context, childId)
+                    ?.takeIf { it.status == com.openminis.app.agent.WorktreeAgents.Status.RUNNING },
             )
             it.adoptBrowserTabPool(browserTabPool)
         }
@@ -3468,6 +3472,7 @@ class ChatViewModel(
                             errorText = childVm.messages.value.lastOrNull { it.role == "assistant" }?.error,
                             thinkingLevel = chatRepository.getSession(childId)?.thinkingOverride,
                             termination = termination,
+                            worktree = com.openminis.app.agent.WorktreeAgents.infoForChild(childId)?.toJson(),
                         )
                         if (block?.holdsFinalResult == true) {
                             withContext(Dispatchers.Main) { writeDelegateBlock(toolId, block.content, block.status) }
@@ -3519,7 +3524,17 @@ class ChatViewModel(
                     else -> com.openminis.app.agent.jobs.AgentJobState.DONE
                 }
                 registry.setSummaryLine(job.id, hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
-                registry.finish(job.id, state, childResultText(job.id, childVm, clock, rows, facts))
+                // [batch4-worktree] A resumed isolated child settles its
+                // worktree on this finish, like a fresh delegation.
+                val wtLine = settleWorktree(
+                    job.id, childId, parentSid,
+                    cleanFinish = state == com.openminis.app.agent.jobs.AgentJobState.DONE,
+                )
+                registry.finish(
+                    job.id, state,
+                    childResultText(job.id, childVm, clock, rows, facts) +
+                        (wtLine?.let { "\n\n" + it } ?: ""),
+                )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Cancellation must not look like success: close the job so its
                 // slot is released, then let the cancellation propagate.
@@ -16324,7 +16339,7 @@ class ChatViewModel(
 
     private suspend fun executeTool(
         name: String,
-        argsJson: String,
+        rawArgsJson: String,
         toolId: String,
         toolBlocks: MutableList<AssistantBlock>,
         assistantId: String,
@@ -16338,6 +16353,19 @@ class ChatViewModel(
         // dead since these tools have no native ChatViewModel executor
         // — they always fall through to shell_execute or the offload
         // bridge, which is now where checkPermission runs.
+        // [batch4-worktree] An isolated child naming the parent project is
+        // redirected into its worktree, for every tool, in one place.
+        val argsJson = helperConfig?.worktree?.let {
+            com.openminis.app.agent.WorktreeAgents.remapArgs(name, rawArgsJson, it)
+        } ?: rawArgsJson
+        // [batch4-rewind] Key this turn's shadow snapshot to the user
+        // message that started it, so it becomes that message's checkpoint.
+        if (helperConfig == null) {
+            com.openminis.app.agent.ShadowGit.noteTurnMessage(
+                activeSessionId,
+                _messages.value.lastOrNull { it.role == "user" && !it.isQueued }?.id,
+            )
+        }
         val toolTitle = ToolTitleReminder.titleOf(argsJson) ?: name
 
         // [FIX-261125-37] (iOS 6408bfb0d) Every tool, every top-level string
@@ -16369,7 +16397,12 @@ class ChatViewModel(
         }
         // [T-coding-m3-shadow] Snapshot the project before the turn's first
         // change, so the turn can be reviewed and reverted as a whole.
-        com.openminis.app.agent.ShadowGit.beforeTool(context, activeSessionId, fsSessionId, name, argsJson)
+        // [batch4-worktree] An isolated child's baseline is its worktree
+        // commit; snapshotting its tree into the parent's shadow repo
+        // would corrupt the parent turn's review/revert.
+        if (helperConfig?.worktree == null) {
+            com.openminis.app.agent.ShadowGit.beforeTool(context, activeSessionId, fsSessionId, name, argsJson)
+        }
         // [T-coding-m13-learn] Counts tool calls per turn for the skill reminder.
         com.openminis.app.agent.SelfLearning.onToolCall(context, activeSessionId, name, isSubAgent = helperConfig != null)
         // [T-coding-m15-ssh] In a conversation that runs on an SSH host, the file
@@ -16382,8 +16415,30 @@ class ChatViewModel(
             com.openminis.app.tools.ShellJobTool.NAME ->
                 com.openminis.app.tools.ShellJobTool.execute(argsJson, context, activeSessionId, fsSessionId, isSubAgent = helperConfig != null)
             // [T-coding-m3-shadow] What this turn changed, for self-review and reviewers.
-            com.openminis.app.tools.TurnChangesTool.NAME ->
-                com.openminis.app.tools.TurnChangesTool.execute(argsJson, fsSessionId)
+            com.openminis.app.tools.TurnChangesTool.NAME -> {
+                val wt = helperConfig?.worktree
+                if (wt == null) {
+                    com.openminis.app.tools.TurnChangesTool.execute(argsJson, fsSessionId)
+                } else {
+                    // [batch4-worktree] The child's changes are its diff
+                    // against the worktree baseline, not the parent turn's.
+                    val stat = runCatching {
+                        com.openminis.app.sandbox.ExecutionCoordinator.execute(
+                            sessionId = activeSessionId,
+                            command = "git -C " + com.openminis.app.agent.SessionProject.shellQuote(wt.worktreeRoot) +
+                                " add -A . >/dev/null 2>&1; git -C " +
+                                com.openminis.app.agent.SessionProject.shellQuote(wt.worktreeRoot) +
+                                " diff --cached --stat " + com.openminis.app.agent.SessionProject.shellQuote(wt.baseCommit),
+                            timeout = 30_000L, fsSessionId = fsSessionId,
+                        ).output.trim()
+                    }.getOrDefault("")
+                    ToolExecutionResult(
+                        if (stat.isEmpty()) "No changes in your worktree yet (${wt.childDir})."
+                        else "Your worktree changes vs its baseline:\n$stat",
+                        true, toolTitle = toolTitle,
+                    )
+                }
+            }
             // [T-coding-m4-search] ripgrep behind two bounded, read-only tools.
             com.openminis.app.tools.SearchTools.GREP, com.openminis.app.tools.SearchTools.GLOB ->
                 com.openminis.app.tools.SearchTools.execute(name, argsJson, activeSessionId, fsSessionId, context)
@@ -16665,6 +16720,139 @@ class ChatViewModel(
      * side-channel — reading `messages` alone never shows the inner tool until
      * the turn ends (device run 15:13: "running in background" with no tool).
      */
+    // ── [batch4-rewind] Message rewind ───────────────────────────────────
+    // Pick an old user message: fork the chat to just before it and
+    // restore the project to that turn's shadow-git checkpoint. This
+    // chat stays as the other branch; only the shared project directory
+    // moves, after a safety snapshot (see MessageRewind).
+
+    /** What a rewind to one message would do to the files, for the confirm dialog. */
+    data class RewindPreview(
+        val messageId: String,
+        /** exact | next | current | none — see MessageRewind.Resolution. */
+        val kind: String,
+        val dir: String?,
+        val busy: Boolean,
+    )
+
+    private suspend fun rewindResolution(
+        messageId: String,
+    ): Pair<com.openminis.app.agent.MessageRewind.Resolution, Int>? {
+        val rows = chatRepository.loadMessages(activeSessionId)
+        val target = rows.indexOfFirst { it.id == messageId }
+        if (target < 0 || rows[target].role != "user") return null
+        val indexById = rows.withIndex().associate { (i, row) -> row.id to i }
+        val indexed = com.openminis.app.agent.MessageRewind.checkpoints(context, activeSessionId)
+            .map { cp -> (indexById[cp.userMessageId] ?: -1) to cp }
+        return com.openminis.app.agent.MessageRewind.resolve(target, indexed) to target
+    }
+
+    fun rewindPreview(messageId: String, onDone: (RewindPreview?) -> Unit) {
+        viewModelScope.launch {
+            val resolved = runCatching { rewindResolution(messageId) }.getOrNull()
+            if (resolved == null) {
+                onDone(null)
+                return@launch
+            }
+            val (resolution, _) = resolved
+            val kind = when (resolution) {
+                is com.openminis.app.agent.MessageRewind.Resolution.Exact -> "exact"
+                is com.openminis.app.agent.MessageRewind.Resolution.Next -> "next"
+                com.openminis.app.agent.MessageRewind.Resolution.Current -> "current"
+                com.openminis.app.agent.MessageRewind.Resolution.NoCheckpoint -> "none"
+            }
+            onDone(
+                RewindPreview(
+                    messageId = messageId,
+                    kind = kind,
+                    dir = resolution.checkpoint?.dir
+                        ?: com.openminis.app.agent.SessionProject.get(context, activeSessionId),
+                    busy = _isStreaming.value || _isCompacting.value || helperConfig != null,
+                )
+            )
+        }
+    }
+
+    /**
+     * Do the rewind. [onDone] receives the fork's session id (null on
+     * refusal) and a one-line report for the user. The fork is created
+     * even when the file restore fails — the chat branch is still useful
+     * and the report says the files did not move.
+     */
+    fun rewindToMessage(messageId: String, onDone: (String?, String) -> Unit) {
+        if (_isStreaming.value || _isCompacting.value || helperConfig != null) {
+            onDone(null, context.getString(com.openminis.app.R.string.rewind_busy))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val resolved = rewindResolution(messageId)
+                if (resolved == null) {
+                    onDone(null, context.getString(com.openminis.app.R.string.rewind_not_found))
+                    return@launch
+                }
+                val (resolution, _) = resolved
+                val forkManager = com.openminis.app.data.SessionForkManager(
+                    chatRepository = chatRepository,
+                    skillRepository = skillRepository,
+                    filesDir = context.filesDir,
+                )
+                val fork = forkManager.forkSessionBefore(activeSessionId, messageId)
+                if (fork == null) {
+                    onDone(null, context.getString(com.openminis.app.R.string.rewind_not_found))
+                    return@launch
+                }
+                // The fork continues in the same project, with the same
+                // checkpoints (shadow repo + records carried over), so it
+                // can itself be rewound further.
+                com.openminis.app.agent.SessionProject.get(context, activeSessionId)?.let { dir ->
+                    com.openminis.app.agent.SessionProject.set(context, fork.sessionId, dir)
+                }
+                com.openminis.app.agent.MessageRewind.copyShadow(activeSessionId, fork.sessionId)
+                com.openminis.app.agent.MessageRewind.copyRecords(
+                    context, activeSessionId, fork.sessionId, fork.idMap,
+                )
+                val checkpoint = resolution.checkpoint
+                val report = if (checkpoint == null) {
+                    context.getString(
+                        if (resolution is com.openminis.app.agent.MessageRewind.Resolution.Current) {
+                            com.openminis.app.R.string.rewind_done_current
+                        } else {
+                            com.openminis.app.R.string.rewind_done_no_checkpoint
+                        }
+                    )
+                } else {
+                    val outcome = com.openminis.app.agent.MessageRewind.restore(
+                        activeSessionId, checkpoint,
+                    )
+                    if (outcome.restored) {
+                        // The restored tree is the fork's starting point;
+                        // this chat's pending turn snapshot must not later
+                        // claim the pre-restore state.
+                        com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+                        context.getString(
+                            com.openminis.app.R.string.rewind_done_restored,
+                            checkpoint.dir,
+                            outcome.safetyRef ?: "-",
+                        )
+                    } else {
+                        context.getString(
+                            com.openminis.app.R.string.rewind_restore_failed,
+                            outcome.detail,
+                        )
+                    }
+                }
+                AppLogger.info(TAG, "[rewind] $activeSessionId -> ${fork.sessionId} at ${messageId.take(8)}: $report")
+                onDone(fork.sessionId, report)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.warning(TAG, "[rewind] failed: ${e.message}")
+                onDone(null, context.getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
+            }
+        }
+    }
+
     private fun childLiveMessages(childVm: ChatViewModel): List<ChatMessage> {
         val msgs = childVm.messages.value
         val stream = childVm.streamingById.value
@@ -16854,6 +17042,16 @@ class ChatViewModel(
         val subAgentOrigin = resolution.origin
         val subAgentGroupUnavailable = resolution.modelGroupUnavailable
 
+        // [batch4-worktree] Isolation needs a project to isolate from.
+        val worktreeProjectDir = if (args.worktreeIsolated) {
+            com.openminis.app.agent.SessionProject.get(context, parentSid)
+                ?: return reject(
+                    "worktree_no_project",
+                    "isolation=\"worktree\" needs this conversation to have a project directory " +
+                        "(a git repository). Set one with shell_execute cwd first, or delegate without isolation.",
+                )
+        } else null
+
         // ── Child session (hidden; memory off; parent's source) ──────────
         val child = chatRepository.createSession(
             modelId = resolution.seedModelId,
@@ -16906,6 +17104,24 @@ class ChatViewModel(
         registry.setTierUsed(job.id, resolution.tierUsed.wire)
         registry.setProgressLevel(job.id, if (args.wait) "none" else args.progressLevel)
 
+        // [batch4-worktree] The child's own worktree + branch, created
+        // before it starts so its first tool call is already isolated.
+        var worktreeInfo: com.openminis.app.agent.WorktreeAgents.Info? = null
+        if (worktreeProjectDir != null) {
+            val (info, refusal) = com.openminis.app.agent.WorktreeAgents.create(
+                context = context, shellSessionId = parentSid, fsSessionId = parentSid,
+                parentSessionId = parentSid, childSessionId = child.id, jobId = job.id,
+                title = title, projectDir = worktreeProjectDir,
+            )
+            if (info == null) {
+                registry.setThen(job.id, com.openminis.app.agent.jobs.AgentJobThen.None)
+                registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.FAILED, null)
+                return reject("worktree_failed", refusal ?: "Worktree creation failed.")
+            }
+            worktreeInfo = info
+            AppLogger.info(TAG, "[worktree] CREATED job=${job.id.take(8)} dir=${info.childDir} branch=${info.branch} base=${info.baseCommit.take(8)}")
+        }
+
         // ── Child vm: helper config, no memory, parent's browser tabs ───
         val childVm = withContext(Dispatchers.Main) {
             // [T-android-vm-store-dual-pool] delegate_task creates the sub
@@ -16921,6 +17137,7 @@ class ChatViewModel(
                     agentName = subAgent.name.takeIf { !subAgent.isBuiltIn },
                     agentInstructions = subAgent.instructions,
                     budgetMinutes = args.minutes,
+                    worktree = worktreeInfo,
                 )
                 it.adoptBrowserTabPool(browserTabPool)
             }
@@ -16963,19 +17180,31 @@ class ChatViewModel(
             val last = childLiveToolBlock(childVm) ?: return "" to ""
             return last.toolName to last.toolTitle
         }
-        writeBlock(hr.progressJson(child.id, title, "", "starting", 0, background = !args.wait), ToolBlockStatus.RUNNING)
+        writeBlock(
+            hr.progressJson(child.id, title, "", "starting", 0, background = !args.wait,
+                worktree = worktreeInfo?.toJson()),
+            ToolBlockStatus.RUNNING,
+        )
 
         val ready = withContext(Dispatchers.Default) {
             withTimeoutOrNull(5_000L) { childVm.activeEntryId.first { it != null } }
         }
         if (ready == null) {
+            worktreeInfo?.let { com.openminis.app.agent.WorktreeAgents.keep(context, it, "child did not start") }
             registry.setThen(job.id, com.openminis.app.agent.jobs.AgentJobThen.None)
             registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.FAILED, null)
             clearDelegateOverride(toolId)
             return reject("child_start_failed", "The helper session could not resolve a provider.")
         }
-        val outcome = withContext(Dispatchers.Main) { childVm.submitPrompt(hr.childPrompt(args)) }
+        val outcome = withContext(Dispatchers.Main) {
+            childVm.submitPrompt(
+                hr.childPrompt(args) + (worktreeInfo?.let {
+                    com.openminis.app.agent.WorktreeAgents.childBrief(it)
+                } ?: "")
+            )
+        }
         if (outcome !is SubmitOutcome.Sent) {
+            worktreeInfo?.let { com.openminis.app.agent.WorktreeAgents.keep(context, it, "child did not start") }
             registry.setThen(job.id, com.openminis.app.agent.jobs.AgentJobThen.None)
             registry.finish(job.id, com.openminis.app.agent.jobs.AgentJobState.FAILED, null)
             clearDelegateOverride(toolId)
@@ -17068,7 +17297,8 @@ class ChatViewModel(
                     return startBackgroundHelper(job.id, childVm, child.id, toolId, resolution, args, title, startedAt, converted = true, subAgentWireName = subAgentWireName)
                 }
                 val (tool, activity) = childCurrentTool()
-                writeBlock(hr.progressJson(child.id, title, tool, activity, now - startedAt))
+                writeBlock(hr.progressJson(child.id, title, tool, activity, now - startedAt,
+                    worktree = com.openminis.app.agent.WorktreeAgents.infoForJob(job.id)?.toJson()))
                 // A tick, cut short by a tool-only stop so the move is prompt.
                 withTimeoutOrNull(1_000L) { delegateDetach.first { it != detachSeen } }
             }
@@ -17107,7 +17337,7 @@ class ChatViewModel(
             }
         }
         // [T-subagent-termination] Name the ending and store it on the child.
-        val deliverable = childResultText(job.id, childVm, clock, childRows, facts)
+        var deliverable = childResultText(job.id, childVm, clock, childRows, facts)
         val termination = recordChildTermination(
             childVm, child.id, job.id, parentSid,
             loopStatus = finalStatus,
@@ -17121,6 +17351,13 @@ class ChatViewModel(
         // ran to completion but produced no deliverable. [T-subagent-termination]
         // A clean exit whose last turn was not an answer is not one either.
         finalStatus = hr.reportedStatus(finalStatus, deliverable, termination)
+        // [batch4-worktree] Merge (clean finish) or keep, before the result
+        // is written anywhere, so every reader sees the outcome.
+        settleWorktree(
+            job.id, child.id, parentSid,
+            cleanFinish = finalStatus == "completed" ||
+                finalStatus == com.openminis.app.agent.jobs.HelperRunner.NO_DELIVERABLE,
+        )?.let { deliverable += "\n\n" + it }
         val summary = hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead)
         registry.setSummaryLine(job.id, summary)
         registry.finish(
@@ -17154,6 +17391,7 @@ class ChatViewModel(
                     resolvedModelName = resolution.resolvedModelName,
                     thinkingLevel = seededThinking,
                     termination = termination,
+                    worktree = com.openminis.app.agent.WorktreeAgents.infoForJob(job.id)?.toJson(),
         )
         clearDelegateOverride(toolId)
         AppLogger.info(TAG, "[delegate_task] END job=${job.id.take(8)} status=$finalStatus turns=${facts.turns} elapsed=${elapsed / 1000}s result=${facts.lastText.length}ch")
@@ -17213,6 +17451,34 @@ class ChatViewModel(
     }
 
     /**
+     * [batch4-worktree] Settle a finished child's worktree: merge it back
+     * on a clean finish, keep it (unmerged, reported) otherwise. Returns
+     * the report line to append to the child's result, or null when the
+     * run was not isolated or was already settled.
+     */
+    private suspend fun settleWorktree(
+        jobId: String,
+        childId: String,
+        parentSid: String,
+        cleanFinish: Boolean,
+    ): String? {
+        val agents = com.openminis.app.agent.WorktreeAgents
+        val found = agents.infoForJob(jobId)
+            ?: agents.storedForChild(context, childId)
+            ?: return null
+        // A resumed run settles under its new job id, so status finds it.
+        val info = if (found.jobId != jobId) agents.record(context, found.copy(jobId = jobId)) else found
+        if (info.status != com.openminis.app.agent.WorktreeAgents.Status.RUNNING) return null
+        val settled = if (cleanFinish) {
+            agents.merge(context, parentSid, parentSid, info)
+        } else {
+            agents.keep(context, info, "run did not finish cleanly")
+        }
+        AppLogger.info(TAG, "[worktree] SETTLED job=${jobId.take(8)} status=${settled.status} files=${settled.files.size}")
+        return settled.reportLine()
+    }
+
+    /**
      * [T-p2-background-helper] The parent turn ends now; the child keeps
      * running. Three coroutines in the parent's scope, all torn down when
      * the job closes: the block mirror, the budget watcher (wrap-up before
@@ -17269,7 +17535,8 @@ class ChatViewModel(
                 withContext(Dispatchers.Main) {
                     writeDelegateBlock(
                         toolId,
-                        hr.progressJson(childId, title, tool, activity.ifEmpty { "running in background" }, System.currentTimeMillis() - startedAt, background = true),
+                        hr.progressJson(childId, title, tool, activity.ifEmpty { "running in background" }, System.currentTimeMillis() - startedAt, background = true,
+                            worktree = com.openminis.app.agent.WorktreeAgents.infoForJob(jobId)?.toJson()),
                         ToolBlockStatus.RUNNING,
                     )
                 }
@@ -17336,6 +17603,7 @@ class ChatViewModel(
                     // delegation returned, and the row is where the level lives.
                     thinkingLevel = chatRepository.getSession(childId)?.thinkingOverride,
                     termination = termination,
+                    worktree = com.openminis.app.agent.WorktreeAgents.infoForJob(finished.id)?.toJson(),
                 )
                 val blockStatus = when (registry.job(finished.id)?.state ?: finished.state) {
                     com.openminis.app.agent.jobs.AgentJobState.DONE -> ToolBlockStatus.SUCCESS
@@ -17374,7 +17642,17 @@ class ChatViewModel(
             // iOS. The wait and inline paths already do this; this is the
             // background path.
             registry.setSummaryLine(jobId, hr.runSummaryLine(facts.toolNames, facts.turns, facts.input, facts.output, facts.cacheRead))
-            registry.finish(jobId, state, childResultText(jobId, childVm, clock, rows, facts))
+            // [batch4-worktree] Settle before finish: the callback built by
+            // finish() carries this result text.
+            val wtLine = settleWorktree(
+                jobId, childId, activeSessionId,
+                cleanFinish = state == com.openminis.app.agent.jobs.AgentJobState.DONE,
+            )
+            registry.finish(
+                jobId, state,
+                childResultText(jobId, childVm, clock, rows, facts) +
+                    (wtLine?.let { "\n\n" + it } ?: ""),
+            )
         }
 
         startProgressReporter(jobId, childVm, childId, title, startedAt, args.progressLevel)
@@ -17386,6 +17664,7 @@ class ChatViewModel(
         val json = hr.backgroundStartJson(
             jobId, childId, resolution.modelLabel, resolution.tierUsed, clock.totalMinutes, converted,
             resolution = resolution, expiring = expiring,
+            worktree = com.openminis.app.agent.WorktreeAgents.infoForJob(jobId)?.toJson(),
         )
         AppLogger.info(TAG, "[delegate_task] BACKGROUND START job=${jobId.take(8)} child=${childId.take(8)} budget=${args.minutes}m converted=$converted")
         return ToolExecutionResult(json, true, toolTitle = title)
@@ -17808,6 +18087,12 @@ class ChatViewModel(
                 .put("elapsed_s", (job.elapsedMs ?: 0L) / 1000)
                 .put("child_session_id", job.runSessionId ?: JSONObject.NULL)
                 .put("delivery", if (job.then is com.openminis.app.agent.jobs.AgentJobThen.None) "tool_result" else "new_message_when_done")
+                // [batch4-worktree] Isolation state, when this run has one.
+                .also { j ->
+                    com.openminis.app.agent.WorktreeAgents.infoForJob(job.id)?.let {
+                        j.put("worktree", it.toJson())
+                    }
+                }
             val cid = job.runSessionId
             if (cid != null && job.state == com.openminis.app.agent.jobs.AgentJobState.RUNNING) {
                 // [T-sub-agents-v1] Only ever LOOK UP the child here — never
@@ -18280,7 +18565,17 @@ class ChatViewModel(
                 isSubAgent = helperConfig != null, persist = helperConfig == null,
             )
             m15Ssh?.refusal?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
-            val projectDir = if (m15Ssh != null) com.openminis.app.agent.SessionProject.Resolution(dir = null) else com.openminis.app.agent.SessionProject.resolveForShell(
+            val worktreeDir = helperConfig?.worktree?.childDir
+            val projectDir = if (m15Ssh != null) {
+                com.openminis.app.agent.SessionProject.Resolution(dir = null)
+            } else if (worktreeDir != null &&
+                (!args.has("cwd") || args.optString("cwd", "").isBlank() ||
+                    args.optString("cwd", "") == com.openminis.app.agent.SessionProject.DEFAULT_DIR)
+            ) {
+                // [batch4-worktree] No cwd (or the parent prompt's "/root"
+                // clear) means the worktree, never the parent's tree.
+                com.openminis.app.agent.SessionProject.Resolution(dir = worktreeDir)
+            } else com.openminis.app.agent.SessionProject.resolveForShell(
                 context = context,
                 sessionId = fsSessionId,
                 cwdArg = if (args.has("cwd")) args.optString("cwd", "") else null,
@@ -19574,8 +19869,20 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
             // would break the cached prefix for every conversation without one.
             // Null (no project) appends nothing, leaving the prompt byte-identical
             // to what it was before this feature.
-            com.openminis.app.agent.SessionProject.promptFragmentFor(context, fsSessionId)?.let {
-                append("\n").append(it)
+            val worktreeInfo = helperConfig?.worktree
+            if (worktreeInfo != null) {
+                // [batch4-worktree] The child's project IS its worktree; the
+                // parent's project fragment would point it at the shared tree.
+                append("\n- Project directory: ").append(worktreeInfo.childDir)
+                append(" — an isolated git worktree (branch ").append(worktreeInfo.branch)
+                append(") of ").append(worktreeInfo.projectDir)
+                append(". shell_execute, grep and glob start here; use paths under it for file tools. ")
+                append("Do not commit or push; your diff merges back automatically when you finish cleanly.\n")
+                append(com.openminis.app.agent.SessionProject.CODING_GUIDANCE)
+            } else {
+                com.openminis.app.agent.SessionProject.promptFragmentFor(context, fsSessionId)?.let {
+                    append("\n").append(it)
+                }
             }
             // [T-coding-m3-plan] Same place and same reason: present only while
             // plan mode is on, so every other conversation's prompt is unchanged.

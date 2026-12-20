@@ -40,6 +40,12 @@ data class HelperConfig(
     val agentInstructions: String = "",
     /** [FEAT-261028-04] The run's wall-clock budget, stated in the child's system prompt. */
     val budgetMinutes: Int = HelperRunner.DEFAULT_MINUTES,
+    /**
+     * [batch4-worktree] Non-null when this child runs isolated in its own
+     * git worktree: tool arguments naming the parent project are remapped
+     * into it and shell/search defaults point there.
+     */
+    val worktree: com.openminis.app.agent.WorktreeAgents.Info? = null,
 )
 
 data class DelegateTaskArgs(
@@ -65,7 +71,11 @@ data class DelegateTaskArgs(
     val wait: Boolean,
     /** none | frequent | moderate (background only). */
     val progressLevel: String,
-)
+    /** [batch4-worktree] "worktree" = isolated git worktree; anything else = shared. */
+    val isolation: String = "shared",
+) {
+    val worktreeIsolated: Boolean get() = isolation == "worktree"
+}
 
 enum class HelperWrapUpReason { TURNS, BUDGET }
 
@@ -241,6 +251,8 @@ object HelperRunner {
             // the opt-in for "the next step needs this result".
             wait = if (o.has("wait")) o.optBoolean("wait", false) else false,
             progressLevel = if (level in setOf("none", "frequent", "moderate")) level else "none",
+            isolation = o.optString("isolation", "shared").trim().lowercase()
+                .let { if (it == "worktree") "worktree" else "shared" },
         )
     }
 
@@ -755,7 +767,7 @@ object HelperRunner {
         JSONObject().put("ok", false).put("status", "rejected").put("reason", reason).put("detail", detail).toString()
 
     /** Live progress written into the parent block while the helper runs. */
-    fun progressJson(childSessionId: String, title: String, tool: String, activity: String, elapsedMs: Long, background: Boolean = false): String =
+    fun progressJson(childSessionId: String, title: String, tool: String, activity: String, elapsedMs: Long, background: Boolean = false, worktree: JSONObject? = null): String =
         JSONObject()
             .put("status", "running")
             .put("child_session_id", childSessionId)
@@ -764,6 +776,7 @@ object HelperRunner {
             .put("activity", activity.take(80))
             .put("elapsed_s", elapsedMs / 1000)
             .put("background", background)
+            .also { if (worktree != null) it.put("worktree", worktree) }
             .toString()
 
     /** Wait-mode final payload (also used for the completion hook, with `deliveredAs` set). */
@@ -812,6 +825,8 @@ object HelperRunner {
          * are merged into the payload.
          */
         termination: SubAgentTermination? = null,
+        /** [batch4-worktree] Worktree outcome object, when the run was isolated. */
+        worktree: JSONObject? = null,
     ): String = JSONObject()
         .put("ok", status == "completed")
         .put("status", status)
@@ -865,6 +880,7 @@ object HelperRunner {
             }
         }
         .also { j -> termination?.putPayload(j) }
+        .also { if (worktree != null) it.put("worktree", worktree) }
         .toString()
 
     /**
@@ -942,6 +958,8 @@ object HelperRunner {
          * into this result since it is the first thing the parent reads.
          */
         expiring: JSONObject? = null,
+        /** [batch4-worktree] Worktree object, when the run is isolated. */
+        worktree: JSONObject? = null,
     ): String = JSONObject()
         .put("ok", true)
         .put("status", "running")
@@ -973,6 +991,7 @@ object HelperRunner {
             },
         )
         .also { o -> expiring?.let { e -> e.keys().forEach { k -> o.put(k, e.get(k)) } } }
+        .also { if (worktree != null) it.put("worktree", worktree) }
         .toString()
 
     /** True for a `status: running` payload (background start / progress). */

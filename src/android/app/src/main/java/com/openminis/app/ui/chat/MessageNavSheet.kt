@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +59,8 @@ internal fun MessageNavSheet(
     markers: List<ChatProgressRailModel.Marker>,
     onJump: (String) -> Unit,
     onDismiss: () -> Unit,
+    /** [batch4-rewind] Rewind to a message; null hides the action. */
+    onRewind: ((String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
@@ -131,6 +134,17 @@ internal fun MessageNavSheet(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (onRewind != null) {
+                                TextButton(onClick = {
+                                    onRewind(item.value.messageId)
+                                    onDismiss()
+                                }) {
+                                    Text(
+                                        text = stringResource(R.string.message_nav_rewind),
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

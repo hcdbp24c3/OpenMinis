@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch4] Sub-agent cách ly bằng worktree, tua lại theo tin nhắn. -->
+<resources>
+    <string name="worktree_card_running">Worktree · %1$s</string>
+    <string name="worktree_card_merged">Đã merge worktree · %1$d tệp</string>
+    <string name="worktree_card_no_changes">Worktree · không có thay đổi</string>
+    <string name="worktree_card_conflict">Xung đột worktree · giữ ở %1$s</string>
+    <string name="worktree_card_kept">Đã giữ worktree · %1$s</string>
+    <string name="worktree_card_failed">Worktree thất bại</string>
+
+    <string name="message_nav_rewind">Tua lại tới đây</string>
+    <string name="rewind_title">Tua lại tới tin nhắn này?</string>
+    <string name="rewind_body_exact">Một nhánh chat mới sẽ được tạo với mọi thứ trước tin nhắn này, và các tệp dự án trong %1$s sẽ được khôi phục về trạng thái lúc lượt này bắt đầu. Chat hiện tại được giữ làm nhánh còn lại. Các tệp hiện tại được ghim trước thành một bản chụp an toàn nên có thể hoàn tác từ shadow repository. Tệp bị ignore không bị đụng tới.</string>
+    <string name="rewind_body_next">Một nhánh chat mới sẽ được tạo với mọi thứ trước tin nhắn này. Lượt này tự nó không đổi tệp nào, nên các tệp dự án trong %1$s sẽ được khôi phục về đầu lượt tiếp theo có đổi tệp — cùng một trạng thái. Chat hiện tại được giữ làm nhánh còn lại. Các tệp hiện tại được ghim trước thành một bản chụp an toàn. Tệp bị ignore không bị đụng tới.</string>
+    <string name="rewind_body_current">Một nhánh chat mới sẽ được tạo với mọi thứ trước tin nhắn này. Không lượt nào sau đó đổi tệp dự án, nên tệp đã khớp với thời điểm này và được giữ nguyên. Chat hiện tại được giữ làm nhánh còn lại.</string>
+    <string name="rewind_body_none">Một nhánh chat mới sẽ được tạo với mọi thứ trước tin nhắn này. Chat này không có checkpoint tệp (chat cũ, không có dự án, hoặc snapshot đang tắt), nên tệp dự án sẽ KHÔNG được khôi phục. Chat hiện tại được giữ làm nhánh còn lại.</string>
+    <string name="rewind_confirm">Tua lại</string>
+    <string name="rewind_cancel">Hủy</string>
+    <string name="rewind_busy">Hãy chờ lượt hiện tại kết thúc trước khi tua lại.</string>
+    <string name="rewind_not_found">Tin nhắn đó không còn trong cuộc trò chuyện này.</string>
+    <string name="rewind_done_restored">Đã tua lại: tệp trong %1$s đã khôi phục về checkpoint của lượt đó. Bản chụp an toàn: %2$s. Chat gốc được giữ làm nhánh còn lại.</string>
+    <string name="rewind_done_current">Đã tua lại: đã tạo nhánh mới; tệp đã khớp với thời điểm này và được giữ nguyên.</string>
+    <string name="rewind_done_no_checkpoint">Đã tua lại: đã tạo nhánh mới; không có checkpoint nên tệp không được khôi phục.</string>
+    <string name="rewind_restore_failed">Đã tạo nhánh mới nhưng khôi phục tệp thất bại (%1$s). Chưa xác nhận tệp đã thay đổi.</string>
+    <string name="rewind_failed">Tua lại thất bại: %1$s</string>
+</resources>

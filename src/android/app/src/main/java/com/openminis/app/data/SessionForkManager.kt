@@ -53,13 +53,42 @@ class SessionForkManager(
      *   - `lastMessage` (createSession seeds it; refreshed by appendMessage)
      *   - `id` / `createdAt` / `updatedAt` (new identity, current timestamps)
      */
-    suspend fun duplicateSession(sessionId: String): String? {
+    /** [batch4-rewind] A fork's new session id plus old→new message id map. */
+    data class ForkResult(val sessionId: String, val idMap: Map<String, String>)
+
+    suspend fun duplicateSession(sessionId: String): String? =
+        forkSession(sessionId)?.sessionId
+
+    /**
+     * [batch4-rewind] Fork the chat to just BEFORE [beforeMessageId]: the
+     * copy holds every message before it, so the picked prompt can be
+     * re-sent or edited from that point. The source is untouched (the
+     * other branch). Null when the session or message does not exist.
+     */
+    suspend fun forkSessionBefore(sessionId: String, beforeMessageId: String): ForkResult? =
+        forkSession(sessionId, beforeMessageId = beforeMessageId, titleSuffix = "(Rewind)")
+
+    private suspend fun forkSession(
+        sessionId: String,
+        beforeMessageId: String? = null,
+        titleSuffix: String = "(Copy)",
+    ): ForkResult? {
         val source = chatRepository.getSession(sessionId) ?: run {
             AppLogger.warning(TAG, "duplicateSession: $sessionId not found")
             return null
         }
-        val messages = chatRepository.loadMessages(sessionId)
-        val dupTitle = "${source.title ?: "Chat"} (Copy)"
+        val allMessages = chatRepository.loadMessages(sessionId)
+        val messages = if (beforeMessageId == null) {
+            allMessages
+        } else {
+            val at = allMessages.indexOfFirst { it.id == beforeMessageId }
+            if (at < 0) {
+                AppLogger.warning(TAG, "forkSessionBefore: message $beforeMessageId not in $sessionId")
+                return null
+            }
+            allMessages.take(at)
+        }
+        val dupTitle = "${source.title ?: "Chat"} $titleSuffix"
         // Mirror iOS: the copy keeps the source's category so the session-list
         // icon + colour stay consistent with the original. [FEAT-261113-06]
         // And who chose it: a copy of a hand-picked icon is still hand-picked.
@@ -131,7 +160,15 @@ class SessionForkManager(
             fun remapSort(messageId: String?, original: Int): Int =
                 messageId?.let { oldToNewSort[it] } ?: original
             var copied = 0
+            val maxCopiedSort = messages.maxOfOrNull { it.sortOrder }
             for (marker in markers) {
+                // [batch4-rewind] A marker anchored past the fork point
+                // describes history the copy does not hold; skip it.
+                if (beforeMessageId != null &&
+                    (maxCopiedSort == null || marker.firstKeptSortOrder > maxCopiedSort)
+                ) {
+                    continue
+                }
                 // All source messages are copied, so every non-null id field
                 // MUST resolve. If one doesn't, the source marker is already
                 // dangling — skip it rather than write a dangling copy.
@@ -172,7 +209,7 @@ class SessionForkManager(
                 "category=${source.category}, modelBinding=${source.modelBinding}, " +
                 "memoryEnabled=${source.memoryEnabled})",
         )
-        return new.id
+        return ForkResult(new.id, oldToNewId)
     }
 
     /**

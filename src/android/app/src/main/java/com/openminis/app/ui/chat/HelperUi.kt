@@ -217,7 +217,10 @@ internal data class HelperBlockInfo(
      * that is the correct default rather than a gap to fill.
      */
     val agent: String? = null,
+    /** [batch4-worktree] Isolation state from the payload, when present. */
+    val worktree: WorktreeCard? = null,
 ) {
+    data class WorktreeCard(val status: String, val branch: String, val fileCount: Int)
     /**
      * [T-android-neverstarted-not-running] Whether anything is actually in
      * flight for this block.
@@ -253,6 +256,13 @@ internal fun parseHelperBlock(block: AssistantBlock): HelperBlockInfo {
     val o = parseJson(block.content) ?: return HelperBlockInfo(title, HelperPhase.Starting, null, null, null)
     val childId = o.optString("child_session_id", "").ifEmpty { null }
     val summaryLine = o.optString("summary", "").ifEmpty { null }?.removePrefix("Summary: ")
+    val worktreeCard = o.optJSONObject("worktree")?.let { wt ->
+        HelperBlockInfo.WorktreeCard(
+            status = wt.optString("status", ""),
+            branch = wt.optString("branch", ""),
+            fileCount = wt.optJSONArray("files")?.length() ?: 0,
+        )
+    }
     // [T-android-unknown-status] Absent `status` falls back to EMPTY, not to
     // the word "unknown". A payload legitimately has no status key — a
     // start/progress snapshot never overwritten by the final JSON, which is
@@ -307,7 +317,7 @@ internal fun parseHelperBlock(block: AssistantBlock): HelperBlockInfo {
             val elapsed = o.optLong("elapsed_s", -1L)
             val clock = if (elapsed >= 0 && o.has("elapsed_s")) HelperRunner.formatClock(elapsed * 1000) else ""
             val last = o.optString("last_message", "").ifEmpty { null }
-            return HelperBlockInfo(title, HelperPhase.Running(tool, activity, clock), childId, last, summaryLine)
+            return HelperBlockInfo(title, HelperPhase.Running(tool, activity, clock), childId, last, summaryLine, worktree = worktreeCard)
         }
         status = "interrupted"
     }
@@ -333,6 +343,7 @@ internal fun parseHelperBlock(block: AssistantBlock): HelperBlockInfo {
         ),
         childId, result.ifEmpty { null }, summaryLine,
         agent = o.optString("agent", "").trim().ifEmpty { null },
+        worktree = worktreeCard,
     )
 }
 
@@ -702,6 +713,16 @@ private fun ThinkingLevelPill(level: ThinkingLevel) {
 }
 
 @Composable
+private fun worktreeCardLabel(wt: HelperBlockInfo.WorktreeCard): String = when (wt.status) {
+    "merged" -> stringResource(R.string.worktree_card_merged, wt.fileCount)
+    "no_changes" -> stringResource(R.string.worktree_card_no_changes)
+    "conflict" -> stringResource(R.string.worktree_card_conflict, wt.branch)
+    "kept" -> stringResource(R.string.worktree_card_kept, wt.branch)
+    "failed" -> stringResource(R.string.worktree_card_failed)
+    else -> stringResource(R.string.worktree_card_running, wt.branch)
+}
+
+@Composable
 private fun HelperSecondLine(info: HelperBlockInfo) {
     val accent = helperAccent()
     when (val p = info.phase) {
@@ -732,6 +753,9 @@ private fun HelperSecondLine(info: HelperBlockInfo) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
             )
             if (p.clock.isNotEmpty()) Text(p.clock, fontSize = 11.sp, lineHeight = 12.sp, fontFamily = FontFamily.Monospace, color = ChatColors.tertiaryText, maxLines = 1)
+            info.worktree?.let {
+                Text(worktreeCardLabel(it), fontSize = 11.sp, lineHeight = 12.sp, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         is HelperPhase.Finished -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(helperStatusLabel(p), fontSize = 11.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold, color = helperStatusColor(p.status), maxLines = 1)
@@ -756,6 +780,9 @@ private fun HelperSecondLine(info: HelperBlockInfo) {
                 )
             }
             p.elapsedSeconds?.let { Text(helperElapsedLabel(it), fontSize = 11.sp, lineHeight = 12.sp, fontFamily = FontFamily.Monospace, color = ChatColors.tertiaryText, maxLines = 1) }
+            info.worktree?.let {
+                Text(worktreeCardLabel(it), fontSize = 11.sp, lineHeight = 12.sp, color = ChatColors.secondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             if (p.escalation) Icon(Icons.Default.PriorityHigh, contentDescription = null, tint = Color(0xFFFF9500), modifier = Modifier.size(11.dp))
         }
     }

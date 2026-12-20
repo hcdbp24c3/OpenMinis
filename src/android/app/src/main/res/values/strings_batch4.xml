@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch4] Worktree-isolated sub agents, message rewind. -->
+<resources>
+    <string name="worktree_card_running">Worktree · %1$s</string>
+    <string name="worktree_card_merged">Worktree merged · %1$d file(s)</string>
+    <string name="worktree_card_no_changes">Worktree · no changes</string>
+    <string name="worktree_card_conflict">Worktree conflict · kept on %1$s</string>
+    <string name="worktree_card_kept">Worktree kept · %1$s</string>
+    <string name="worktree_card_failed">Worktree failed</string>
+
+    <string name="message_nav_rewind">Rewind to here</string>
+    <string name="rewind_title">Rewind to this message?</string>
+    <string name="rewind_body_exact">A new chat branch is created with everything before this message, and the project files in %1$s are restored to how they were when this turn started. This chat stays as the other branch. The current files are pinned first as a safety snapshot, so the restore can be undone from the shadow repository. Ignored files are not touched.</string>
+    <string name="rewind_body_next">A new chat branch is created with everything before this message. This turn changed no files itself, so the project files in %1$s are restored to the start of the next turn that did — the same state. This chat stays as the other branch. The current files are pinned first as a safety snapshot. Ignored files are not touched.</string>
+    <string name="rewind_body_current">A new chat branch is created with everything before this message. No later turn changed the project files, so they already match this point and are left as they are. This chat stays as the other branch.</string>
+    <string name="rewind_body_none">A new chat branch is created with everything before this message. There is no file checkpoint for this chat (older chat, no project, or snapshots off), so the project files are NOT restored. This chat stays as the other branch.</string>
+    <string name="rewind_confirm">Rewind</string>
+    <string name="rewind_cancel">Cancel</string>
+    <string name="rewind_busy">Wait for the current turn to finish before rewinding.</string>
+    <string name="rewind_not_found">That message is no longer in this chat.</string>
+    <string name="rewind_done_restored">Rewound: files in %1$s restored to that turn\'s checkpoint. Safety snapshot: %2$s. The original chat is kept as the other branch.</string>
+    <string name="rewind_done_current">Rewound: new branch created; files already matched this point and were left as they are.</string>
+    <string name="rewind_done_no_checkpoint">Rewound: new branch created; no checkpoint existed, so files were not restored.</string>
+    <string name="rewind_restore_failed">New branch created, but restoring the files failed (%1$s). Files were not confirmed changed.</string>
+    <string name="rewind_failed">Rewind failed: %1$s</string>
+</resources>

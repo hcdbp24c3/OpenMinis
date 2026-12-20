@@ -1976,6 +1976,11 @@ fun ChatScreen(
             com.openminis.app.agent.CodingPanels.consume(asked.seq)
         }
     }
+    // [batch4-rewind] Rewind preview awaiting confirmation.
+    var rewindPreview by remember(sessionId) {
+        mutableStateOf<ChatViewModel.RewindPreview?>(null)
+    }
+    var rewindRunning by remember(sessionId) { mutableStateOf(false) }
     if (showMessageNav) {
         MessageNavSheet(
             markers = railMarkers.value,
@@ -1989,6 +1994,51 @@ fun ChatScreen(
                 }
             },
             onDismiss = { showMessageNav = false },
+            onRewind = { id ->
+                viewModel.rewindPreview(id) { preview ->
+                    if (preview == null || preview.busy) {
+                        android.widget.Toast.makeText(
+                            context,
+                            context.getString(
+                                if (preview == null) R.string.rewind_not_found
+                                else R.string.rewind_busy
+                            ),
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    } else {
+                        rewindPreview = preview
+                    }
+                }
+            },
+        )
+    }
+    rewindPreview?.let { preview ->
+        MinisAlertDialog(
+            onDismissRequest = { if (!rewindRunning) rewindPreview = null },
+            title = stringResource(R.string.rewind_title),
+            text = when (preview.kind) {
+                "exact" -> stringResource(R.string.rewind_body_exact, preview.dir ?: "")
+                "next" -> stringResource(R.string.rewind_body_next, preview.dir ?: "")
+                "current" -> stringResource(R.string.rewind_body_current)
+                else -> stringResource(R.string.rewind_body_none)
+            },
+            confirmText = stringResource(R.string.rewind_confirm),
+            isDestructive = preview.kind == "exact" || preview.kind == "next",
+            dismissText = stringResource(R.string.rewind_cancel),
+            onDismiss = { if (!rewindRunning) rewindPreview = null },
+            onConfirm = {
+                if (!rewindRunning) {
+                    rewindRunning = true
+                    viewModel.rewindToMessage(preview.messageId) { forkId, report ->
+                        rewindRunning = false
+                        rewindPreview = null
+                        android.widget.Toast.makeText(
+                            context, report, android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                        if (forkId != null) onMoveToSession(forkId)
+                    }
+                }
+            },
         )
     }
 

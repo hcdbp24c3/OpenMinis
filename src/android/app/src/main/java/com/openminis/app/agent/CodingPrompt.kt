@@ -37,6 +37,8 @@ object CodingPrompt {
             "- Review: turn_changes returns the diff of everything changed since this turn started. Call it before you report a change.\n" +
             "- Panels: show_panel opens a screen for the user — \"show the changes/diff\": panel \"changes\"; \"open git/source control\": panel \"git\"; \"todo list/tasks\": panel \"todo\"; \"build status\": panel \"build\"; \"my prompts\": panel \"prompts\". Never say you cannot open them. Also /changes, /git, /todo, /build, /prompts.\n" +
             "- lsp: definition/references/hover/diagnostics, read-only; no server installed → grep, install nothing unasked. github: read issues/PRs, open/update a PR (push first); cannot merge — report the link, stop. /fix <issue> starts that loop.\n" +
+            "- Parallel writers: subagent_task isolation \"worktree\" gives each sub agent its own git worktree+branch; clean finish merges back, conflict keeps the branch. Shared (default) for read-only or one writer.\n" +
+            "- Rewind: the user can rewind from /prompts (fork chat + restore that turn's checkpoint); you cannot trigger it.\n" +
             "- Credentials: vault_request gives a reference, never the value; use via vault_env/web_fetch header. Never ask for secrets in chat.\n" +
             "- Long commands: shell_job in the background; action \"output\" reads, \"kill\" stops.\n" +
             "- A tool that is not in your tool list is switched off for this run: say so and carry on with shell_execute."
