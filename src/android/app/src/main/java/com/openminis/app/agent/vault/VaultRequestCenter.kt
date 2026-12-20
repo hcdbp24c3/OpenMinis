@@ -78,7 +78,7 @@ object VaultRequestCenter {
         store.entry(request.suggestedName)?.let {
             return Outcome.Saved(it, alreadyExisted = true)
         }
-        val outcome = withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
+        val outcome = withTimeoutOrNull<Outcome>(REQUEST_TIMEOUT_MS) {
             suspendCancellableCoroutine { cont ->
                 synchronized(lock) {
                     waiters[request.id] = cont
