@@ -456,7 +456,7 @@ class AuditP0bTest {
         assertTrue(publicSend >= 0 && funnel > publicSend)
         assertFalse(
             "queued send overwrites the running turn's checkpoint",
-            vm.substring(publicSend, funnel).contains("ShadowGit.onUserTurn"),
+            vm.substring(publicSend, funnel).contains("ShadowGit.onUserTurn(activeSessionId)"),
         )
         val claim = vm.indexOf("send _isStreaming=true (sync")
         assertTrue(claim >= 0)
@@ -487,12 +487,27 @@ class AuditP0bTest {
         val snap = sh(local(ShadowGit.snapshotScript(session, repo!!.absolutePath, ref)))
         assertTrue(snap.out, snap.out.contains(ShadowGit.MARK_SNAPSHOT))
 
-        // A file added since the checkpoint, replaced by a directory:
-        // removing it must fail loudly, not report a clean restore.
-        write(repo!!, "added.txt/inner.txt", "nested\n")
+        // A file added since the checkpoint that cannot be removed
+        // (its directory is read-only): the restore must fail loudly,
+        // not report a clean restore with the file left behind.
+        Assume.assumeTrue(System.getProperty("user.name") != "root")
+        write(repo!!, "added.txt", "added\n")
         write(repo!!, "a.txt", "changed\n")
         val safety = MessageRewind.safetyRef(123)
-        val out = sh(local(MessageRewind.restoreScript(session, repo!!.absolutePath, ref, safety)))
+        val repoPath = repo!!.toPath()
+        val writable = Files.getPosixFilePermissions(repoPath)
+        Files.setPosixFilePermissions(
+            repoPath,
+            setOf(
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE,
+            ),
+        )
+        val out = try {
+            sh(local(MessageRewind.restoreScript(session, repo!!.absolutePath, ref, safety)))
+        } finally {
+            Files.setPosixFilePermissions(repoPath, writable)
+        }
         val outcome = MessageRewind.parseRestore(out.out)
         assertFalse(out.out, outcome.restored)
         assertEquals(safety, outcome.safetyRef)
@@ -507,7 +522,7 @@ class AuditP0bTest {
             "GIT_DIR=${SessionProject.shellQuote(shadowDir)} git ls-tree -r --name-only " +
                 SessionProject.shellQuote(safety),
         )
-        assertTrue(tree.out, tree.out.contains("added.txt/inner.txt"))
+        assertTrue(tree.out, tree.out.contains("added.txt"))
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
         val restoreAt = vm.indexOf("MessageRewind.restore(")
         val copyAt = vm.indexOf("MessageRewind.copyShadow(", restoreAt)

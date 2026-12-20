@@ -23,4 +23,11 @@
     <string name="rewind_done_no_checkpoint">Đã tua lại: đã tạo nhánh mới; không có checkpoint nên tệp không được khôi phục.</string>
     <string name="rewind_restore_failed">Đã tạo nhánh mới nhưng khôi phục tệp thất bại (%1$s). Chưa xác nhận tệp đã thay đổi.</string>
     <string name="rewind_failed">Tua lại thất bại: %1$s</string>
+    <string name="rewind_body_unknown">Một nhánh chat mới sẽ được tạo với mọi thứ trước tin nhắn này. Tệp dự án sẽ KHÔNG được khôi phục: %1$s, nên không thể biết tệp trông như thế nào tại thời điểm này. Chat hiện tại được giữ làm nhánh còn lại.</string>
+    <string name="rewind_done_unknown">Đã tua lại: đã tạo nhánh mới; tệp không được khôi phục vì %1$s.</string>
+    <string name="rewind_safety_not_copied">Sao chép checkpoint cho nhánh mới thất bại, nên bản chụp an toàn của nó có thể chỉ khôi phục được từ chat gốc.</string>
+    <string name="rewind_safety_restore">Khôi phục bản chụp an toàn trước khi tua lại</string>
+    <string name="rewind_safety_title">Khôi phục bản chụp an toàn?</string>
+    <string name="rewind_safety_body">Tệp dự án trong %1$s sẽ được khôi phục về bản chụp an toàn đã ghim trước lần khôi phục tua lại gần nhất. Tệp hiện tại được ghim trước thành một bản chụp an toàn mới nên việc này cũng hoàn tác được theo cách tương tự. Tệp bị ignore không bị đụng tới.</string>
+    <string name="rewind_safety_restored">Đã khôi phục bản chụp an toàn: tệp trong %1$s đã trở lại trạng thái trước khi tua lại.</string>
 </resources>

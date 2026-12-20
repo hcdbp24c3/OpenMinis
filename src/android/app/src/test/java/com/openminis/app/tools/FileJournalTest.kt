@@ -120,6 +120,8 @@ class FileJournalTest {
     fun `file_undo is offered and dispatched`() {
         assertTrue(AgentTools.makeAgentTools().any { it.name == FileUndoTool.NAME })
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
-        assertTrue(vm.contains("FileUndoTool.execute(argsJson, fsSessionId, context)"))
+        // [audit-p0b] Dispatched with a per-tree journal scope.
+        assertTrue(vm.contains("FileUndoTool.execute("))
+        assertTrue(vm.contains("journalSessionId = helperConfig?.worktree?.let"))
     }
 }
