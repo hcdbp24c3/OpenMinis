@@ -77,9 +77,11 @@ object PermissionRules {
         promptNetwork: Boolean,
     ): Preset {
         if (stored == null || stored == Preset.CUSTOM) {
-            // Never applied a preset: the historical defaults are BALANCED
-            // except that network commands did not prompt.
-            return if (confirmRisky && !confirmChanges && !promptNetwork) Preset.BALANCED else Preset.CUSTOM
+            // [audit-p0a] Never applied a preset: the defaults ARE balanced,
+            // network prompt included. A stored network-off reads CUSTOM,
+            // not BALANCED — the label must not promise a prompt that the
+            // switches do not deliver.
+            return if (confirmRisky && !confirmChanges && promptNetwork) Preset.BALANCED else Preset.CUSTOM
         }
         val s = settingsFor(stored) ?: return Preset.CUSTOM
         return if (s.confirmRisky == confirmRisky && s.confirmChanges == confirmChanges &&
@@ -94,109 +96,384 @@ object PermissionRules {
     private val NETWORK_HEADS = setOf(
         "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat",
         "telnet", "ftp", "aria2c", "ping",
+        // Package runners fetch what they run.
+        "npx", "bunx", "pipx", "uvx",
     )
     private val NETWORK_SUBS: Map<String, Set<String>> = mapOf(
         "git" to setOf("push", "pull", "fetch", "clone", "ls-remote"),
-        "npm" to setOf("install", "i", "publish", "update"),
-        "pnpm" to setOf("install", "i", "publish", "update", "add"),
-        "yarn" to setOf("install", "publish", "add", "upgrade"),
-        "bun" to setOf("install", "publish", "add"),
+        "npm" to setOf("install", "i", "publish", "update", "exec", "ci"),
+        "pnpm" to setOf("install", "i", "publish", "update", "add", "dlx", "fetch"),
+        "yarn" to setOf("install", "publish", "add", "upgrade", "dlx"),
+        "bun" to setOf("install", "publish", "add", "x", "update"),
         "pip" to setOf("install", "download"),
         "pip3" to setOf("install", "download"),
-        "uv" to setOf("sync", "add", "pip"),
-        "cargo" to setOf("publish", "install", "fetch", "update"),
-        "go" to setOf("get", "install"),
+        "uv" to setOf("sync", "add", "pip", "tool", "lock"),
+        "cargo" to setOf("publish", "install", "fetch", "update", "add"),
+        "go" to setOf("get", "install", "download"),
         "apt" to setOf("install", "update", "upgrade"),
         "apt-get" to setOf("install", "update", "upgrade"),
-        "apk" to setOf("add", "update", "upgrade"),
-        "gh" to setOf("release", "pr", "issue", "api"),
-        "docker" to setOf("pull", "push"),
-        "podman" to setOf("pull", "push"),
-        "kubectl" to setOf("apply", "delete", "create"),
-        "terraform" to setOf("apply", "destroy"),
-        "helm" to setOf("install", "upgrade", "uninstall"),
+        "apk" to setOf("add", "update", "upgrade", "fetch"),
+        "gh" to setOf("release", "pr", "issue", "api", "repo", "gist", "search", "run"),
+        "docker" to setOf("pull", "push", "build", "buildx", "login"),
+        "podman" to setOf("pull", "push", "build", "login"),
+        "kubectl" to setOf("apply", "delete", "create", "exec", "port-forward", "cp", "rollout"),
+        "terraform" to setOf("apply", "destroy", "init", "plan", "import"),
+        "helm" to setOf("install", "upgrade", "uninstall", "repo", "dependency", "pull"),
+        "dotnet" to setOf("restore", "publish", "nuget", "tool"),
+        "flutter" to setOf("pub", "upgrade"),
+        "composer" to setOf("install", "update", "require"),
+        "gem" to setOf("install", "update", "push"),
+        "bundle" to setOf("install", "update"),
+        "poetry" to setOf("install", "update", "add", "publish", "lock"),
     )
 
-    /** True when any part of [command] reaches the network or a remote. */
+    /**
+     * Flags that consume the following word, per tool, so the sub-command is
+     * found past them: `git -C . push` and `npm --prefix /tmp install` are
+     * network commands, not commands named `.` / `/tmp`. [audit-p0a]
+     */
+    private val SUB_VALUE_FLAGS: Map<String, Set<String>> = mapOf(
+        "git" to setOf("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"),
+        "npm" to setOf("--prefix", "--registry", "--cache", "--userconfig", "--globalconfig"),
+        "pnpm" to setOf("--prefix", "--registry", "--store-dir", "-C", "--dir"),
+        "yarn" to setOf("--cwd", "--registry", "--cache-folder"),
+        "bun" to setOf("--cwd"),
+        "pip" to setOf("--index-url", "--extra-index-url", "--target", "-t", "--prefix", "--cache-dir", "-r", "--requirement", "-c", "--constraint"),
+        "pip3" to setOf("--index-url", "--extra-index-url", "--target", "-t", "--prefix", "--cache-dir", "-r", "--requirement", "-c", "--constraint"),
+        "uv" to setOf("--directory", "--project", "--cache-dir", "--python", "-p"),
+        "cargo" to setOf("--config", "--manifest-path", "--target-dir", "--color", "-Z"),
+        "go" to setOf("-C"),
+        "apt" to setOf("-o", "--option", "-c", "--config-file"),
+        "apt-get" to setOf("-o", "--option", "-c", "--config-file"),
+        "apk" to setOf("--repository", "-X", "--keys-dir", "--cache-dir"),
+        "gh" to setOf("-R", "--repo", "--hostname"),
+        "docker" to setOf("--context", "-H", "--host", "--config", "--log-level"),
+        "podman" to setOf("--connection", "--url", "--log-level"),
+        "kubectl" to setOf("--context", "--kubeconfig", "-n", "--namespace", "--server", "--cluster", "--user", "--token", "--as"),
+        "terraform" to setOf("-chdir"),
+        "helm" to setOf("--kubeconfig", "--kube-context", "-n", "--namespace", "--repository-config", "--registry-config"),
+        "dotnet" to setOf("--source", "-s"),
+        "composer" to setOf("-d", "--working-dir"),
+        "poetry" to setOf("-C", "--directory", "-P", "--project"),
+    )
+
+    /** First positional word of [args], skipping flags and their values. */
+    internal fun subcommandOf(head: String, args: List<String>): String? {
+        val valueFlags = SUB_VALUE_FLAGS[head].orEmpty()
+        var i = 0
+        while (i < args.size) {
+            val a = args[i]
+            when {
+                a == "--" -> return args.getOrNull(i + 1)
+                a in valueFlags -> i += 2
+                a.contains('=') && a.substringBefore('=') in valueFlags -> i++
+                // Attached short-flag value: `-C.` / `-cfoo=bar` / `-Rowner/repo`.
+                a.length > 2 && !a.startsWith("--") && a.substring(0, 2) in valueFlags -> i++
+                a.startsWith("-") && a.length > 1 -> i++
+                // rustup toolchain selector: `cargo +nightly install`.
+                head == "cargo" && a.startsWith("+") -> i++
+                else -> return a
+            }
+        }
+        return null
+    }
+
+    /**
+     * True when any part of [command] reaches the network or a remote.
+     * Judged on the unwrapped segment ([CommandRisk.unwrap]): assignments
+     * and wrappers (`env curl`, `sudo curl`, `FOO=bar curl`, `timeout 5
+     * curl`, `xargs curl`) do not hide the command that runs, flag values
+     * do not pose as the sub-command, and shell/`find -exec`/substitution
+     * payloads are judged recursively. [audit-p0a]
+     */
     fun isNetworkCommand(command: String): Boolean {
         for (segment in CommandRisk.splitSegments(command)) {
             if (segment.isEmpty()) continue
-            val head = segment[0].substringAfterLast('/')
+            for (payload in CommandRisk.payloadCommands(segment)) {
+                if (isNetworkCommand(payload)) return true
+            }
+            val words = CommandRisk.unwrap(segment)?.words ?: continue
+            if (words.isEmpty()) continue
+            val head = words[0].substringAfterLast('/')
             if (head in NETWORK_HEADS) return true
+            // `python -m pip install …` is pip.
+            if ((head.startsWith("python") || head == "py") &&
+                words.getOrNull(1) == "-m" && words.getOrNull(2) in setOf("pip", "pip3")
+            ) {
+                val sub = subcommandOf("pip", words.drop(3))
+                if (sub != null && sub in NETWORK_SUBS.getValue("pip")) return true
+                continue
+            }
             val subs = NETWORK_SUBS[head] ?: continue
-            val sub = segment.drop(1).firstOrNull { !it.startsWith("-") }
+            val sub = subcommandOf(head, words.drop(1))?.lowercase()
             if (sub != null && sub in subs) return true
+            // `git submodule update` fetches; `git submodule status` does not.
+            if (head == "git" && sub == "submodule") {
+                val rest = words.drop(1)
+                val idx = rest.indexOf("submodule")
+                val second = if (idx >= 0) subcommandOf("git", rest.drop(idx + 1)) else null
+                if (second in setOf("update", "add", "sync", "foreach")) return true
+            }
         }
         return false
     }
 
-    /** The safe category one segment belongs to, or null. */
-    internal fun categoryOfSegment(words: List<String>): Category? {
+    /**
+     * [audit-p0a] The safe category one segment belongs to, or null. The
+     * WHOLE segment must be of the safe form: every task/goal/target named
+     * must belong to the same category (`./gradlew test publish`,
+     * `mvn test deploy` are not TEST), no flag may redirect the tool at
+     * another project or inject code (`--init-script`, `-C /other`,
+     * `--prefix`, `--config`, `-p plugin`), lint must not rewrite
+     * (`eslint --fix`, `ruff check --fix`, `cargo fmt`), and the head must
+     * be the bare tool or the project's own wrapper — `/tmp/evil/pytest`
+     * is not pytest. Anything doubtful returns null and the user is asked.
+     */
+    internal fun categoryOfSegment(rawWords: List<String>): Category? {
+        val unwrapped = CommandRisk.unwrap(rawWords) ?: return null
+        if (unwrapped.privileged || unwrapped.wrapped || unwrapped.dangerousEnv) return null
+        val words = unwrapped.words
         if (words.isEmpty()) return null
         val head = words[0]
-        val name = head.removePrefix("./").substringAfterLast('/')
+        val name = head.removePrefix("./")
+        // Bare tool name, or this project's own ./gradlew / ./mvnw wrapper.
+        // `./pytest` is a local script, not pytest; `/tmp/evil/pytest`
+        // likewise. No other path heads.
+        if (name.contains('/') || head.contains("..")) return null
+        if (head.startsWith("./") && name !in setOf("gradlew", "mvnw")) return null
+        if (!head.startsWith("./") && name in setOf("gradlew", "mvnw")) return null
         val args = words.drop(1)
-        val sub = args.firstOrNull { !it.startsWith("-") }?.lowercase()
-        return when (name) {
-            "gradlew", "gradle" -> when {
-                sub == null -> null
-                sub.startsWith("test") || sub == "check" || sub == "connectedcheck" -> Category.TEST
-                sub.startsWith("lint") -> Category.LINT
-                sub.startsWith("assemble") || sub == "build" || sub.startsWith("bundle") ||
-                    sub == "compilekotlin" || sub == "compilejava" -> Category.BUILD
-                else -> null
+
+        fun hasFlag(vararg names: String): Boolean =
+            args.any { a -> names.any { a == it || a.startsWith("$it=") || (it.length == 2 && a.startsWith(it) && a.length > 2 && !a.startsWith("--")) } }
+
+        /** Positional words, skipping flags and the values of [valueFlags]. */
+        fun positionals(valueFlags: Set<String> = emptySet()): List<String> {
+            val out = ArrayList<String>()
+            var i = 0
+            while (i < args.size) {
+                val a = args[i]
+                when {
+                    // Words after `--` are the tool's payload (script args,
+                    // test-binary args), not more tasks/scripts.
+                    a == "--" -> break
+                    a in valueFlags -> i++
+                    a.contains('=') && a.substringBefore('=') in valueFlags -> Unit
+                    a.length > 2 && !a.startsWith("--") && a.substring(0, 2) in valueFlags -> Unit
+                    a.startsWith("-") && a.length > 1 -> Unit
+                    else -> out.add(a)
+                }
+                i++
             }
-            "npm", "pnpm", "yarn", "bun" -> when {
-                sub == "test" -> Category.TEST
-                sub == "run" -> when (args.getOrNull(args.indexOfFirst { !it.startsWith("-") } + 1)?.lowercase()) {
-                    "build" -> Category.BUILD
-                    "test" -> Category.TEST
-                    "lint", "check", "typecheck" -> Category.LINT
+            return out
+        }
+
+        /**
+         * True when a redirecting flag points outside this project tree:
+         * an absolute path (containment cannot be proven here), `~`, or a
+         * `..` escape. A relative sub-directory stays inside the tree the
+         * category was enabled for.
+         */
+        fun redirectsElsewhere(vararg names: String): Boolean {
+            var i = 0
+            while (i < args.size) {
+                val a = args[i]
+                for (n in names) {
+                    val value = when {
+                        a == n -> args.getOrNull(i + 1)
+                        a.startsWith("$n=") -> a.substringAfter('=')
+                        n.length == 2 && a.startsWith(n) && a.length > 2 && !a.startsWith("--") ->
+                            a.substring(2)
+                        else -> null
+                    }
+                    if (value != null && value != "." && value != "./" &&
+                        (value.startsWith("/") || value.startsWith("~") ||
+                            value.split('/').contains(".."))
+                    ) {
+                        return true
+                    }
+                }
+                i++
+            }
+            return false
+        }
+
+        fun singleCategory(cats: List<Category?>): Category? {
+            if (cats.isEmpty() || cats.any { it == null }) return null
+            val distinct = cats.toSet()
+            return if (distinct.size == 1) distinct.single() else null
+        }
+
+        return when (name) {
+            "gradlew", "gradle" -> {
+                if (hasFlag("--init-script", "-I", "-c", "--settings-file", "--gradle-user-home", "-g")) {
+                    return null
+                }
+                if (redirectsElsewhere("-p", "--project-dir")) return null
+                val tasks = positionals(
+                    setOf("-x", "--exclude-task", "-p", "--project-dir", "-D", "--tests", "--test"),
+                ).map { it.substringAfterLast(':').lowercase() }
+                singleCategory(tasks.map { task ->
+                    when {
+                        task == "test" || task == "check" || task == "connectedcheck" ||
+                            Regex("^test[a-z0-9]*unittest$").matches(task) ||
+                            Regex("^connected[a-z0-9]*test$").matches(task) -> Category.TEST
+                        task == "lint" || Regex("^lint[a-z0-9]*$").matches(task) -> Category.LINT
+                        task == "build" || task == "assemble" ||
+                            Regex("^assemble[a-z0-9]*$").matches(task) ||
+                            Regex("^bundle[a-z0-9]*$").matches(task) ||
+                            task == "compilekotlin" || task == "compilejava" -> Category.BUILD
+                        else -> null
+                    }
+                })
+            }
+            "npm", "pnpm", "yarn", "bun" -> {
+                if (redirectsElsewhere("--prefix", "-C", "--dir", "--cwd") ||
+                    hasFlag("-g", "--global")
+                ) {
+                    return null
+                }
+                if (hasFlag("--config", "--userconfig", "--globalconfig")) return null
+                val pos = positionals(setOf("--prefix", "-C", "--dir", "--cwd", "--registry"))
+                when (pos.firstOrNull()?.lowercase()) {
+                    "test" -> if (pos.size == 1) Category.TEST else null
+                    "build" -> if (pos.size == 1) Category.BUILD else null
+                    "lint" -> if (pos.size == 1) Category.LINT else null
+                    "run" -> {
+                        // Exactly one script, of a known-safe name. Args
+                        // after `--` go to the script; a config flag among
+                        // them can load code, so refuse those.
+                        if (pos.size != 2) return null
+                        if (args.any { it == "--config" || it.startsWith("--config=") }) return null
+                        when (pos[1].lowercase()) {
+                            "build" -> Category.BUILD
+                            "test" -> Category.TEST
+                            "lint", "check", "typecheck" -> Category.LINT
+                            else -> null
+                        }
+                    }
                     else -> null
                 }
-                sub == "build" -> Category.BUILD
-                sub == "lint" -> Category.LINT
-                else -> null
             }
-            "cargo" -> when (sub) {
-                "build", "check" -> Category.BUILD
-                "test" -> Category.TEST
-                "clippy", "fmt" -> Category.LINT
-                else -> null
+            "cargo" -> {
+                if (hasFlag("--config")) return null
+                if (redirectsElsewhere("--manifest-path", "--target-dir")) return null
+                val pos = positionals(
+                    setOf("--manifest-path", "--target-dir", "--color", "--jobs", "-j", "--features", "-F", "--package", "-p", "--target", "--profile", "--message-format"),
+                )
+                val sub = pos.firstOrNull()?.lowercase() ?: return null
+                if (pos.size > 1 && "--" !in args) return null
+                when (sub) {
+                    "build", "check" -> Category.BUILD
+                    "test" -> Category.TEST
+                    // clippy --fix rewrites; fmt rewrites unless --check.
+                    "clippy" -> if (hasFlag("--fix", "--allow-dirty", "--allow-staged")) null else Category.LINT
+                    "fmt" -> if (hasFlag("--check")) Category.LINT else null
+                    else -> null
+                }
             }
-            "go" -> when (sub) {
-                "build" -> Category.BUILD
-                "test" -> Category.TEST
-                "vet" -> Category.LINT
-                else -> null
+            "go" -> {
+                if (hasFlag("-exec", "-toolexec", "-overlay")) return null
+                if (redirectsElsewhere("-C", "-o")) return null
+                when (positionals(setOf("-o", "-tags", "-run", "-count", "-timeout", "-ldflags", "-gcflags", "-C"))
+                    .firstOrNull()?.lowercase()) {
+                    "build" -> Category.BUILD
+                    "test" -> Category.TEST
+                    "vet" -> Category.LINT
+                    else -> null
+                }
             }
-            "mvn", "mvnw" -> when (sub) {
-                "package", "compile", "verify" -> Category.BUILD
-                "test" -> Category.TEST
-                else -> null
+            "mvn", "mvnw" -> {
+                if (hasFlag("-s", "--settings", "-gs", "--global-settings", "-t", "--toolchains")) return null
+                if (redirectsElsewhere("-f", "--file")) return null
+                val goals = positionals(setOf("-f", "--file", "-P", "-D", "-pl", "--projects"))
+                    .map { it.substringAfterLast(':').lowercase() }
+                singleCategory(goals.map { goal ->
+                    when (goal) {
+                        "test", "surefire" -> Category.TEST
+                        "compile", "package", "verify", "test-compile" -> Category.BUILD
+                        else -> null
+                    }
+                })
             }
-            "make", "just" -> when (sub) {
-                "build", "all" -> Category.BUILD
-                "test", "check" -> Category.TEST
-                "lint" -> Category.LINT
-                else -> null
+            "make", "just" -> {
+                if (redirectsElsewhere("-C", "--working-directory", "-f", "--justfile", "--makefile")) {
+                    return null
+                }
+                if (hasFlag("--command", "--evaluate", "-E")) return null
+                val targets = positionals(setOf("-C", "-f", "-j", "--jobs", "--working-directory", "--justfile"))
+                if (targets.any { it.contains('=') }) return null
+                singleCategory(targets.map { target ->
+                    when (target.lowercase()) {
+                        "build", "all" -> Category.BUILD
+                        "test", "check" -> Category.TEST
+                        "lint" -> Category.LINT
+                        else -> null
+                    }
+                })
             }
-            "pytest", "jest", "vitest" -> Category.TEST
-            "eslint", "ruff", "flake8", "golangci-lint" -> Category.LINT
-            "flutter", "dotnet" -> when (sub) {
-                "build" -> Category.BUILD
-                "test" -> Category.TEST
-                "analyze" -> Category.LINT
-                else -> null
+            "pytest" -> {
+                // -p loads a plugin (code); -o/--override-ini and -c point
+                // at config that can do the same.
+                if (hasFlag("-p", "-o", "--override-ini", "-c", "--config-file", "--rootdir")) null
+                else Category.TEST
             }
-            "git" -> if (sub == "add" || sub == "commit") Category.GIT_LOCAL else null
+            "jest", "vitest" -> {
+                if (hasFlag("--config", "-c", "--setupFiles", "--setupFilesAfterEnv", "--globalSetup")) null
+                else Category.TEST
+            }
+            "eslint" -> {
+                if (hasFlag("--fix", "--config", "-c", "--rulesdir", "--plugin")) null else Category.LINT
+            }
+            "ruff" -> {
+                val sub = positionals().firstOrNull()?.lowercase()
+                when {
+                    sub == "check" && !hasFlag("--fix", "--fix-only", "--unsafe-fixes", "--config") -> Category.LINT
+                    sub == "format" && hasFlag("--check") -> Category.LINT
+                    else -> null
+                }
+            }
+            "flake8" -> if (hasFlag("--config", "--isolated")) null else Category.LINT
+            "golangci-lint" -> {
+                val sub = positionals().firstOrNull()?.lowercase()
+                if (sub == "run" && !hasFlag("--fix", "--config", "-c")) Category.LINT else null
+            }
+            "flutter", "dotnet" -> {
+                if (hasFlag("--source", "-s")) return null
+                val pos = positionals(setOf("--filter", "--name", "-n", "--configuration", "-c", "--framework", "-f", "--runtime", "-r"))
+                val sub = pos.firstOrNull()?.lowercase() ?: return null
+                // A project path argument must stay inside this tree.
+                if (pos.drop(1).any { it.startsWith("/") || it.split('/').contains("..") }) return null
+                when (sub) {
+                    "build" -> Category.BUILD
+                    "test" -> Category.TEST
+                    "analyze" -> Category.LINT
+                    else -> null
+                }
+            }
+            "git" -> {
+                // -c config / -C elsewhere / --git-dir elsewhere: not this
+                // project's local git.
+                if (hasFlag("-c", "--config-env")) return null
+                if (redirectsElsewhere("-C", "--git-dir", "--work-tree")) return null
+                val pos = positionals(setOf("-C", "--git-dir", "--work-tree", "--namespace"))
+                when (pos.firstOrNull()?.lowercase()) {
+                    "add", "commit" -> Category.GIT_LOCAL
+                    else -> null
+                }
+            }
             else -> null
         }
     }
 
-    private fun segmentIsReadOnly(words: List<String>): Boolean =
-        CommandRisk.classify(words.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" })
+    private fun segmentIsReadOnly(words: List<String>): Boolean {
+        // [audit-p0a] `cd /tmp/other && ./gradlew test`: the category was
+        // enabled for this project, and a cd out of the tree spends it
+        // elsewhere. A relative sub-directory cd stays inside.
+        if (ShellGrants.segmentEscapesProject(words)) return false
+        return CommandRisk.classify(words.joinToString(" ") { "'" + it.replace("'", "'\\''") + "'" })
             .level == CommandRisk.Level.READ_ONLY
+    }
 
     /**
      * True when every part of [command] is read-only or in an enabled
@@ -242,8 +519,10 @@ object PermissionRules {
             CommandRisk.Level.READ_ONLY -> false
             CommandRisk.Level.DANGEROUS -> confirmRisky || confirmChanges
             CommandRisk.Level.NORMAL -> when {
-                covered -> false
+                // [audit-p0a] Network first: a grant/category/session
+                // remember must never waive the network prompt.
                 isNetwork && promptNetwork -> true
+                covered -> false
                 else -> confirmChanges
             }
         }
@@ -295,27 +574,41 @@ object PermissionRules {
     private val _sessionGrants = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val sessionGrants: StateFlow<Map<String, List<String>>> = _sessionGrants.asStateFlow()
 
-    /** Remember [prefix] for this conversation only; same validity as a project grant. */
-    fun addSessionGrant(sessionId: String, prefix: String) {
-        if (sessionId.isEmpty() || !ShellGrants.isGrantable(prefix)) return
-        val current = _sessionGrants.value[sessionId].orEmpty()
+    /**
+     * [audit-p0a] A session remember belongs to one conversation AND one
+     * place (project directory, or the SSH grant key for a host): approving
+     * `npm run build` in project A must not silence the prompt in project B
+     * or on a remote host. The map key is `sessionId + NUL + scope`; the
+     * settings list shows both halves and revokes by the whole key.
+     */
+    internal fun sessionKey(sessionId: String, scope: String): String =
+        sessionId + "\u0000" + scope.trim().trimEnd('/').ifEmpty { "/" }
+
+    fun addSessionGrant(sessionId: String, scope: String, prefix: String) {
+        if (sessionId.isEmpty() || scope.isBlank() || !ShellGrants.isGrantable(prefix)) return
+        val key = sessionKey(sessionId, scope)
+        val current = _sessionGrants.value[key].orEmpty()
         if (prefix in current || current.size >= ShellGrants.MAX_PER_PROJECT) return
-        _sessionGrants.value = _sessionGrants.value + (sessionId to current + prefix)
+        _sessionGrants.value = _sessionGrants.value + (key to current + prefix)
     }
 
-    fun sessionGrantsFor(sessionId: String): List<String> = _sessionGrants.value[sessionId].orEmpty()
+    fun sessionGrantsFor(sessionId: String, scope: String): List<String> =
+        _sessionGrants.value[sessionKey(sessionId, scope)].orEmpty()
 
-    fun removeSessionGrant(sessionId: String, prefix: String) {
-        val after = sessionGrantsFor(sessionId).filter { it != prefix }
+    /** Revoke by the full map key, as the settings list holds it. */
+    fun removeSessionGrant(key: String, prefix: String) {
+        val after = _sessionGrants.value[key].orEmpty().filter { it != prefix }
         _sessionGrants.value = if (after.isEmpty()) {
-            _sessionGrants.value - sessionId
+            _sessionGrants.value - key
         } else {
-            _sessionGrants.value + (sessionId to after)
+            _sessionGrants.value + (key to after)
         }
     }
 
     fun clearSessionGrants(sessionId: String) {
-        _sessionGrants.value = _sessionGrants.value - sessionId
+        _sessionGrants.value = _sessionGrants.value.filterKeys {
+            it != sessionId && !it.startsWith(sessionId + "\u0000")
+        }
     }
 
     // ---------------------------------------------------------------- storage
@@ -333,9 +626,12 @@ object PermissionRules {
     }
 
     fun promptNetwork(context: Context): Boolean = try {
-        prefs(context).getBoolean(KEY_PROMPT_NETWORK, false)
+        // [audit-p0a] Default ON: a fresh install is labelled BALANCED, and
+        // BALANCED promises a prompt before network commands. Defaulting
+        // off let `git push` run silently under that label.
+        prefs(context).getBoolean(KEY_PROMPT_NETWORK, true)
     } catch (_: Exception) {
-        false
+        true
     }
 
     fun setPromptNetwork(context: Context, on: Boolean) {
