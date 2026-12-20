@@ -30,8 +30,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.compose.ui.window.DialogWindowProvider
 import com.openminis.app.R
 import com.openminis.app.agent.vault.VaultRequestCenter
 import com.openminis.app.data.vault.SecureVault
@@ -345,24 +347,43 @@ fun VaultRequestHost() {
         var secret by remember { mutableStateOf("") }
         var useOnce by remember { mutableStateOf(false) }
 
-        AlertDialog(
+        Dialog(
             onDismissRequest = { VaultRequestCenter.cancel(current.id) },
-            properties = DialogProperties(
-                dismissOnClickOutside = false,
-                secureFlag = SecureFlagPolicy.SecureOn,
-            ),
-            icon = {
-                androidx.compose.material3.Icon(
-                    Icons.Outlined.Lock,
-                    contentDescription = null,
+            properties = DialogProperties(dismissOnClickOutside = false),
+        ) {
+            // FLAG_SECURE on the dialog window: no screenshots, no recents
+            // thumbnail of the typed value. (This Compose version's
+            // DialogProperties has no secureFlag parameter.)
+            val view = LocalView.current
+            androidx.compose.runtime.SideEffect {
+                (view.parent as? DialogWindowProvider)?.window?.setFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE,
+                    android.view.WindowManager.LayoutParams.FLAG_SECURE,
                 )
-            },
-            title = { Text(stringResource(R.string.vault_request_title)) },
-            text = {
+            }
+            androidx.compose.material3.Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    modifier = Modifier
+                        .padding(24.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        androidx.compose.material3.Icon(
+                            Icons.Outlined.Lock,
+                            contentDescription = null,
+                        )
+                        Text(
+                            stringResource(R.string.vault_request_title),
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
                     Text(current.purpose, style = MaterialTheme.typography.bodyMedium)
                     Text(
                         stringResource(R.string.vault_request_body),
@@ -379,36 +400,37 @@ fun VaultRequestHost() {
                         useOnce = useOnce, onUseOnce = { useOnce = it },
                         kindEditable = false,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { VaultRequestCenter.cancel(current.id) }) {
+                            Text(stringResource(R.string.secure_vault_cancel))
+                        }
+                        TextButton(
+                            onClick = {
+                                VaultRequestCenter.submit(
+                                    store = SecureVault.store(context),
+                                    requestId = current.id,
+                                    name = name,
+                                    username = username,
+                                    secret = secret,
+                                    host = host,
+                                    useOnce = useOnce,
+                                )
+                            },
+                            enabled = name.isNotBlank() && secret.isNotEmpty(),
+                        ) {
+                            Text(
+                                stringResource(
+                                    if (useOnce) R.string.vault_request_use_once
+                                    else R.string.vault_request_save,
+                                ),
+                            )
+                        }
+                    }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        VaultRequestCenter.submit(
-                            store = SecureVault.store(context),
-                            requestId = current.id,
-                            name = name,
-                            username = username,
-                            secret = secret,
-                            host = host,
-                            useOnce = useOnce,
-                        )
-                    },
-                    enabled = name.isNotBlank() && secret.isNotEmpty(),
-                ) {
-                    Text(
-                        stringResource(
-                            if (useOnce) R.string.vault_request_use_once
-                            else R.string.vault_request_save,
-                        ),
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { VaultRequestCenter.cancel(current.id) }) {
-                    Text(stringResource(R.string.secure_vault_cancel))
-                }
-            },
-        )
+            }
+        }
     }
 }

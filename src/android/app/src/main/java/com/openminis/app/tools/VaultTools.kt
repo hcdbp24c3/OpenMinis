@@ -36,7 +36,7 @@ object VaultTools {
             "never write a secret into a command, a file, or memory.\n\n" +
             "To USE the reference: pass shell_execute `vault_env` as a JSON object mapping an " +
             "environment variable name to the reference, e.g. {\"API_KEY\":\"vault:<id>\"}, then read " +
-            "$API_KEY in that one command; or set a web_fetch header value to the reference (or " +
+            "\$API_KEY in that one command; or set a web_fetch header value to the reference (or " +
             "\"Bearer vault:<id>\") and the app substitutes it for that host. The first use in a " +
             "conversation asks the user's approval, naming the entry. If an entry with the suggested " +
             "name already exists, its reference is returned at once without bothering the user. " +
