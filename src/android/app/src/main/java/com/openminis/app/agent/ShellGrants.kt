@@ -77,17 +77,33 @@ object ShellGrants {
         command.contains('>') || command.contains('<') || command.contains('`') || command.contains("$(") ||
             command.contains("\${") || command.contains('\u0000')
 
+    /** Tools whose `run` takes a script name that is part of the grant. */
+    private val RUN_TOOLS: Set<String> = setOf("npm", "pnpm", "yarn", "bun")
+
     /** A stored or proposed grant, as words; null when the rules do not accept it. */
     internal fun grantWords(grant: String): List<String>? {
         val words = grant.trim().split(' ').filter { it.isNotEmpty() }
-        if (words.isEmpty() || words.size > 2) return null
+        if (words.isEmpty() || words.size > 3) return null
         val head = words[0]
         if (!HEAD_WORD.matches(head)) return null
         val name = head.removePrefix("./")
         if (head in NEVER || name in NEVER) return null
         if (name.startsWith("mkfs")) return null
+        // [audit-p0a] A grant never covers a network command, so a network
+        // prefix is not grantable at all: `npm install`, `gh api`,
+        // `terraform destroy`, `docker pull` ask every time.
+        if (PermissionRules.isNetworkCommand(words.joinToString(" "))) return null
         val needsSub = head in NEEDS_SUBCOMMAND || name in NEEDS_SUBCOMMAND
         if (needsSub) {
+            // [audit-p0a] `npm run` alone would widen to every script,
+            // `npm run deploy` included: the script name is part of the
+            // grant, and a bare `npm run` grant is refused.
+            if (name in RUN_TOOLS && words.getOrNull(1) == "run") {
+                if (words.size != 3) return null
+                val script = words[2]
+                if (!SUB_WORD.matches(script)) return null
+                return words
+            }
             if (words.size != 2) return null
             val sub = words[1]
             if (!SUB_WORD.matches(sub) || sub in SUB_NEVER) return null
@@ -107,7 +123,13 @@ object ShellGrants {
         val name = head.removePrefix("./")
         val candidate = if (head in NEEDS_SUBCOMMAND || name in NEEDS_SUBCOMMAND) {
             if (words.size < 2) return null
-            head + " " + words[1]
+            if (name in RUN_TOOLS && words[1] == "run") {
+                // The script name is part of the prefix (see grantWords).
+                if (words.size < 3) return null
+                head + " run " + words[2]
+            } else {
+                head + " " + words[1]
+            }
         } else {
             head
         }
@@ -116,8 +138,60 @@ object ShellGrants {
 
     private fun quoteWord(word: String): String = "'" + word.replace("'", "'\\''") + "'"
 
-    private fun segmentIsReadOnly(words: List<String>): Boolean =
-        CommandRisk.classify(words.joinToString(" ") { quoteWord(it) }).level == CommandRisk.Level.READ_ONLY
+    /**
+     * [audit-p0a] True when a segment changes directory out of the project
+     * tree a grant/category belongs to: an absolute path, `~`, `..`, or a
+     * bare `cd` (home). A relative sub-directory stays inside.
+     */
+    internal fun segmentEscapesProject(words: List<String>): Boolean {
+        val unwrapped = CommandRisk.unwrap(words)?.words ?: return true
+        if (unwrapped.isEmpty()) return false
+        val head = unwrapped[0].substringAfterLast('/')
+        if (head != "cd" && head != "pushd") return false
+        val target = unwrapped.drop(1).firstOrNull { !it.startsWith("-") } ?: return true
+        return target.startsWith("/") || target.startsWith("~") ||
+            target.split('/').contains("..") || target == "-"
+    }
+
+    private fun segmentIsReadOnly(words: List<String>): Boolean {
+        if (segmentEscapesProject(words)) return false
+        return CommandRisk.classify(words.joinToString(" ") { quoteWord(it) }).level ==
+            CommandRisk.Level.READ_ONLY
+    }
+
+    /**
+     * [audit-p0a] Task runners take more work as extra positional words:
+     * a `./gradlew test` grant must not cover `./gradlew test publish`,
+     * nor `make build` cover `make build deploy`. True when [words] names
+     * work beyond the granted prefix. Flags and their known values are not
+     * work; an unknown flag's following bare word is treated as work
+     * (conservative: the user is asked).
+     */
+    private val TASK_RUNNERS: Set<String> = setOf(
+        "gradlew", "gradle", "mvn", "mvnw", "make", "just",
+    )
+    private val TASK_VALUE_FLAGS: Set<String> = setOf(
+        "--tests", "--test", "-x", "--exclude-task", "-p", "--project-dir",
+        "-P", "-D", "-pl", "--projects", "-j", "--jobs", "-C", "-f",
+        "--working-directory", "--justfile", "--file",
+    )
+
+    private fun namesExtraWork(words: List<String>, grant: List<String>): Boolean {
+        val name = words[0].removePrefix("./").substringAfterLast('/')
+        if (name !in TASK_RUNNERS) return false
+        var i = grant.size
+        while (i < words.size) {
+            val a = words[i]
+            when {
+                a == "--" -> return i + 1 < words.size
+                a in TASK_VALUE_FLAGS -> i += 2
+                a.contains('=') -> i++
+                a.startsWith("-") && a.length > 1 -> i++
+                else -> return true
+            }
+        }
+        return false
+    }
 
     private fun segmentMatches(words: List<String>, grants: List<List<String>>): Boolean {
         for (grant in grants) {
@@ -129,7 +203,7 @@ object ShellGrants {
                     break
                 }
             }
-            if (same) return true
+            if (same && !namesExtraWork(words, grant)) return true
         }
         return false
     }
@@ -142,6 +216,9 @@ object ShellGrants {
         if (grants.isEmpty()) return false
         if (hasUnmatchableSyntax(command)) return false
         if (CommandRisk.classify(command).level == CommandRisk.Level.DANGEROUS) return false
+        // [audit-p0a] Network commands ask every time; no grant covers one,
+        // however the grant was stored.
+        if (PermissionRules.isNetworkCommand(command)) return false
         val valid = grants.mapNotNull { grantWords(it) }
         if (valid.isEmpty()) return false
         val segments = CommandRisk.splitSegments(command)
@@ -165,6 +242,8 @@ object ShellGrants {
     fun suggest(command: String, grants: Collection<String> = emptyList()): String? {
         if (hasUnmatchableSyntax(command)) return null
         if (CommandRisk.classify(command).level != CommandRisk.Level.NORMAL) return null
+        // [audit-p0a] Never offer to remember a network command.
+        if (PermissionRules.isNetworkCommand(command)) return null
         val valid = grants.mapNotNull { grantWords(it) }
         var suggestion: String? = null
         for (segment in CommandRisk.splitSegments(command)) {
