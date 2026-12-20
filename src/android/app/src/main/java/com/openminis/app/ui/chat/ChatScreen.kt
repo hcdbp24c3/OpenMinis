@@ -1981,6 +1981,10 @@ fun ChatScreen(
         mutableStateOf<ChatViewModel.RewindPreview?>(null)
     }
     var rewindRunning by remember(sessionId) { mutableStateOf(false) }
+    // [audit-p0b] Pre-rewind safety snapshot awaiting confirmation.
+    var safetyRestore by remember(sessionId) {
+        mutableStateOf<com.openminis.app.agent.MessageRewind.Safety?>(null)
+    }
     if (showMessageNav) {
         MessageNavSheet(
             markers = railMarkers.value,
@@ -2010,6 +2014,34 @@ fun ChatScreen(
                     }
                 }
             },
+            // [audit-p0b] The safety snapshot a rewind pinned is
+            // restorable from here, in the fork the user landed in.
+            onRestoreSafety = viewModel.rewindSafeties().lastOrNull()?.let { safety ->
+                { safetyRestore = safety }
+            },
+        )
+    }
+    safetyRestore?.let { safety ->
+        MinisAlertDialog(
+            onDismissRequest = { if (!rewindRunning) safetyRestore = null },
+            title = stringResource(R.string.rewind_safety_title),
+            text = stringResource(R.string.rewind_safety_body, safety.dir),
+            confirmText = stringResource(R.string.rewind_confirm),
+            isDestructive = true,
+            dismissText = stringResource(R.string.rewind_cancel),
+            onDismiss = { if (!rewindRunning) safetyRestore = null },
+            onConfirm = {
+                if (!rewindRunning) {
+                    rewindRunning = true
+                    viewModel.restoreRewindSafety(safety) { report ->
+                        rewindRunning = false
+                        safetyRestore = null
+                        android.widget.Toast.makeText(
+                            context, report, android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
         )
     }
     rewindPreview?.let { preview ->
@@ -2020,6 +2052,9 @@ fun ChatScreen(
                 "exact" -> stringResource(R.string.rewind_body_exact, preview.dir ?: "")
                 "next" -> stringResource(R.string.rewind_body_next, preview.dir ?: "")
                 "current" -> stringResource(R.string.rewind_body_current)
+                "unknown" -> stringResource(
+                    R.string.rewind_body_unknown, preview.reason ?: "",
+                )
                 else -> stringResource(R.string.rewind_body_none)
             },
             confirmText = stringResource(R.string.rewind_confirm),

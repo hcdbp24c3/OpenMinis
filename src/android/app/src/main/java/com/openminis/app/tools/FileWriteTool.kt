@@ -31,7 +31,15 @@ object FileWriteTool {
         propertyOrdering = listOf("tool_title", "path", "content", "append", "create_dirs"),
     )
 
-    fun execute(argsJson: String, sessionId: String, context: Context): ToolExecutionResult {
+    fun execute(
+        argsJson: String,
+        sessionId: String,
+        context: Context,
+        // [audit-p0b] Undo-journal scope: a worktree child journals
+        // against its own tree, never the parent's (see
+        // WorktreeAgents.journalKey). Defaults to the session.
+        journalSessionId: String = sessionId,
+    ): ToolExecutionResult {
         return try {
             val args = JSONObject(argsJson)
             val path = args.optString("path", "")
@@ -110,7 +118,7 @@ object FileWriteTool {
                     // this write so file_undo can put it back. Never throws.
                     // Runs inside write()'s timed, locked block: the backup
                     // copy is file IO on the same mount.
-                    FileJournal.record(FileJournal.dir(context, sessionId), path, file)
+                    FileJournal.record(FileJournal.dir(context, journalSessionId), path, file)
                 }
             } catch (e: FileToolIO.TimedOut) {
                 return ToolExecutionResult("Error: ${e.message}", false, toolTitle = toolTitle, timedOut = true)

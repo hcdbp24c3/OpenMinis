@@ -3255,9 +3255,16 @@ class ChatViewModel(
                 agentInstructions = subAgent.instructions,
                 budgetMinutes = budgetMinutes,
                 // [batch4-worktree] A resumed isolated child goes back into
-                // its worktree (still RUNNING; a merged/kept one is done).
-                worktree = com.openminis.app.agent.WorktreeAgents.storedForChild(context, childId)
-                    ?.takeIf { it.status == com.openminis.app.agent.WorktreeAgents.Status.RUNNING },
+                // its worktree. [audit-p0b] That includes a KEPT or
+                // CONFLICT worktree (the run failed / timed out / did not
+                // merge): resuming only RUNNING ones silently dropped
+                // isolation and ran the resumed child in the parent tree.
+                // resumeInfo flips it back to RUNNING under the new job
+                // so settle merges or keeps it on this finish.
+                worktree = com.openminis.app.agent.WorktreeAgents.resumeInfo(
+                    com.openminis.app.agent.WorktreeAgents.storedForChild(context, childId),
+                    jobId,
+                )?.also { com.openminis.app.agent.WorktreeAgents.record(context, it) },
             )
             it.adoptBrowserTabPool(browserTabPool)
         }
@@ -4937,7 +4944,10 @@ class ChatViewModel(
             )
             return
         }
-        com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        // [audit-p0b] No ShadowGit.onUserTurn here: the send funnel
+        // resets the turn snapshot when the turn actually starts, so a
+        // queued/held prompt cannot overwrite the running turn's
+        // checkpoint with a mid-turn snapshot.
         val outcome = submitPrompt(loop.fixPrompt(ref))
         if (outcome is SubmitOutcome.Rejected) {
             appendSystemInfo(
@@ -5017,7 +5027,7 @@ class ChatViewModel(
 
     private fun submitGoalTurn(prompt: String) {
         goalAwaitingTurn = true
-        com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        // [audit-p0b] Turn snapshot resets in the send funnel (see above).
         val outcome = submitPrompt(prompt)
         if (outcome is SubmitOutcome.Rejected) {
             goalAwaitingTurn = false
@@ -10737,6 +10747,12 @@ class ChatViewModel(
             // `lastUserAppendMs` lives in ChatScreen's composition scope).
         }
 
+        // [audit-p0b] The injected batch is a new turn: fresh turn
+        // snapshot before its first change, without having touched the
+        // previous turn's checkpoint while it was still running.
+        if (helperConfig == null) {
+            com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        }
         AppLogger.info(
             TAG_STREAM,
             "injectQueuedPromptsAsNewTurn: injected ${queued.size} queued prompt(s) as new turn, " +
@@ -10764,6 +10780,12 @@ class ChatViewModel(
             // after a Stop ran muted and any sub agent it started delivered
             // its result to nobody. iOS f1f4f23ba resets it here too.
             com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
+            // [audit-p0b] The drained batch is a new turn: fresh turn
+            // snapshot, taken before its first change. (Resetting at
+            // enqueue time overwrote the then-running turn's checkpoint.)
+            if (helperConfig == null) {
+                com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+            }
             // [T-scheduled-preemptive-insert] One scheduled fire per round,
             // never merged; everything else merges as before.
             val queued = QueuedPromptBatching.nextDrainBatch(_promptQueue.value)
@@ -10935,8 +10957,13 @@ class ChatViewModel(
         // [T-android-stop-sibling-subagent] New work in this session lifts the
         // stop: delegations from here on may drive the turn again.
         com.openminis.app.agent.jobs.AgentJobRegistry.clearDelegationMute(activeSessionId)
-        // [T-coding-m3-shadow] A new user turn: its first change gets a fresh snapshot.
-        com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        // [audit-p0b] NOT ShadowGit.onUserTurn here: this send may only
+        // be queued behind the running turn, and resetting the turn
+        // snapshot now made the running turn's next file change pin a
+        // mid-turn state as its checkpoint (rewind then restored that,
+        // and Review changes lost the turn's first diff). The funnel
+        // below resets it when a turn actually starts; the queue drain
+        // and mid-loop injection reset it for queued turns.
         // [T-coding-m10-todo] A finished task list is cleared with the next
         // message; an unfinished one the model stops updating ages by a turn.
         com.openminis.app.tools.TodoStore.onUserTurn(context, activeSessionId)
@@ -11170,6 +11197,13 @@ class ChatViewModel(
         // slip past the entry guard during DB/OAuth setup. See retryFromMessage.
         AppLogger.info(TAG_STREAM, "send _isStreaming=true (sync, sid=$activeSessionId)")
         _isStreaming.value = true
+        // [audit-p0b] A turn is actually starting (not queued, not held
+        // for compaction): its first change gets a fresh snapshot,
+        // keyed to this turn's user message at tool dispatch. A helper
+        // child's own send does not reset the parent's turn.
+        if (helperConfig == null) {
+            com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        }
         // [PERF-261122-01] Armed here, with the claim, not in the launched
         // setup: a Stop during the deferred context check below must still be
         // seen by this send (it used to be reset after that point).
@@ -16490,26 +16524,50 @@ class ChatViewModel(
                 }
                 result
             }
-            FileWriteTool.NAME -> FileWriteTool.execute(argsJson, fsSessionId, context).also {
+            // [audit-p0b] A worktree child journals against its own tree:
+            // one shared journal let a no-path file_undo in either tree
+            // undo the other tree's last change.
+            FileWriteTool.NAME -> FileWriteTool.execute(
+                argsJson, fsSessionId, context,
+                journalSessionId = helperConfig?.worktree?.let {
+                    com.openminis.app.agent.WorktreeAgents.journalKey(it)
+                } ?: fsSessionId,
+            ).also {
                 if (it.success) maybeReloadSkillsForPath(argsJson)
                 // [FIX-261116-B-Android] An open Files page or preview re-reads.
                 com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
             }
-            FileEditTool.NAME -> FileEditTool.execute(argsJson, fsSessionId, context).also {
+            FileEditTool.NAME -> FileEditTool.execute(
+                argsJson, fsSessionId, context,
+                journalSessionId = helperConfig?.worktree?.let {
+                    com.openminis.app.agent.WorktreeAgents.journalKey(it)
+                } ?: fsSessionId,
+            ).also {
                 if (it.success) maybeReloadSkillsForPath(argsJson)
                 com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
             }
             // [batch1-apply-patch] Atomic multi-file patch; plan mode, hooks
             // and the placeholder gate above already applied to it.
             com.openminis.app.tools.ApplyPatchTool.NAME ->
-                com.openminis.app.tools.ApplyPatchTool.execute(argsJson, fsSessionId, context).also {
+                com.openminis.app.tools.ApplyPatchTool.execute(
+                    argsJson, fsSessionId, context,
+                    journalSessionId = helperConfig?.worktree?.let {
+                        com.openminis.app.agent.WorktreeAgents.journalKey(it)
+                    } ?: fsSessionId,
+                ).also {
                     if (it.success) skillRepository?.requestReload("apply_patch")
                     com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
                 }
             // [T-coding-m2-undo] Restores the copy FileJournal kept before the
-            // last file_write / file_edit. Same session dir as those two tools.
+            // last file_write / file_edit. Same journal scope as those two
+            // tools ([audit-p0b] per tree for a worktree child).
             com.openminis.app.tools.FileUndoTool.NAME ->
-                com.openminis.app.tools.FileUndoTool.execute(argsJson, fsSessionId, context).also {
+                com.openminis.app.tools.FileUndoTool.execute(
+                    argsJson, fsSessionId, context,
+                    journalSessionId = helperConfig?.worktree?.let {
+                        com.openminis.app.agent.WorktreeAgents.journalKey(it)
+                    } ?: fsSessionId,
+                ).also {
                     if (it.success) skillRepository?.requestReload("file_undo")
                 }
             // [T-coding-m2-todo] The task list. Keyed by the conversation that
@@ -16729,10 +16787,12 @@ class ChatViewModel(
     /** What a rewind to one message would do to the files, for the confirm dialog. */
     data class RewindPreview(
         val messageId: String,
-        /** exact | next | current | none — see MessageRewind.Resolution. */
+        /** exact | next | current | none | unknown — see MessageRewind.Resolution. */
         val kind: String,
         val dir: String?,
         val busy: Boolean,
+        /** [audit-p0b] Why the start state is unknown, when kind=unknown. */
+        val reason: String? = null,
     )
 
     private suspend fun rewindResolution(
@@ -16742,9 +16802,28 @@ class ChatViewModel(
         val target = rows.indexOfFirst { it.id == messageId }
         if (target < 0 || rows[target].role != "user") return null
         val indexById = rows.withIndex().associate { (i, row) -> row.id to i }
-        val indexed = com.openminis.app.agent.MessageRewind.checkpoints(context, activeSessionId)
+        val rewind = com.openminis.app.agent.MessageRewind
+        val indexed = rewind.checkpoints(context, activeSessionId)
             .map { cp -> (indexById[cp.userMessageId] ?: -1) to cp }
-        return com.openminis.app.agent.MessageRewind.resolve(target, indexed) to target
+        // [audit-p0b] Inference (next/current) needs the coverage proof:
+        // gaps, the pruned point, and where tracking started. A recorded
+        // point whose message is not in this chat is -2 (unplaceable),
+        // which keeps inference off instead of guessing.
+        val meta = rewind.meta(context, activeSessionId)
+        val gaps = meta.gaps.map { gap ->
+            (gap.userMessageId?.let { indexById[it] } ?: -2) to gap.reason
+        }
+        val coverageIndex = when {
+            meta.coverageUnknown -> -2
+            meta.coverageFrom == null -> null
+            else -> indexById[meta.coverageFrom] ?: -2
+        }
+        val prunedIndex = when {
+            meta.prunedUnknown -> -2
+            meta.prunedThrough == null -> null
+            else -> indexById[meta.prunedThrough] ?: -2
+        }
+        return rewind.resolve(target, indexed, gaps, coverageIndex, prunedIndex) to target
     }
 
     fun rewindPreview(messageId: String, onDone: (RewindPreview?) -> Unit) {
@@ -16760,6 +16839,7 @@ class ChatViewModel(
                 is com.openminis.app.agent.MessageRewind.Resolution.Next -> "next"
                 com.openminis.app.agent.MessageRewind.Resolution.Current -> "current"
                 com.openminis.app.agent.MessageRewind.Resolution.NoCheckpoint -> "none"
+                is com.openminis.app.agent.MessageRewind.Resolution.Unknown -> "unknown"
             }
             onDone(
                 RewindPreview(
@@ -16768,6 +16848,8 @@ class ChatViewModel(
                     dir = resolution.checkpointOrNull?.dir
                         ?: com.openminis.app.agent.SessionProject.get(context, activeSessionId),
                     busy = _isStreaming.value || _isCompacting.value || helperConfig != null,
+                    reason = (resolution as?
+                        com.openminis.app.agent.MessageRewind.Resolution.Unknown)?.reason,
                 )
             )
         }
@@ -16802,29 +16884,43 @@ class ChatViewModel(
                     onDone(null, context.getString(com.openminis.app.R.string.rewind_not_found))
                     return@launch
                 }
-                // The fork continues in the same project, with the same
-                // checkpoints (shadow repo + records carried over), so it
-                // can itself be rewound further.
+                // The fork continues in the same project.
                 com.openminis.app.agent.SessionProject.get(context, activeSessionId)?.let { dir ->
                     com.openminis.app.agent.SessionProject.set(context, fork.sessionId, dir)
                 }
-                com.openminis.app.agent.MessageRewind.copyShadow(activeSessionId, fork.sessionId)
-                com.openminis.app.agent.MessageRewind.copyRecords(
-                    context, activeSessionId, fork.sessionId, fork.idMap,
-                )
                 val checkpoint = resolution.checkpointOrNull
+                var safetyNote = ""
                 val report = if (checkpoint == null) {
-                    context.getString(
-                        if (resolution is com.openminis.app.agent.MessageRewind.Resolution.Current) {
-                            com.openminis.app.R.string.rewind_done_current
-                        } else {
-                            com.openminis.app.R.string.rewind_done_no_checkpoint
-                        }
-                    )
+                    when (resolution) {
+                        com.openminis.app.agent.MessageRewind.Resolution.Current ->
+                            context.getString(com.openminis.app.R.string.rewind_done_current)
+                        is com.openminis.app.agent.MessageRewind.Resolution.Unknown ->
+                            context.getString(
+                                com.openminis.app.R.string.rewind_done_unknown,
+                                resolution.reason,
+                            )
+                        else ->
+                            context.getString(com.openminis.app.R.string.rewind_done_no_checkpoint)
+                    }
                 } else {
                     val outcome = com.openminis.app.agent.MessageRewind.restore(
                         activeSessionId, checkpoint,
                     )
+                    // [audit-p0b] The safety snapshot is recorded for
+                    // BOTH chats; the fork's copy of the shadow repo is
+                    // made after the restore below, so the ref the user
+                    // lands with actually resolves there.
+                    outcome.safetyRef?.let { safetyRef ->
+                        val safety = com.openminis.app.agent.MessageRewind.Safety(
+                            safetyRef, checkpoint.dir, System.currentTimeMillis(),
+                        )
+                        com.openminis.app.agent.MessageRewind.recordSafety(
+                            context, activeSessionId, safety,
+                        )
+                        com.openminis.app.agent.MessageRewind.recordSafety(
+                            context, fork.sessionId, safety,
+                        )
+                    }
                     if (outcome.restored) {
                         // The restored tree is the fork's starting point;
                         // this chat's pending turn snapshot must not later
@@ -16842,13 +16938,85 @@ class ChatViewModel(
                         )
                     }
                 }
-                AppLogger.info(TAG, "[rewind] $activeSessionId -> ${fork.sessionId} at ${messageId.take(8)}: $report")
-                onDone(fork.sessionId, report)
+                // [audit-p0b] Copy the shadow repo + records AFTER any
+                // restore, so the fork holds the safety ref it may need
+                // to undo the restore, not just the pre-restore refs.
+                val copied = com.openminis.app.agent.MessageRewind.copyShadow(
+                    activeSessionId, fork.sessionId,
+                )
+                com.openminis.app.agent.MessageRewind.copyRecords(
+                    context, activeSessionId, fork.sessionId, fork.idMap,
+                )
+                if (!copied && checkpoint != null) {
+                    safetyNote = " " + context.getString(
+                        com.openminis.app.R.string.rewind_safety_not_copied,
+                    )
+                }
+                val fullReport = report + safetyNote
+                AppLogger.info(TAG, "[rewind] $activeSessionId -> ${fork.sessionId} at ${messageId.take(8)}: $fullReport")
+                onDone(fork.sessionId, fullReport)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 AppLogger.warning(TAG, "[rewind] failed: ${e.message}")
                 onDone(null, context.getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
+            }
+        }
+    }
+
+    /** [audit-p0b] Safety snapshots restorable from this chat (newest last). */
+    fun rewindSafeties(): List<com.openminis.app.agent.MessageRewind.Safety> =
+        if (helperConfig != null) emptyList()
+        else com.openminis.app.agent.MessageRewind.safeties(context, activeSessionId)
+
+    /**
+     * [audit-p0b] Restore a pre-rewind safety snapshot into the project.
+     * The restore itself pins a fresh safety snapshot first, recorded
+     * here, so this is undoable the same way.
+     */
+    fun restoreRewindSafety(
+        safety: com.openminis.app.agent.MessageRewind.Safety,
+        onDone: (String) -> Unit,
+    ) {
+        if (_isStreaming.value || _isCompacting.value || helperConfig != null) {
+            onDone(context.getString(com.openminis.app.R.string.rewind_busy))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val outcome = com.openminis.app.agent.MessageRewind.restore(
+                    activeSessionId,
+                    com.openminis.app.agent.MessageRewind.Checkpoint(
+                        userMessageId = "", dir = safety.dir, commit = "",
+                        ref = safety.ref, atMs = safety.atMs,
+                    ),
+                )
+                outcome.safetyRef?.let { safetyRef ->
+                    com.openminis.app.agent.MessageRewind.recordSafety(
+                        context, activeSessionId,
+                        com.openminis.app.agent.MessageRewind.Safety(
+                            safetyRef, safety.dir, System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                if (outcome.restored) {
+                    com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+                }
+                onDone(
+                    if (outcome.restored) {
+                        context.getString(
+                            com.openminis.app.R.string.rewind_safety_restored, safety.dir,
+                        )
+                    } else {
+                        context.getString(
+                            com.openminis.app.R.string.rewind_restore_failed, outcome.detail,
+                        )
+                    }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onDone(context.getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
             }
         }
     }
@@ -17469,10 +17637,32 @@ class ChatViewModel(
         // A resumed run settles under its new job id, so status finds it.
         val info = if (found.jobId != jobId) agents.record(context, found.copy(jobId = jobId)) else found
         if (info.status != com.openminis.app.agent.WorktreeAgents.Status.RUNNING) return null
+        // [audit-p0b] A merge mutates the parent tree without any parent
+        // tool call announcing it. Make sure the current turn has a
+        // checkpoint before it lands; if it cannot be taken and the
+        // merge lands anyway, record the gap so rewind does not infer
+        // "that turn changed nothing" from the missing checkpoint.
+        val lastUserMessageId = _messages.value
+            .lastOrNull { it.role == "user" && !it.isQueued }?.id
+        val checkpointed = if (cleanFinish) {
+            com.openminis.app.agent.ShadowGit.ensureSnapshot(
+                context, parentSid, parentSid, info.repoRoot, lastUserMessageId,
+            )
+        } else true
         val settled = if (cleanFinish) {
             agents.merge(context, parentSid, parentSid, info)
         } else {
             agents.keep(context, info, "run did not finish cleanly")
+        }
+        val landed = settled.status == com.openminis.app.agent.WorktreeAgents.Status.MERGED ||
+            (settled.status == com.openminis.app.agent.WorktreeAgents.Status.NO_CHANGES &&
+                settled.ignoredFiles.isNotEmpty() && !settled.keptWorktree) ||
+            settled.partialMerge
+        if (landed && !checkpointed) {
+            com.openminis.app.agent.MessageRewind.recordGap(
+                context, parentSid, lastUserMessageId,
+                "a worktree merge changed files without a checkpoint",
+            )
         }
         AppLogger.info(TAG, "[worktree] SETTLED job=${jobId.take(8)} status=${settled.status} files=${settled.files.size}")
         return settled.reportLine()

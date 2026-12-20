@@ -25,7 +25,15 @@ object FileEditTool {
         propertyOrdering = listOf("tool_title", "path", "old_string", "new_string", "replace_all"),
     )
 
-    fun execute(argsJson: String, sessionId: String, context: Context): ToolExecutionResult {
+    fun execute(
+        argsJson: String,
+        sessionId: String,
+        context: Context,
+        // [audit-p0b] Undo-journal scope: a worktree child journals
+        // against its own tree, never the parent's (see
+        // WorktreeAgents.journalKey). Defaults to the session.
+        journalSessionId: String = sessionId,
+    ): ToolExecutionResult {
         return try {
             val args = JSONObject(argsJson)
             val path = args.optString("path", "")
@@ -84,7 +92,7 @@ object FileEditTool {
             runEdit(file, path, oldString, newString, replaceAll, toolTitle) {
                 // [T-coding-m2-undo] Keep what the file looked like before
                 // this edit so file_undo can put it back. Never throws.
-                FileJournal.record(FileJournal.dir(context, sessionId), path, file)
+                FileJournal.record(FileJournal.dir(context, journalSessionId), path, file)
             }
         } catch (e: Exception) {
             ToolExecutionResult("Error editing file: ${e.message}", false)

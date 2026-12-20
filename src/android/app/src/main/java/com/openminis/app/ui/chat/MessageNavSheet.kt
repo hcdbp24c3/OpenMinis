@@ -61,6 +61,10 @@ internal fun MessageNavSheet(
     onDismiss: () -> Unit,
     /** [batch4-rewind] Rewind to a message; null hides the action. */
     onRewind: ((String) -> Unit)? = null,
+    /** [audit-p0b] Restore the newest pre-rewind safety snapshot; null
+     *  hides the action. This is where the safety snapshot pinned by a
+     *  rewind is reachable from the fork the user landed in. */
+    onRestoreSafety: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
@@ -81,6 +85,17 @@ internal fun MessageNavSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
+            if (onRestoreSafety != null) {
+                TextButton(onClick = {
+                    onRestoreSafety()
+                    onDismiss()
+                }) {
+                    Text(
+                        text = stringResource(R.string.rewind_safety_restore),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
