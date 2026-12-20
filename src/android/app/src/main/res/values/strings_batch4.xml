@@ -23,4 +23,11 @@
     <string name="rewind_done_no_checkpoint">Rewound: new branch created; no checkpoint existed, so files were not restored.</string>
     <string name="rewind_restore_failed">New branch created, but restoring the files failed (%1$s). Files were not confirmed changed.</string>
     <string name="rewind_failed">Rewind failed: %1$s</string>
+    <string name="rewind_body_unknown">A new chat branch is created with everything before this message. The project files are NOT restored: %1$s, so what they looked like at this point cannot be known. This chat stays as the other branch.</string>
+    <string name="rewind_done_unknown">Rewound: new branch created; files were not restored because %1$s.</string>
+    <string name="rewind_safety_not_copied">The checkpoint copy for the new branch failed, so its safety snapshot may only be restorable from the original chat.</string>
+    <string name="rewind_safety_restore">Restore pre-rewind safety snapshot</string>
+    <string name="rewind_safety_title">Restore safety snapshot?</string>
+    <string name="rewind_safety_body">The project files in %1$s are restored to the safety snapshot pinned before the last rewind restore. The current files are pinned first as a new safety snapshot, so this can itself be undone the same way. Ignored files are not touched.</string>
+    <string name="rewind_safety_restored">Safety snapshot restored: files in %1$s are back to how they were before the rewind.</string>
 </resources>

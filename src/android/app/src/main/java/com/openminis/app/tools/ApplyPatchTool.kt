@@ -38,9 +38,19 @@ import org.json.JSONObject
  * files, and every new file content is computed in memory, BEFORE anything
  * is written. One bad hunk, one missing file, one path that already exists
  * where an Add/Move wants to land — the whole patch is refused and no file
- * changes. The write phase itself cannot be a filesystem transaction, so a
- * failure mid-write rolls back the files already written from the in-memory
- * originals and says so. Each touched file is journaled before it is
+ * changes. [audit-p0b] Two ops naming the same file through different
+ * paths (a symlink, a hard link, a case/Unicode alias, a symlinked
+ * directory) are refused by inode/canonical identity, not by path
+ * string; the total original + new bytes held in memory are capped, so
+ * a 50-file patch cannot OOM mid-write; each file is re-checked against
+ * its planned original right before it is written, and rollback only
+ * touches a file that still holds what this patch wrote — a concurrent
+ * change (shell, another chat) is reported, never silently overwritten
+ * or deleted by the rollback. Rollback restores symlinks as symlinks
+ * and permission bits as they were. The write phase itself cannot be a
+ * filesystem transaction, so a failure mid-write rolls back the files
+ * already written from the in-memory originals and says so. Each
+ * touched file is journaled before it is
  * written, so file_undo steps back through a patch one file at a time, and
  * the turn snapshot (ShadowGit) sees the patch like any other file tool, so
  * turn_changes / Review changes show it.
@@ -50,6 +60,16 @@ object ApplyPatchTool {
 
     const val MAX_FILES = 50
     const val MAX_PATCH_CHARS = 262_144
+
+    /**
+     * [audit-p0b] Caps on what one patch holds in memory: the originals
+     * kept for rollback plus the new contents. Per-file caps alone
+     * allowed 50 x 8 MiB originals (and as much again in new content),
+     * which could OOM mid-write with no rollback. Past either cap the
+     * patch is refused before anything is read or written.
+     */
+    const val MAX_TOTAL_ORIGINAL_BYTES = 32L * 1024 * 1024
+    const val MAX_TOTAL_NEW_BYTES = 32L * 1024 * 1024
 
     fun definition(): AgentToolDefinition = AgentToolDefinition(
         name = NAME,
@@ -237,7 +257,65 @@ object ApplyPatchTool {
         val added: Int,
         val removed: Int,
         val summary: String,
+        /** [audit-p0b] The source was a symlink to this target: rollback
+         *  recreates the link, not a regular file with the target's bytes. */
+        val sourceSymlinkTarget: java.nio.file.Path? = null,
+        /** [audit-p0b] Permission bits to restore on rollback. */
+        val sourcePermissions: Set<java.nio.file.attribute.PosixFilePermission>? = null,
     )
+
+    /**
+     * [audit-p0b] Identity of a touched path for dedupe: the inode when
+     * the file exists (hard links and symlinks to one file share it),
+     * else the canonical folded path (a symlinked ancestor, a case or
+     * Unicode alias of a not-yet-created name). Two ops with one
+     * identity would write the same file twice and let order decide.
+     */
+    internal fun identityKey(file: File): String {
+        val path = file.absoluteFile.toPath()
+        val fileKey = try {
+            if (Files.exists(path)) {
+                Files.readAttributes(
+                    path, java.nio.file.attribute.BasicFileAttributes::class.java,
+                ).fileKey()
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+        return if (fileKey != null) "inode:$fileKey" else "path:" + FileToolIO.lockKey(file)
+    }
+
+    /** Read at most [limit] bytes; a file that grew past it is refused. */
+    private fun readBounded(file: File, path: String): ByteArray {
+        val limit = FileToolIO.MAX_EDIT_BYTES
+        if (file.length() > limit) {
+            throw PatchError("$path is larger than $limit bytes; use the shell")
+        }
+        val bytes = file.inputStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > limit) {
+                    throw PatchError("$path is larger than $limit bytes; use the shell")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+        return bytes
+    }
+
+    private fun symlinkTarget(file: File): java.nio.file.Path? =
+        if (Files.isSymbolicLink(file.toPath())) {
+            runCatching { Files.readSymbolicLink(file.toPath()) }.getOrNull()
+        } else null
+
+    private fun permissionsOf(file: File): Set<java.nio.file.attribute.PosixFilePermission>? =
+        runCatching { Files.getPosixFilePermissions(file.toPath()) }.getOrNull()
 
     private fun decodeText(bytes: ByteArray, path: String): String {
         if (bytes.any { it == 0.toByte() }) throw PatchError("$path looks binary; apply_patch only edits text")
@@ -311,26 +389,24 @@ object ApplyPatchTool {
         is Op.Delete -> {
             val file = resolve(op.path)
             if (!file.isFile) throw PatchError("Delete File ${op.path}: no such file")
-            if (file.length() > FileToolIO.MAX_EDIT_BYTES) {
-                throw PatchError("Delete File ${op.path} is larger than ${FileToolIO.MAX_EDIT_BYTES} bytes; use the shell")
-            }
-            val original = file.readBytes()
+            val original = readBounded(file, op.path)
             Planned(op, file, null, original, null, 0, lineCount(original),
-                "D +0 -${lineCount(original)} ${op.path}")
+                "D +0 -${lineCount(original)} ${op.path}",
+                sourceSymlinkTarget = symlinkTarget(file),
+                sourcePermissions = permissionsOf(file))
         }
         is Op.Update -> {
             val file = resolve(op.path)
             if (!file.isFile) throw PatchError("Update File ${op.path}: no such file")
-            if (file.length() > FileToolIO.MAX_EDIT_BYTES) {
-                throw PatchError("Update File ${op.path} is larger than ${FileToolIO.MAX_EDIT_BYTES} bytes; use the shell")
-            }
-            val original = file.readBytes()
+            val original = readBounded(file, op.path)
             val updated = applyHunks(decodeText(original, op.path), op.hunks, op.path, op.noFinalNewline)
             val bytes = updated.toByteArray(Charsets.UTF_8)
             if (bytes.contentEquals(original)) throw PatchError("Update File ${op.path} changes nothing")
             val added = op.hunks.sumOf { h -> h.lines.count { it.kind == LineKind.ADD } }
             val removed = op.hunks.sumOf { h -> h.lines.count { it.kind == LineKind.REMOVE } }
-            Planned(op, file, null, original, bytes, added, removed, "M +$added -$removed ${op.path}")
+            Planned(op, file, null, original, bytes, added, removed, "M +$added -$removed ${op.path}",
+                sourceSymlinkTarget = symlinkTarget(file),
+                sourcePermissions = permissionsOf(file))
         }
         is Op.Move -> {
             val source = resolve(op.from)
@@ -339,17 +415,16 @@ object ApplyPatchTool {
             if (dest.exists() || Files.isSymbolicLink(dest.toPath())) {
                 throw PatchError("Move File ${op.to}: the destination already exists")
             }
-            if (source.length() > FileToolIO.MAX_EDIT_BYTES) {
-                throw PatchError("Move File ${op.from} is larger than ${FileToolIO.MAX_EDIT_BYTES} bytes; use the shell")
-            }
-            val original = source.readBytes()
+            val original = readBounded(source, op.from)
             val bytes = if (op.hunks.isEmpty()) original else
                 applyHunks(decodeText(original, op.from), op.hunks, op.from, op.noFinalNewline)
                     .toByteArray(Charsets.UTF_8)
             val added = op.hunks.sumOf { h -> h.lines.count { it.kind == LineKind.ADD } }
             val removed = op.hunks.sumOf { h -> h.lines.count { it.kind == LineKind.REMOVE } }
             Planned(op, source, dest, original, bytes, added, removed,
-                "R +$added -$removed ${op.from} -> ${op.to}")
+                "R +$added -$removed ${op.from} -> ${op.to}",
+                sourceSymlinkTarget = symlinkTarget(source),
+                sourcePermissions = permissionsOf(source))
         }
     }
 
@@ -364,10 +439,74 @@ object ApplyPatchTool {
         resolve: (String) -> File,
         beforeWrite: (String, File) -> Unit = { _, _ -> },
     ): ToolExecutionResult {
+        // [audit-p0b] Size guard before reading anything: the sum of the
+        // files this patch would hold in memory, from their lengths.
+        try {
+            var originalTotal = 0L
+            for (op in ops) {
+                val sourcePath = when (op) {
+                    is Op.Add -> null
+                    is Op.Update -> op.path
+                    is Op.Delete -> op.path
+                    is Op.Move -> op.from
+                } ?: continue
+                val f = resolve(sourcePath)
+                if (f.isFile) originalTotal += f.length()
+            }
+            if (originalTotal > MAX_TOTAL_ORIGINAL_BYTES) {
+                return ToolExecutionResult(
+                    "Error: this patch would hold $originalTotal bytes of originals in memory " +
+                        "(at most $MAX_TOTAL_ORIGINAL_BYTES); split it. Nothing was written.",
+                    false,
+                )
+            }
+        } catch (e: Exception) {
+            return ToolExecutionResult(
+                "Error: could not validate the patch (${e.message}). Nothing was written.", false,
+            )
+        }
         val planned = try {
-            ops.map { plan(it, resolve) }
+            val list = ops.map { plan(it, resolve) }
+            // [audit-p0b] Dedupe by identity, not path string: two ops
+            // on one inode (symlink/hard link/alias) refuse the patch.
+            val byIdentity = HashMap<String, String>()
+            for (pl in list) {
+                val touched = when (val op = pl.op) {
+                    is Op.Add -> listOf(op.path to pl.source)
+                    is Op.Update -> listOf(op.path to pl.source)
+                    is Op.Delete -> listOf(op.path to pl.source)
+                    is Op.Move -> listOf(op.from to pl.source, op.to to pl.dest!!)
+                }
+                for ((linuxPath, hostFile) in touched) {
+                    // Both keys: inode catches hard links, the folded
+                    // canonical path catches case/Unicode/symlinked-dir
+                    // aliases of a name that does not exist yet.
+                    val keys = listOf(identityKey(hostFile), "path:" + FileToolIO.lockKey(hostFile))
+                        .distinct()
+                    val earlier = keys.firstNotNullOfOrNull { byIdentity[it] }
+                    keys.forEach { byIdentity[it] = linuxPath }
+                    if (earlier != null) {
+                        throw PatchError(
+                            "$earlier and $linuxPath are the same file (symlink, hard link or " +
+                                "path alias); a patch may touch a file only once. Nothing was written.",
+                        )
+                    }
+                }
+            }
+            val newTotal = list.sumOf { (it.newContent?.size ?: 0).toLong() }
+            if (newTotal > MAX_TOTAL_NEW_BYTES) {
+                throw PatchError(
+                    "this patch would hold $newTotal bytes of new content in memory " +
+                        "(at most $MAX_TOTAL_NEW_BYTES); split it. Nothing was written.",
+                )
+            }
+            list
         } catch (e: PatchError) {
             return ToolExecutionResult("Error: ${e.message}", false)
+        } catch (e: OutOfMemoryError) {
+            return ToolExecutionResult(
+                "Error: ran out of memory validating the patch. Nothing was written.", false,
+            )
         } catch (e: Exception) {
             return ToolExecutionResult(
                 "Error: could not validate the patch (${e.message}). Nothing was written.", false,
@@ -377,6 +516,12 @@ object ApplyPatchTool {
         val started = mutableListOf<Planned>()
         try {
             for (p in planned) {
+                // [audit-p0b] Validation is stale the moment it is done:
+                // a shell command or another chat may have changed a
+                // file since planning. Re-check each file against its
+                // planned original right before writing it; a change
+                // aborts the patch instead of overwriting that work.
+                recheck(p)
                 started.add(p)
                 when (val op = p.op) {
                     is Op.Add -> {
@@ -390,7 +535,9 @@ object ApplyPatchTool {
                     }
                     is Op.Delete -> {
                         beforeWrite(op.path, p.source)
-                        if (p.source.exists() && !p.source.delete()) {
+                        if ((p.source.exists() || Files.isSymbolicLink(p.source.toPath())) &&
+                            !p.source.delete()
+                        ) {
                             throw PatchError("could not delete ${op.path}")
                         }
                     }
@@ -402,10 +549,8 @@ object ApplyPatchTool {
                         beforeWrite(op.to, p.dest!!)
                         p.dest.parentFile?.mkdirs()
                         FileToolIO.replaceContents(p.dest, p.newContent!!)
-                        runCatching {
-                            Files.setPosixFilePermissions(
-                                p.dest.toPath(), Files.getPosixFilePermissions(p.source.toPath()),
-                            )
+                        p.sourcePermissions?.let { perms ->
+                            runCatching { Files.setPosixFilePermissions(p.dest.toPath(), perms) }
                         }
                         if (!p.source.delete()) throw PatchError("could not remove ${op.from} after moving it")
                     }
@@ -419,6 +564,18 @@ object ApplyPatchTool {
                 "Rollback could not restore: ${rollbackFailures.joinToString(", ")}. Check those files."
             }
             return ToolExecutionResult("Error: ${e.message}. $note", false)
+        } catch (e: OutOfMemoryError) {
+            // [audit-p0b] Even OOM mid-write attempts the rollback from
+            // the in-memory originals before reporting.
+            val rollbackFailures = runCatching { rollback(started) }.getOrDefault(
+                started.map { it.op.paths.joinToString(" -> ") },
+            )
+            val note = if (rollbackFailures.isEmpty()) {
+                "Every file was rolled back; nothing changed."
+            } else {
+                "Rollback could not restore: ${rollbackFailures.joinToString(", ")}. Check those files."
+            }
+            return ToolExecutionResult("Error: ran out of memory applying the patch. $note", false)
         }
 
         val added = planned.sumOf { it.added }
@@ -430,20 +587,118 @@ object ApplyPatchTool {
         return ToolExecutionResult(sb.toString(), true)
     }
 
+    /** [audit-p0b] The file still matches what planning saw, or abort. */
+    private fun recheck(p: Planned) {
+        fun changed(path: String): Nothing = throw PatchError(
+            "$path changed while the patch was being validated (another writer?); " +
+                "re-read it and redo the patch",
+        )
+        when (val op = p.op) {
+            is Op.Add -> {
+                if (p.source.exists() || Files.isSymbolicLink(p.source.toPath())) changed(op.path)
+            }
+            is Op.Update, is Op.Delete -> {
+                val path = op.paths.first()
+                if (symlinkTarget(p.source) != p.sourceSymlinkTarget) changed(path)
+                if (!p.source.isFile) changed(path)
+                if (!readBounded(p.source, path).contentEquals(p.original)) changed(path)
+            }
+            is Op.Move -> {
+                if (symlinkTarget(p.source) != p.sourceSymlinkTarget) changed(op.from)
+                if (!p.source.isFile) changed(op.from)
+                if (!readBounded(p.source, op.from).contentEquals(p.original)) changed(op.from)
+                if (p.dest!!.exists() || Files.isSymbolicLink(p.dest.toPath())) changed(op.to)
+            }
+        }
+    }
+
+    /**
+     * Roll back [started] in reverse. [audit-p0b] A file is only touched
+     * when it still holds exactly what this patch left there; anything
+     * else is a concurrent change and is reported, not overwritten.
+     * Symlinks are recreated as symlinks and modes restored.
+     */
     private fun rollback(started: List<Planned>): List<String> {
         val failures = mutableListOf<String>()
+        fun holds(file: File, expected: ByteArray?): Boolean = try {
+            when {
+                expected == null ->
+                    !file.exists() && !Files.isSymbolicLink(file.toPath())
+                !file.isFile -> false
+                else -> readBounded(file, file.path).contentEquals(expected)
+            }
+        } catch (_: Exception) {
+            false
+        }
+        fun restoreSource(p: Planned, linuxPath: String) {
+            val target = p.sourceSymlinkTarget
+            if (target != null) {
+                // The patch deleted or wrote through the link. Put the
+                // link itself back; the target file was never ours to
+                // rewrite here (an Update through it is restored by
+                // writing the original bytes through the restored link).
+                if (Files.isSymbolicLink(p.source.toPath()) &&
+                    symlinkTarget(p.source) == target
+                ) {
+                    FileToolIO.replaceContents(p.source, p.original!!)
+                } else if (!p.source.exists() && !Files.isSymbolicLink(p.source.toPath())) {
+                    p.source.parentFile?.mkdirs()
+                    Files.createSymbolicLink(p.source.toPath(), target)
+                } else {
+                    failures.add("$linuxPath (changed since the patch; left as it is)")
+                    return
+                }
+            } else {
+                p.source.parentFile?.mkdirs()
+                FileToolIO.replaceContents(p.source, p.original!!)
+                p.sourcePermissions?.let { perms ->
+                    runCatching { Files.setPosixFilePermissions(p.source.toPath(), perms) }
+                }
+            }
+        }
         for (p in started.asReversed()) {
             try {
                 when (val op = p.op) {
-                    is Op.Add -> if (p.source.exists() && !p.source.delete()) failures.add(op.path)
-                    is Op.Update, is Op.Delete -> {
-                        p.source.parentFile?.mkdirs()
-                        FileToolIO.replaceContents(p.source, p.original!!)
+                    is Op.Add -> {
+                        if (holds(p.source, p.newContent)) {
+                            if (!p.source.delete()) failures.add(op.path)
+                        } else if (p.source.exists() || Files.isSymbolicLink(p.source.toPath())) {
+                            failures.add("${op.path} (changed since the patch; left as it is)")
+                        }
+                    }
+                    is Op.Update -> {
+                        if (holds(p.source, p.newContent) &&
+                            symlinkTarget(p.source) == p.sourceSymlinkTarget
+                        ) {
+                            restoreSource(p, op.path)
+                        } else {
+                            failures.add("${op.path} (changed since the patch; left as it is)")
+                        }
+                    }
+                    is Op.Delete -> {
+                        if (holds(p.source, null)) {
+                            restoreSource(p, op.path)
+                        } else {
+                            failures.add("${op.path} (recreated since the patch; left as it is)")
+                        }
                     }
                     is Op.Move -> {
-                        if (p.dest!!.exists() && !p.dest.delete()) failures.add(op.to)
-                        p.source.parentFile?.mkdirs()
-                        FileToolIO.replaceContents(p.source, p.original!!)
+                        val destHeld = holds(p.dest!!, p.newContent)
+                        if (destHeld) {
+                            if (!p.dest.delete()) failures.add(op.to)
+                        } else if (p.dest.exists() || Files.isSymbolicLink(p.dest.toPath())) {
+                            failures.add("${op.to} (changed since the patch; left as it is)")
+                        }
+                        // Source: still there with the original (the move
+                        // failed before removing it), or gone (restore it).
+                        when {
+                            holds(p.source, p.original) &&
+                                symlinkTarget(p.source) == p.sourceSymlinkTarget -> Unit
+                            holds(p.source, null) -> restoreSource(p, op.from)
+                            else -> failures.add(
+                                "${op.from} (changed since the patch; left as it is)",
+                            )
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -455,7 +710,15 @@ object ApplyPatchTool {
 
     // ------------------------------------------------------------ Android
 
-    fun execute(argsJson: String, sessionId: String, context: Context): ToolExecutionResult {
+    fun execute(
+        argsJson: String,
+        sessionId: String,
+        context: Context,
+        // [audit-p0b] Undo-journal scope: a worktree child journals
+        // against its own tree, never the parent's (see
+        // WorktreeAgents.journalKey). Defaults to the session.
+        journalSessionId: String = sessionId,
+    ): ToolExecutionResult {
         val args = try { JSONObject(argsJson) } catch (_: Exception) {
             return ToolExecutionResult("Error: arguments are not valid JSON", false)
         }
@@ -503,7 +766,7 @@ object ApplyPatchTool {
                 // interleaving with the validate/write pair.
                 FileToolIO.withPathLocks(resolved.values.toList(), "Applying patch") {
                     apply(ops, resolve = { resolved.getValue(it) }) { linuxPath, hostFile ->
-                        FileJournal.record(FileJournal.dir(context, sessionId), linuxPath, hostFile)
+                        FileJournal.record(FileJournal.dir(context, journalSessionId), linuxPath, hostFile)
                     }
                 }
             }.copy(toolTitle = toolTitle)

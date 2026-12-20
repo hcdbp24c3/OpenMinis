@@ -106,7 +106,9 @@ object ShadowGit {
     fun snapshotScript(sessionId: String, dir: String, checkpointRef: String? = null): String =
         preamble(sessionId, dir) +
             "if [ ! -d \"\$GIT_DIR\" ]; then mkdir -p \"\$GIT_DIR\" && git init -q || exit 96; fi\n" +
-            "git add -A . >/dev/null 2>&1\n" +
+            // [audit-p0b] A failed stage is a failed snapshot, not a
+            // snapshot of whatever happened to be in the index.
+            "git add -A . >/dev/null 2>&1 || exit 95\n" +
             "t=\$(git write-tree) || exit 95\n" +
             "c=\$(git commit-tree \"\$t\" -m snapshot) || exit 95\n" +
             "git update-ref $REF \"\$c\" || exit 95\n" +
@@ -120,7 +122,7 @@ object ShadowGit {
     fun diffScript(sessionId: String, dir: String): String =
         preamble(sessionId, dir) +
             "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
-            "git add -A . >/dev/null 2>&1\n" +
+            "git add -A . >/dev/null 2>&1 || exit 95\n" +
             "echo $MARK_NUMSTAT\n" +
             "git diff --cached --numstat --no-renames $REF\n" +
             "echo $MARK_PATCH\n" +
@@ -142,7 +144,7 @@ object ShadowGit {
         if (!pathOk(path)) return null
         return preamble(sessionId, dir) +
             "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
-            "git add -A . >/dev/null 2>&1\n" +
+            "git add -A . >/dev/null 2>&1 || exit 95\n" +
             "echo $MARK_PATCH\n" +
             "git --literal-pathspecs diff --cached --no-color $DIFF_OPTS $REF -- " +
             SessionProject.shellQuote(path) + " | head -c ${PATCH_MAX_BYTES + 1}\n"
@@ -161,7 +163,7 @@ object ShadowGit {
         return preamble(sessionId, dir) +
             "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
             "p=" + SessionProject.shellQuote(path) + "\n" +
-            "git add -A . >/dev/null 2>&1\n" +
+            "git add -A . >/dev/null 2>&1 || exit 95\n" +
             "if git cat-file -e \"$REF:\$p\" 2>/dev/null; then\n" +
             "  git --literal-pathspecs checkout -q $REF -- \"\$p\" || exit 95\n" +
             "  echo $MARK_FILE_REVERTED\n" +
@@ -182,10 +184,18 @@ object ShadowGit {
     fun revertScript(sessionId: String, dir: String): String =
         preamble(sessionId, dir) +
             "git rev-parse -q --verify $REF >/dev/null 2>&1 || { echo $MARK_NONE; exit 0; }\n" +
-            "git add -A . >/dev/null 2>&1\n" +
-            "git diff --cached --no-renames --name-only --diff-filter=A -z $REF | xargs -0 rm -f --\n" +
-            "git read-tree $REF || exit 95\n" +
-            "git checkout-index -a -f || exit 95\n" +
+            // [audit-p0b] Same discipline as the rewind restore: no
+            // swallowed stage/removal failure, and success only after
+            // the tree is verified against the snapshot.
+            "git add -A . >/dev/null 2>&1 || exit 95\n" +
+            "added=\"\$GIT_DIR/minis-revert-added0\"\n" +
+            "git diff --cached --no-renames --name-only --diff-filter=A -z $REF > \"\$added\" 2>/dev/null || exit 95\n" +
+            "if [ -s \"\$added\" ]; then xargs -0 rm -f -- < \"\$added\" >/dev/null 2>&1 || exit 95; fi\n" +
+            "rm -f \"\$added\"\n" +
+            "git read-tree $REF >/dev/null 2>&1 || exit 95\n" +
+            "git checkout-index -a -f >/dev/null 2>&1 || exit 95\n" +
+            "git add -A . >/dev/null 2>&1 || exit 95\n" +
+            "git diff --cached --quiet $REF 2>/dev/null || exit 95\n" +
             "echo $MARK_REVERTED\n"
 
     /** Parses `git diff --numstat` lines: "added<TAB>removed<TAB>path", "-" for binary. */
@@ -263,22 +273,45 @@ object ShadowGit {
         return "$n file" + (if (n == 1) "" else "s") + " changed, +" + changes.added + " -" + changes.removed
     }
 
-    /** Can this tool call change files? Read-only shell commands cannot. */
+    /**
+     * Can this tool call change files? Read-only shell commands cannot.
+     *
+     * [audit-p0b] Delegation counts: a sub agent's only mutation may be
+     * a worktree merge landing in the parent tree, which no file tool
+     * of the parent turn ever announces — snapshotting at dispatch is
+     * what gives that turn a checkpoint. A background shell job and a
+     * build run count the same way their foreground forms do.
+     */
     fun isMutating(toolName: String, argsJson: String): Boolean {
         if (toolName in MUTATING_TOOLS) return true
-        if (toolName != "shell_execute") return false
-        val command = try {
-            JSONObject(argsJson).optString("command", "")
-        } catch (_: Exception) {
-            ""
+        if (toolName == "delegate_task" || toolName == "build_test") return true
+        if (toolName == "subagent_task") {
+            val action = try {
+                JSONObject(argsJson).optString("action", "").trim().lowercase()
+            } catch (_: Exception) {
+                ""
+            }
+            // status/cancel/extend change no files; delegate/resume
+            // (and a missing action, which delegates) can.
+            return action !in setOf("status", "cancel", "extend")
         }
+        if (toolName != "shell_execute" && toolName != "shell_job") return false
+        val args = try {
+            JSONObject(argsJson)
+        } catch (_: Exception) {
+            return false
+        }
+        if (toolName == "shell_job" &&
+            args.optString("action", "").trim().lowercase() != "start"
+        ) return false
+        val command = args.optString("command", "")
         if (command.isBlank()) return false
         return CommandRisk.classify(command).level != CommandRisk.Level.READ_ONLY
     }
 
     /** The directory this call will work in: an explicit `cwd`, else the stored project. */
     fun targetDir(toolName: String, argsJson: String, storedProject: String?): String? {
-        if (toolName == "shell_execute") {
+        if (toolName == "shell_execute" || toolName == "shell_job") {
             val cwd = try {
                 val args = JSONObject(argsJson)
                 if (args.has("cwd") && !args.isNull("cwd")) args.optString("cwd", "") else ""
@@ -350,6 +383,12 @@ object ShadowGit {
      *
      * [shellSessionId] keys the shell process; [fsSessionId] is the conversation
      * whose project and files are in play (a sub agent's parent).
+     *
+     * [audit-p0b] When a mutation is about to land without a checkpoint
+     * — snapshots off, no project directory, the snapshot failed — that
+     * is recorded as a [MessageRewind.Gap] for the turn's message, so a
+     * later rewind answers Unknown instead of inferring "that turn
+     * changed nothing" from the missing checkpoint.
      */
     suspend fun beforeTool(
         context: Context,
@@ -361,40 +400,155 @@ object ShadowGit {
         try {
             if (fsSessionId.isEmpty()) return
             val turn = _turns.value[fsSessionId]
-            if (turn != null && !turn.pending) return
+            // Coverage starts at the first turn tracking actually saw.
+            MessageRewind.recordCoverage(context, fsSessionId, turn?.userMessageId)
             if (!isMutating(toolName, argsJson)) return
-            if (!isEnabled(context)) return
-            val dir = targetDir(toolName, argsJson, SessionProject.get(context, fsSessionId)) ?: return
-            // Settle the turn before running git, so a slow or failing snapshot
-            // is attempted once per turn, not once per tool call.
-            val checkpointRef = turn?.userMessageId?.let { MessageRewind.checkpointRef(it) }
-            _turns.update { it + (fsSessionId to Turn(pending = false, dir = null, userMessageId = turn?.userMessageId)) }
-            val result = ExecutionCoordinator.execute(
+            if (turn != null && !turn.pending) {
+                // This turn's snapshot is settled. A mutation aimed
+                // outside the snapshotted directory is not covered by
+                // its checkpoint; say so instead of letting rewind
+                // claim the whole tree.
+                val dir = targetDir(toolName, argsJson, SessionProject.get(context, fsSessionId))
+                val covered = turn.dir != null && dir != null &&
+                    (dir == turn.dir || dir.startsWith(turn.dir + "/"))
+                if (turn.dir != null && !covered) {
+                    MessageRewind.recordGap(
+                        context, fsSessionId, turn.userMessageId,
+                        "a turn changed files outside its checkpoint directory (${turn.dir})",
+                    )
+                }
+                return
+            }
+            if (!isEnabled(context)) {
+                settleWithoutSnapshot(fsSessionId, turn?.userMessageId)
+                MessageRewind.recordGap(
+                    context, fsSessionId, turn?.userMessageId,
+                    "file snapshots were off during a turn that changed files",
+                )
+                return
+            }
+            val dir = targetDir(toolName, argsJson, SessionProject.get(context, fsSessionId))
+            if (dir == null) {
+                settleWithoutSnapshot(fsSessionId, turn?.userMessageId)
+                MessageRewind.recordGap(
+                    context, fsSessionId, turn?.userMessageId,
+                    "a turn changed files with no project directory to checkpoint",
+                )
+                return
+            }
+            attemptSnapshot(context, shellSessionId, fsSessionId, dir, turn?.userMessageId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun settleWithoutSnapshot(fsSessionId: String, userMessageId: String?) {
+        _turns.update {
+            it + (fsSessionId to Turn(pending = false, dir = null, userMessageId = userMessageId))
+        }
+    }
+
+    /**
+     * Take the pending turn's snapshot now and pin it as [userMessageId]'s
+     * checkpoint. True when a checkpoint was recorded. A failure settles
+     * the turn without one and records the gap.
+     */
+    private suspend fun attemptSnapshot(
+        context: Context,
+        shellSessionId: String,
+        fsSessionId: String,
+        dir: String,
+        userMessageId: String?,
+    ): Boolean {
+        val checkpointRef = userMessageId?.let { MessageRewind.checkpointRef(it) }
+        // Settle the turn before running git, so a slow or failing
+        // snapshot is attempted once per turn, not once per tool call.
+        settleWithoutSnapshot(fsSessionId, userMessageId)
+        val result = try {
+            ExecutionCoordinator.execute(
                 sessionId = shellSessionId,
                 command = snapshotScript(fsSessionId, dir, checkpointRef),
                 timeout = SNAPSHOT_TIMEOUT_MS,
                 fsSessionId = fsSessionId,
             )
-            if (result.exitCode == 0 && result.output.contains(MARK_SNAPSHOT)) {
-                _turns.update { it + (fsSessionId to Turn(pending = false, dir = dir, userMessageId = turn?.userMessageId)) }
-                // [batch4-rewind] Record the checkpoint for this turn's message.
-                val messageId = turn?.userMessageId
-                if (messageId != null && checkpointRef != null) {
-                    val commit = result.output.lineSequence()
-                        .firstOrNull { it.trim().startsWith("$MARK_SNAPSHOT ") }
-                        ?.trim()?.removePrefix("$MARK_SNAPSHOT ")?.trim().orEmpty()
-                    MessageRewind.record(
-                        context, fsSessionId,
-                        MessageRewind.Checkpoint(
-                            userMessageId = messageId, dir = dir, commit = commit,
-                            ref = checkpointRef, atMs = System.currentTimeMillis(),
-                        ),
-                    )
-                }
-            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
+            null
+        }
+        if (result == null || result.exitCode != 0 || !result.output.contains(MARK_SNAPSHOT)) {
+            MessageRewind.recordGap(
+                context, fsSessionId, userMessageId,
+                "a turn's file snapshot failed, so its start state is unknown",
+            )
+            return false
+        }
+        _turns.update {
+            it + (fsSessionId to Turn(pending = false, dir = dir, userMessageId = userMessageId))
+        }
+        if (userMessageId != null && checkpointRef != null) {
+            val commit = result.output.lineSequence()
+                .firstOrNull { it.trim().startsWith("$MARK_SNAPSHOT ") }
+                ?.trim()?.removePrefix("$MARK_SNAPSHOT ")?.trim().orEmpty()
+            MessageRewind.record(
+                context, fsSessionId,
+                MessageRewind.Checkpoint(
+                    userMessageId = userMessageId, dir = dir, commit = commit,
+                    ref = checkpointRef, atMs = System.currentTimeMillis(),
+                ),
+            )
+            return true
+        }
+        // Snapshot taken but no message to pin it to: the turn can be
+        // reviewed/reverted, but no rewind checkpoint exists for it.
+        MessageRewind.recordGap(
+            context, fsSessionId, userMessageId,
+            "a turn changed files before its message was known, so no checkpoint was pinned",
+        )
+        return false
+    }
+
+    /**
+     * [audit-p0b] Make sure the current turn has a checkpoint before a
+     * mutation that no tool call announces lands — a worktree merge.
+     * True when this turn's checkpoint exists (already taken, or taken
+     * now, keyed to [userMessageId]); false when it cannot be taken, in
+     * which case the caller records the gap if the merge lands.
+     */
+    suspend fun ensureSnapshot(
+        context: Context,
+        shellSessionId: String,
+        fsSessionId: String,
+        dir: String,
+        userMessageId: String?,
+    ): Boolean {
+        try {
+            if (fsSessionId.isEmpty()) return false
+            noteTurnMessage(fsSessionId, userMessageId)
+            val turn = _turns.value[fsSessionId]
+            MessageRewind.recordCoverage(context, fsSessionId, turn?.userMessageId ?: userMessageId)
+            if (turn != null && !turn.pending) {
+                // Settled: a checkpoint exists only if the snapshot
+                // landed and was pinned to a message.
+                return turn.dir != null && turn.userMessageId != null
+            }
+            if (!isEnabled(context)) {
+                settleWithoutSnapshot(fsSessionId, turn?.userMessageId ?: userMessageId)
+                MessageRewind.recordGap(
+                    context, fsSessionId, turn?.userMessageId ?: userMessageId,
+                    "file snapshots were off when a worktree merge landed",
+                )
+                return false
+            }
+            return attemptSnapshot(
+                context, shellSessionId, fsSessionId, dir,
+                turn?.userMessageId ?: userMessageId,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return false
         }
     }
 

@@ -23,12 +23,20 @@ object FileUndoTool {
         propertyOrdering = listOf("tool_title", "path"),
     )
 
-    fun execute(argsJson: String, sessionId: String, context: Context): ToolExecutionResult {
+    fun execute(
+        argsJson: String,
+        sessionId: String,
+        context: Context,
+        // [audit-p0b] Undo-journal scope: a worktree child journals
+        // against its own tree, never the parent's (see
+        // WorktreeAgents.journalKey). Defaults to the session.
+        journalSessionId: String = sessionId,
+    ): ToolExecutionResult {
         return try {
             val args = JSONObject(argsJson)
             val toolTitle = args.optString("tool_title", NAME)
             val path = if (args.has("path") && !args.isNull("path")) args.optString("path", "") else ""
-            val result = FileJournal.undo(FileJournal.dir(context, sessionId), path)
+            val result = FileJournal.undo(FileJournal.dir(context, journalSessionId), path)
             ToolExecutionResult(result.message, result.success, toolTitle = toolTitle)
         } catch (e: Exception) {
             ToolExecutionResult("Error undoing file change: ${e.message}", false)
