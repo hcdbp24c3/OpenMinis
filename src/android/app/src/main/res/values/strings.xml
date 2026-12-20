@@ -2857,6 +2857,11 @@
     <string name="secure_vault_masked">Stored securely — never displayed</string>
     <string name="secure_vault_last_used">Last used %1$s</string>
     <string name="secure_vault_never_used">Never used</string>
+    <string name="secure_vault_protection_header">Protection</string>
+    <string name="secure_vault_strict_title">Strict vault mode</string>
+    <string name="secure_vault_strict_subtitle">Ask for approval every time a credential is used, not just the first time in a conversation</string>
+    <string name="secure_vault_allow_shell_title">Allow vault in shell commands</string>
+    <string name="secure_vault_allow_shell_subtitle">Off: credentials are only sent as host-bound web_fetch headers, never into a shell environment an approved command could print</string>
     <string name="vault_request_title">Secure vault</string>
     <string name="vault_request_body">The agent is asking for a credential. What you type goes into encrypted on-device storage — the model never sees it, and it never enters the chat.</string>
     <string name="vault_request_save">Save to vault</string>

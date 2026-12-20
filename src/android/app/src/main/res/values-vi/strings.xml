@@ -3201,6 +3201,11 @@
     <string name="secure_vault_masked">Đã lưu an toàn — không bao giờ hiển thị</string>
     <string name="secure_vault_last_used">Dùng lần cuối %1$s</string>
     <string name="secure_vault_never_used">Chưa dùng</string>
+    <string name="secure_vault_protection_header">Bảo vệ</string>
+    <string name="secure_vault_strict_title">Chế độ kho nghiêm ngặt</string>
+    <string name="secure_vault_strict_subtitle">Hỏi duyệt mỗi lần dùng thông tin đăng nhập, không chỉ lần đầu trong cuộc trò chuyện</string>
+    <string name="secure_vault_allow_shell_title">Cho phép dùng kho trong lệnh shell</string>
+    <string name="secure_vault_allow_shell_subtitle">Tắt: thông tin chỉ được gửi dạng header web_fetch gắn với máy chủ, không bao giờ vào môi trường shell mà lệnh đã duyệt có thể in ra</string>
     <string name="vault_request_title">Kho lưu trữ an toàn</string>
     <string name="vault_request_body">Agent đang xin một thông tin đăng nhập. Nội dung bạn nhập đi vào bộ nhớ mã hoá trên máy — mô hình không bao giờ nhìn thấy, và nó không vào cuộc trò chuyện.</string>
     <string name="vault_request_save">Lưu vào kho</string>

@@ -61,6 +61,8 @@ fun SecureVaultScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { SecureVault.store(context) }
     var entries by remember { mutableStateOf(store.entries()) }
+    var strictMode by remember { mutableStateOf(store.strictMode) }
+    var shellAllowed by remember { mutableStateOf(store.shellAllowed) }
     // null = list; "" = adding; otherwise the id being edited.
     var editingId by remember { mutableStateOf<String?>(null) }
     val editing = entries.firstOrNull { it.id == editingId }
@@ -103,6 +105,32 @@ fun SecureVaultScreen(onBack: () -> Unit) {
         title = stringResource(R.string.settings_secure_vault),
         onBack = onBack,
     ) {
+        // The two use-policy toggles. Both persist in the vault store and
+        // are read fresh at every use, so flipping one applies to the next
+        // use — including over approvals already given in a conversation.
+        SettingsSection(
+            header = stringResource(R.string.secure_vault_protection_header),
+        ) {
+            SettingsSwitchRow(
+                title = stringResource(R.string.secure_vault_strict_title),
+                subtitle = stringResource(R.string.secure_vault_strict_subtitle),
+                checked = strictMode,
+                onCheckedChange = {
+                    strictMode = it
+                    store.strictMode = it
+                },
+            )
+            SettingsSwitchRow(
+                title = stringResource(R.string.secure_vault_allow_shell_title),
+                subtitle = stringResource(R.string.secure_vault_allow_shell_subtitle),
+                checked = shellAllowed,
+                onCheckedChange = {
+                    shellAllowed = it
+                    store.shellAllowed = it
+                },
+                showDivider = false,
+            )
+        }
         SettingsSection(
             header = stringResource(R.string.secure_vault_header),
             footer = stringResource(R.string.secure_vault_footer),

@@ -17959,6 +17959,13 @@ class ChatViewModel(
                     false, toolTitle = toolTitle,
                 )
             }
+            // [T-secure-vault] Shell use turned off in Settings: refuse here,
+            // before the command's own approval dialog, so the user is not
+            // asked to approve a command that will then be refused.
+            // resolveShellEnv re-checks at injection time.
+            com.openminis.app.tools.VaultTools.shellUseRefusal(context, vaultBindings)?.let {
+                return ToolExecutionResult(it, false, toolTitle = toolTitle)
+            }
 
             // [T-coding-m2-approval] Ask before a command that could cost the
             // user work. Judged on the command as the model wrote it (before the
