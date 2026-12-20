@@ -29,19 +29,27 @@ class MessageRewindTest {
         assertTrue(exact is MessageRewind.Resolution.Exact)
         assertEquals("m2", exact.checkpointOrNull?.userMessageId)
 
-        // A read-only turn between checkpoints rewinds to the next
-        // checkpoint: the same file state.
-        val next = MessageRewind.resolve(4, indexed)
+        // [audit-p0b] Next/current are inferences and need coverage
+        // proving no turn in between mutated without a checkpoint.
+        val next = MessageRewind.resolve(4, indexed, coverageIndex = 0)
         assertTrue(next is MessageRewind.Resolution.Next)
         assertEquals("m6", next.checkpointOrNull?.userMessageId)
-
-        // Before the first checkpoint: also the next one.
-        assertTrue(MessageRewind.resolve(0, indexed) is MessageRewind.Resolution.Next)
-
-        // After the last checkpoint, no later turn changed files.
+        assertTrue(
+            MessageRewind.resolve(0, indexed, coverageIndex = 0)
+                is MessageRewind.Resolution.Next,
+        )
         assertEquals(
             MessageRewind.Resolution.Current,
-            MessageRewind.resolve(9, indexed),
+            MessageRewind.resolve(9, indexed, coverageIndex = 0),
+        )
+        // Without coverage the same targets are Unknown, never inferred.
+        assertTrue(
+            MessageRewind.resolve(4, indexed)
+                is MessageRewind.Resolution.Unknown,
+        )
+        assertTrue(
+            MessageRewind.resolve(9, indexed)
+                is MessageRewind.Resolution.Unknown,
         )
         assertEquals(
             MessageRewind.Resolution.NoCheckpoint,
