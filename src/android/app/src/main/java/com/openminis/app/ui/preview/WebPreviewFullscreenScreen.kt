@@ -75,6 +75,8 @@ fun WebPreviewFullscreenScreen(
     onDismiss: () -> Unit,
     onCollapseToSheet: (() -> Unit)? = null,
     fallbackTitle: String = "",
+    /** [audit-p1] Chat owning this preview; element picks land there. */
+    ownerSessionId: String? = null,
     /** [FEAT-261111-08] Non-null shows "Floating Window" in the menu. */
     onFloat: (() -> Unit)? = null,
 ) {
@@ -283,7 +285,7 @@ fun WebPreviewFullscreenScreen(
                     onPicked = { picked ->
                         picking = false
                         if (com.openminis.app.ui.chat.ElementPickerAttach.attach(
-                                context, holder.webView, picked,
+                                context, holder.webView, picked, ownerSessionId,
                             )
                         ) {
                             onDismiss()

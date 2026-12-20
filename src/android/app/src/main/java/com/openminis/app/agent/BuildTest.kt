@@ -44,73 +44,105 @@ object BuildTest {
         val passed: Boolean get() = exitCode == 0
     }
 
-    /** What detection reads: root file names and two small files' text. */
+    /**
+     * What detection reads: file names (root names, or relative paths like
+     * `src/android/gradlew` for a nested project — [audit-p1]) and the text
+     * of `package.json` / `Makefile` per directory ("" = root).
+     */
     data class ProjectFiles(
         val names: Set<String>,
         val packageJson: String? = null,
         val makefile: String? = null,
+        val packageJsonByDir: Map<String, String> = emptyMap(),
+        val makefileByDir: Map<String, String> = emptyMap(),
     )
+
+    /** [audit-p1] Shown instead of running locally in an SSH conversation. */
+    const val REMOTE_MESSAGE =
+        "Build & Test runs in the local sandbox, but this conversation runs on an SSH host, " +
+            "so it would build the wrong project. Run the build/test command with shell_execute " +
+            "on the host instead."
+
+    fun isRemote(context: Context, sessionId: String): Boolean =
+        com.openminis.app.agent.ssh.SshEnvironment.isRemote(context, sessionId)
 
     // ------------------------------------------------------------------ pure
 
     fun detect(files: ProjectFiles): List<Detected> {
         val out = ArrayList<Detected>()
-        fun add(kind: Kind, label: String, command: String, source: String) {
-            if (out.none { it.command == command }) out.add(Detected(kind, label, command, source))
-        }
-        val names = files.names
-        // Gradle (Android / JVM). The wrapper is the proof.
-        if ("gradlew" in names) {
-            val android = names.any { it.startsWith("settings.gradle") || it.startsWith("build.gradle") }
-            add(Kind.BUILD, if (android) "Gradle assemble" else "Gradle build",
-                if (android) "./gradlew assembleDebug" else "./gradlew build", "gradlew")
-            add(Kind.TEST, "Gradle test", "./gradlew test", "gradlew")
-            add(Kind.LINT, "Gradle lint", "./gradlew lint", "gradlew")
-        } else if ("pom.xml" in names) {
-            add(Kind.BUILD, "Maven package", "mvn -q package -DskipTests", "pom.xml")
-            add(Kind.TEST, "Maven test", "mvn test", "pom.xml")
-        }
-        // Node: only scripts that exist, with the lockfile's package manager.
-        if ("package.json" in names) {
-            val pm = when {
-                "pnpm-lock.yaml" in names -> "pnpm"
-                "yarn.lock" in names -> "yarn"
-                "bun.lockb" in names || "bun.lock" in names -> "bun"
-                else -> "npm"
+        // [audit-p1] Group by directory: a marker at src/android/gradlew is
+        // a nested project, detected with a `cd` prefix instead of missed.
+        // Root first, then shallower dirs, so root commands win the cap.
+        val byDir = files.names.groupBy { it.substringBeforeLast('/', "") }
+            .mapValues { (_, paths) -> paths.map { it.substringAfterLast('/') }.toSet() }
+        val dirs = byDir.keys.sortedWith(compareBy({ it.count { c -> c == '/' } }, { it }))
+        for (dir in dirs) {
+            val names = byDir[dir].orEmpty()
+            val prefix = if (dir.isEmpty()) "" else "cd ${SessionProject.shellQuote(dir)} && "
+            val where = if (dir.isEmpty()) "" else " ($dir)"
+            fun add(kind: Kind, label: String, command: String, source: String) {
+                val full = prefix + command
+                if (out.none { it.command == full }) {
+                    out.add(Detected(kind, label + where, full, if (dir.isEmpty()) source else "$dir/$source"))
+                }
             }
-            val scripts = packageScripts(files.packageJson)
-            if ("build" in scripts) add(Kind.BUILD, "$pm build", "$pm run build", "package.json")
-            if ("test" in scripts) {
-                add(Kind.TEST, "$pm test", if (pm == "npm") "npm test" else "$pm test", "package.json")
+            // Gradle (Android / JVM). The wrapper is the proof.
+            if ("gradlew" in names) {
+                val android = names.any { it.startsWith("settings.gradle") || it.startsWith("build.gradle") }
+                add(Kind.BUILD, if (android) "Gradle assemble" else "Gradle build",
+                    if (android) "./gradlew assembleDebug" else "./gradlew build", "gradlew")
+                add(Kind.TEST, "Gradle test", "./gradlew test", "gradlew")
+                add(Kind.LINT, "Gradle lint", "./gradlew lint", "gradlew")
+            } else if ("pom.xml" in names) {
+                add(Kind.BUILD, "Maven package", "mvn -q package -DskipTests", "pom.xml")
+                add(Kind.TEST, "Maven test", "mvn test", "pom.xml")
             }
-            if ("lint" in scripts) add(Kind.LINT, "$pm lint", "$pm run lint", "package.json")
-            if ("typecheck" in scripts) add(Kind.LINT, "$pm typecheck", "$pm run typecheck", "package.json")
+            // Node: only scripts that exist, with the lockfile's package manager.
+            if ("package.json" in names) {
+                val pm = when {
+                    "pnpm-lock.yaml" in names -> "pnpm"
+                    "yarn.lock" in names -> "yarn"
+                    "bun.lockb" in names || "bun.lock" in names -> "bun"
+                    else -> "npm"
+                }
+                val scripts = packageScripts(
+                    files.packageJsonByDir[dir] ?: if (dir.isEmpty()) files.packageJson else null,
+                )
+                if ("build" in scripts) add(Kind.BUILD, "$pm build", "$pm run build", "package.json")
+                if ("test" in scripts) {
+                    add(Kind.TEST, "$pm test", if (pm == "npm") "npm test" else "$pm test", "package.json")
+                }
+                if ("lint" in scripts) add(Kind.LINT, "$pm lint", "$pm run lint", "package.json")
+                if ("typecheck" in scripts) add(Kind.LINT, "$pm typecheck", "$pm run typecheck", "package.json")
+            }
+            if ("Cargo.toml" in names) {
+                add(Kind.BUILD, "Cargo build", "cargo build", "Cargo.toml")
+                add(Kind.TEST, "Cargo test", "cargo test", "Cargo.toml")
+                add(Kind.LINT, "Cargo clippy", "cargo clippy", "Cargo.toml")
+            }
+            if ("go.mod" in names) {
+                add(Kind.BUILD, "Go build", "go build ./...", "go.mod")
+                add(Kind.TEST, "Go test", "go test ./...", "go.mod")
+                add(Kind.LINT, "Go vet", "go vet ./...", "go.mod")
+            }
+            if ("pyproject.toml" in names || "pytest.ini" in names || "setup.py" in names) {
+                add(Kind.TEST, "pytest", "python3 -m pytest -q", "python")
+                if ("pyproject.toml" in names) add(Kind.LINT, "Ruff", "ruff check .", "pyproject.toml")
+            }
+            if ("pubspec.yaml" in names) {
+                add(Kind.BUILD, "Flutter build", "flutter build apk --debug", "pubspec.yaml")
+                add(Kind.TEST, "Flutter test", "flutter test", "pubspec.yaml")
+                add(Kind.LINT, "Flutter analyze", "flutter analyze", "pubspec.yaml")
+            }
+            // Makefile targets, only the conventional ones that exist.
+            val targets = makeTargets(
+                files.makefileByDir[dir] ?: if (dir.isEmpty()) files.makefile else null,
+            )
+            if ("build" in targets) add(Kind.BUILD, "make build", "make build", "Makefile")
+            if ("test" in targets) add(Kind.TEST, "make test", "make test", "Makefile")
+            if ("check" in targets && "test" !in targets) add(Kind.TEST, "make check", "make check", "Makefile")
+            if ("lint" in targets) add(Kind.LINT, "make lint", "make lint", "Makefile")
         }
-        if ("Cargo.toml" in names) {
-            add(Kind.BUILD, "Cargo build", "cargo build", "Cargo.toml")
-            add(Kind.TEST, "Cargo test", "cargo test", "Cargo.toml")
-            add(Kind.LINT, "Cargo clippy", "cargo clippy", "Cargo.toml")
-        }
-        if ("go.mod" in names) {
-            add(Kind.BUILD, "Go build", "go build ./...", "go.mod")
-            add(Kind.TEST, "Go test", "go test ./...", "go.mod")
-            add(Kind.LINT, "Go vet", "go vet ./...", "go.mod")
-        }
-        if ("pyproject.toml" in names || "pytest.ini" in names || "setup.py" in names) {
-            add(Kind.TEST, "pytest", "python3 -m pytest -q", "python")
-            if ("pyproject.toml" in names) add(Kind.LINT, "Ruff", "ruff check .", "pyproject.toml")
-        }
-        if ("pubspec.yaml" in names) {
-            add(Kind.BUILD, "Flutter build", "flutter build apk --debug", "pubspec.yaml")
-            add(Kind.TEST, "Flutter test", "flutter test", "pubspec.yaml")
-            add(Kind.LINT, "Flutter analyze", "flutter analyze", "pubspec.yaml")
-        }
-        // Makefile targets, only the conventional ones that exist.
-        val targets = makeTargets(files.makefile)
-        if ("build" in targets) add(Kind.BUILD, "make build", "make build", "Makefile")
-        if ("test" in targets) add(Kind.TEST, "make test", "make test", "Makefile")
-        if ("check" in targets && "test" !in targets) add(Kind.TEST, "make check", "make check", "Makefile")
-        if ("lint" in targets) add(Kind.LINT, "make lint", "make lint", "Makefile")
         return out.take(MAX_COMMANDS)
     }
 
@@ -218,16 +250,42 @@ object BuildTest {
         } catch (_: Exception) {
             null
         } ?: return dir to emptyList()
-        val names = try {
-            host.listFiles()?.map { it.name }?.toSet().orEmpty()
-        } catch (_: Exception) {
-            emptySet()
+        // [audit-p1] Scan a few levels down for nested projects
+        // (src/android/gradlew), skipping heavy/hidden trees, bounded.
+        val names = LinkedHashSet<String>()
+        val packageJsonByDir = HashMap<String, String>()
+        val makefileByDir = HashMap<String, String>()
+        val skip = setOf(".git", "node_modules", "build", ".gradle", "target", ".idea", "__pycache__")
+        fun scan(folder: File, rel: String, depth: Int) {
+            if (names.size > 4_000) return
+            val children = try {
+                folder.listFiles()?.toList().orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (child in children) {
+                val childRel = if (rel.isEmpty()) child.name else "$rel/${child.name}"
+                if (child.isDirectory) {
+                    if (depth < 3 && child.name !in skip && !child.name.startsWith(".")) {
+                        scan(child, childRel, depth + 1)
+                    }
+                } else {
+                    names.add(childRel)
+                    when (child.name) {
+                        "package.json" -> readSmall(child)?.let { packageJsonByDir[rel] = it }
+                        "Makefile", "makefile" -> readSmall(child)?.let { makefileByDir[rel] = it }
+                    }
+                }
+            }
         }
+        scan(host, "", 0)
         if (names.isEmpty()) return dir to emptyList()
         val files = ProjectFiles(
             names = names,
-            packageJson = readSmall(File(host, "package.json")),
-            makefile = readSmall(File(host, "Makefile")) ?: readSmall(File(host, "makefile")),
+            packageJson = packageJsonByDir[""],
+            makefile = makefileByDir[""],
+            packageJsonByDir = packageJsonByDir,
+            makefileByDir = makefileByDir,
         )
         return dir to detect(files)
     }
@@ -243,7 +301,23 @@ object BuildTest {
         command: String,
         kind: Kind?,
     ): Result {
-        _running.value = _running.value + sessionId
+        // [audit-p1] One dashboard run per conversation at a time: a second
+        // tap/call while one is running is refused, not run concurrently
+        // in the same sandbox session.
+        synchronized(_running) {
+            if (sessionId in _running.value) {
+                return Result(
+                    command = command,
+                    kind = kind,
+                    exitCode = -1,
+                    durationMs = 0,
+                    condensedLog = "A build/test run is already in progress in this conversation; " +
+                        "wait for it to finish.",
+                    finishedAtMs = System.currentTimeMillis(),
+                )
+            }
+            _running.value = _running.value + sessionId
+        }
         try {
             val started = System.currentTimeMillis()
             val outcome = ExecutionCoordinator.execute(
@@ -262,7 +336,7 @@ object BuildTest {
             _results.value = _results.value + (sessionId to result)
             return result
         } finally {
-            _running.value = _running.value - sessionId
+            synchronized(_running) { _running.value = _running.value - sessionId }
         }
     }
 

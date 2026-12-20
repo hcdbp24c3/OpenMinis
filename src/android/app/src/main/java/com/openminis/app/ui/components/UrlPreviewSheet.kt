@@ -25,10 +25,13 @@ fun UrlPreviewSheet(
     url: String,
     onDismiss: () -> Unit,
     onFloat: ((WebViewHolder) -> Boolean)? = null,
+    /** [audit-p1] Chat owning this preview; element picks land there. */
+    ownerSessionId: String? = null,
 ) {
     val holder = rememberWebViewHolder(url)
     WebPreviewBottomSheet(
         holder = holder,
+        ownerSessionId = ownerSessionId,
         onDismiss = {
             holder.destroy()
             onDismiss()

@@ -10,6 +10,7 @@
     <string name="build_test_no_project">Chat này chưa có thư mục project. Hãy bảo agent làm việc trong một thư mục project trước.</string>
     <string name="build_test_detecting">Đang nhận diện lệnh của project…</string>
     <string name="build_test_none_detected">Không nhận diện được lệnh build/test nào trong project này.</string>
+    <string name="build_test_remote_ssh">Hội thoại này chạy trên SSH host nên Build &amp; Test (sandbox local) sẽ build nhầm project. Hãy chạy lệnh build/test bằng shell_execute trên host.</string>
     <string name="build_test_run">Chạy</string>
     <string name="build_test_running">Đang chạy…</string>
     <string name="build_test_passed">Đạt: %1$s (exit %2$d, %3$ds)</string>

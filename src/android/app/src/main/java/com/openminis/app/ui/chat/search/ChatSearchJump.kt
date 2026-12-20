@@ -140,6 +140,32 @@ internal object ChatSearchJump {
                 SessionSearch.firstHit(tool.block.toolName, wanted)?.let { return Target(tool.key, it) }
             }
         }
+        // [audit-p1] The exact message is loaded but no term shows in its
+        // searchable rows (the hit was in tool output, or the text changed):
+        // land on that message anyway instead of loading older forever and
+        // giving up. The caller highlights nothing when the term is absent.
+        if (!messageId.isNullOrEmpty()) {
+            val exact = steps.filter { it.messageId == messageId }
+            val row = exact.firstOrNull()?.texts?.firstOrNull()?.first
+                ?: exact.firstOrNull()?.tools?.firstOrNull()
+            if (row != null) return Target(row.key, wanted.first())
+        }
         return null
+    }
+
+    /**
+     * [audit-p1] Exact-message jump with a keyword fallback: when the exact
+     * id matches nothing loaded and nothing older can load (deleted message,
+     * id format drift), land on the newest keyword hit instead of nowhere.
+     */
+    fun targetWithFallback(
+        rows: List<FlatChatItem>,
+        terms: List<String>,
+        messageId: String?,
+        canLoadOlder: Boolean,
+    ): Target? {
+        target(rows, terms, messageId)?.let { return it }
+        if (messageId.isNullOrEmpty() || canLoadOlder) return null
+        return target(rows, terms, null)
     }
 }

@@ -39,7 +39,20 @@ internal object ChatProgressRailModel {
     /** Longest first-line-of-the-reply text shown under a preview. */
     const val REPLY_MAX_CHARS = 60
 
-    data class Marker(val messageId: String, val preview: String)
+    data class Marker(
+        val messageId: String,
+        val preview: String,
+        /**
+         * [audit-p1] Full prompt text for the nav filter. Filtering used to
+         * search only the 140-char [preview], so a term past char 140 could
+         * never match. Capped so a pasted book does not pin memory per marker.
+         */
+        val searchText: String = preview,
+    ) {
+        companion object {
+            const val SEARCH_TEXT_MAX_CHARS = 20_000
+        }
+    }
 
     /** One line of preview: whitespace runs collapsed, capped with an ellipsis. */
     fun preview(content: String): String = preview(content, PREVIEW_MAX_CHARS)

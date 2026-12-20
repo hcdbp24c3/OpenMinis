@@ -38,7 +38,7 @@ import com.openminis.app.R
  * a long chat. Opened with /prompts or show_panel panel="prompts".
  */
 internal object MessageNav {
-    /** Markers whose preview holds every whitespace-separated term, in order. */
+    /** Markers whose full prompt text holds every whitespace-separated term. [audit-p1] */
     fun filter(
         markers: List<ChatProgressRailModel.Marker>,
         query: String,
@@ -47,7 +47,7 @@ internal object MessageNav {
         val indexed = markers.withIndex().toList()
         if (terms.isEmpty()) return indexed
         return indexed.filter { (_, marker) ->
-            val hay = marker.preview.lowercase()
+            val hay = marker.searchText.lowercase()
             terms.all { hay.contains(it) }
         }
     }

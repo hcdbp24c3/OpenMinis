@@ -1,5 +1,7 @@
 package com.openminis.app.ui.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
@@ -650,9 +652,16 @@ fun ChatSplitScaffold(
     NavigableListDetailPaneScaffold(
         navigator = navigator,
         listPane = {
+            // [audit-p1] No pane fade: AnimatedPane's default transition
+            // fades both panes, and the opaque background sits inside the
+            // fading pane, so the leaving pane's text ghosts through the
+            // entering one (the status-overlap report). The NavHost fade
+            // was already removed for the same reason; this was the root.
             AnimatedPane(
                 modifier = (if (twoPane) Modifier.width(effectiveListWidth) else Modifier)
                     .background(MaterialTheme.colorScheme.background),
+                enterTransition = EnterTransition.None,
+                exitTransition = ExitTransition.None,
             ) {
                 listPane(
                     // Only reflect a selection when both panes are visible.
@@ -709,6 +718,8 @@ fun ChatSplitScaffold(
         detailPane = {
             AnimatedPane(
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
+                enterTransition = EnterTransition.None,
+                exitTransition = ExitTransition.None,
             ) {
                 // [T-android-tablet-split-gutters] Divider on the detail pane's
                 // leading edge. The two panes differ only by background colour

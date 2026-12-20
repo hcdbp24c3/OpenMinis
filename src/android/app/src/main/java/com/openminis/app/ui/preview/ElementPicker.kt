@@ -66,50 +66,91 @@ object ElementPicker {
       }
       parts.unshift(part);
       node = parent;
+      // [audit-p1] Cross a shadow boundary: continue from the host element
+      // so the selector names the component, not just its innards.
+      if (!node && el.getRootNode && el.getRootNode().host) {
+        parts.unshift(cssPath(el.getRootNode().host) + ' >>>');
+        break;
+      }
     }
     return parts.join(' > ');
   }
-  function onClick(ev){
-    ev.preventDefault();
-    ev.stopPropagation();
-    var el = ev.target;
-    if (!el || el.nodeType !== 1) return;
-    var rect = el.getBoundingClientRect();
-    var prevOutline = el.style.outline;
-    var prevOffset = el.style.outlineOffset;
-    el.style.outline = '3px solid #ff9500';
-    el.style.outlineOffset = '2px';
-    setTimeout(function(){
-      el.style.outline = prevOutline;
-      el.style.outlineOffset = prevOffset;
-    }, 1200);
-    var anchor = el.closest ? el.closest('a[href]') : null;
-    window.__minisPicked = JSON.stringify({
-      selector: cssPath(el),
-      tag: el.tagName.toLowerCase(),
-      id: el.id || '',
-      classes: (el.className && typeof el.className === 'string')
-        ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 12) : [],
-      text: (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 600),
-      href: anchor ? anchor.href : '',
-      role: el.getAttribute('role') || '',
-      ariaLabel: el.getAttribute('aria-label') || '',
-      x: rect.x, y: rect.y, width: rect.width, height: rect.height,
-      outerHtml: (el.outerHTML || '').slice(0, 4000),
-      pageUrl: location.href,
-      pageTitle: document.title || ''
+  var cleanups = [];
+  function installIn(doc, frameEl, offsetX, offsetY, selectorPrefix){
+    function onClick(ev){
+      ev.preventDefault();
+      ev.stopPropagation();
+      // [audit-p1] composedPath()[0] is the real node inside a shadow
+      // tree; ev.target is retargeted to the host, which picked the
+      // wrong element.
+      var el = (ev.composedPath && ev.composedPath()[0]) || ev.target;
+      if (!el || el.nodeType !== 1) return;
+      var rect = el.getBoundingClientRect();
+      var prevOutline = el.style.outline;
+      var prevOffset = el.style.outlineOffset;
+      el.style.outline = '3px solid #ff9500';
+      el.style.outlineOffset = '2px';
+      setTimeout(function(){
+        el.style.outline = prevOutline;
+        el.style.outlineOffset = prevOffset;
+      }, 1200);
+      var anchor = el.closest ? el.closest('a[href]') : null;
+      window.__minisPicked = JSON.stringify({
+        selector: selectorPrefix + cssPath(el),
+        tag: el.tagName.toLowerCase(),
+        id: el.id || '',
+        classes: (el.className && typeof el.className === 'string')
+          ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 12) : [],
+        text: (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 600),
+        href: anchor ? anchor.href : '',
+        role: el.getAttribute('role') || '',
+        ariaLabel: el.getAttribute('aria-label') || '',
+        x: rect.x + offsetX, y: rect.y + offsetY, width: rect.width, height: rect.height,
+        outerHtml: (el.outerHTML || '').slice(0, 4000),
+        pageUrl: location.href,
+        pageTitle: document.title || ''
+      });
+      cleanup();
+    }
+    doc.addEventListener('click', onClick, true);
+    cleanups.push(function(){ doc.removeEventListener('click', onClick, true); });
+    // [audit-p1] Same-origin iframes get their own handler, with the
+    // frame's offset so the screenshot crop lands on the element and a
+    // selector prefix naming the frame. Cross-origin frames throw on
+    // contentDocument access and are skipped (the frame element itself
+    // remains pickable from the parent document).
+    var frames = doc.querySelectorAll ? doc.querySelectorAll('iframe') : [];
+    Array.prototype.forEach.call(frames, function(frame){
+      try {
+        var inner = frame.contentDocument;
+        if (!inner) return;
+        var fr = frame.getBoundingClientRect();
+        installIn(inner, frame, offsetX + fr.x, offsetY + fr.y,
+          selectorPrefix + cssPath(frame) + ' >> ');
+      } catch(e) { /* cross-origin: not reachable, by design */ }
     });
-    cleanup();
   }
   function cleanup(){
-    document.removeEventListener('click', onClick, true);
+    cleanups.forEach(function(fn){ try { fn(); } catch(e){} });
+    cleanups = [];
     window.__minisPickerCleanup = null;
   }
   window.__minisPickerCleanup = cleanup;
-  document.addEventListener('click', onClick, true);
+  installIn(document, null, 0, 0, '');
   return 'armed';
 })()
 """.trimIndent()
+
+    /**
+     * [audit-p1] Picker state after a reload/redirect: the injected handler
+     * is gone with the old document, so polling alone died silently until
+     * the 60s timeout. The overlay asks this each poll and re-installs
+     * when the answer is "gone" (never when a pick is waiting, which
+     * re-installing would clear).
+     */
+    const val STATE_JS: String =
+        "(function(){ if (window.__minisPicked) return 'picked'; " +
+            "return window.__minisPickerCleanup ? 'armed' : 'gone'; })()"
 
     const val CANCEL_JS: String =
         "(function(){ if (window.__minisPickerCleanup) { window.__minisPickerCleanup(); } " +

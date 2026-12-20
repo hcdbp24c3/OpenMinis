@@ -126,6 +126,16 @@ object LspTool {
         }
         val title = args.optString("tool_title", NAME).ifBlank { NAME }
         val actionRaw = args.optString("action", "").trim().lowercase()
+        // [audit-p1] Local sandbox only (the doc above always claimed this,
+        // the code never checked): in an SSH conversation the project is on
+        // the host and a local server would answer about the wrong files.
+        if (com.openminis.app.agent.ssh.SshEnvironment.isRemote(context, fsSessionId)) {
+            return ToolExecutionResult(
+                "LSP runs in the local sandbox, but this conversation runs on an SSH host, " +
+                    "so it would answer about the wrong project. Use grep/file_read on the host instead.",
+                false, toolTitle = title,
+            )
+        }
         // [batch4-worktree] Explicit cwd (injected for a worktree child)
         // is the server root; otherwise the conversation's project.
         val dir = args.optString("cwd", "").ifBlank { null }
@@ -167,7 +177,29 @@ object LspTool {
                 false, toolTitle = title,
             )
         }
-        val server = LspServers.pick(path, pluginServers)
+        // [audit-p1] Probe first and pick a server that is actually
+        // installed (plugin servers included), not merely first in the
+        // catalogue.
+        val candidates = LspServers.candidates(path, pluginServers)
+        if (candidates.isEmpty()) {
+            return ToolExecutionResult(
+                LspServers.noServerText(path, pluginServers), true, toolTitle = title,
+            )
+        }
+        val probe = try {
+            ExecutionCoordinator.execute(
+                sessionId = sessionId,
+                command = LspServers.probeCommandFor(candidates.map { it.command }),
+                timeout = 15_000L,
+                fsSessionId = fsSessionId,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val installed = LspServers.installedFromProbe(probe?.output.orEmpty())
+        val server = LspServers.pickInstalled(path, pluginServers, installed)
             ?: return ToolExecutionResult(
                 LspServers.noServerText(path, pluginServers), true, toolTitle = title,
             )
