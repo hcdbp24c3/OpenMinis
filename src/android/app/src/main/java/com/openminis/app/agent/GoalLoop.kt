@@ -96,6 +96,9 @@ object GoalLoop {
             "help" -> return Parsed.Invalid(USAGE)
         }
         var check: String? = null
+        if (text.endsWith(" --check") || text == "--check") {
+            return Parsed.Invalid("--check needs a command.\n$USAGE")
+        }
         val checkAt = Regex("""\s--check\s+""").find(text)
         if (checkAt != null) {
             check = text.substring(checkAt.range.last + 1).trim().ifEmpty { null }

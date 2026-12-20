@@ -171,8 +171,8 @@ object ThemePresets {
                 fab = blend(primary, background, 0.45),
             )
         } else {
-            val bg = blend(background, 0xFF000000, 0.88)
-            val surf = blend(surface, 0xFF000000, 0.82)
+            val bg = blend(background, 0xFF000000, 0.93)
+            val surf = blend(surface, 0xFF000000, 0.86)
             val darkText = blend(text, 0xFFFFFFFF, 0.88)
             val darkPrimary = blend(primary, 0xFFFFFFFF, 0.22)
             DesignTokens(
