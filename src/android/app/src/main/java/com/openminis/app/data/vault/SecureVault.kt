@@ -37,7 +37,9 @@ import javax.crypto.spec.GCMParameterSpec
  * command to cat. The only way out is app-side injection into an approved
  * command/fetch, and that is a deliberate, honest limit: an approved command
  * can print its own environment, which is why use is approval-gated,
- * host-bound where a host is named, and output-scrubbed.
+ * host-bound where a host is named, and output-scrubbed. The user can close
+ * that limit in Settings › Secure vault: strict mode asks approval on every
+ * use, and turning shell use off leaves only host-bound web_fetch headers.
  */
 enum class VaultKind(val wire: String) {
     API_KEY("api_key"),
@@ -265,12 +267,45 @@ class SecureVaultStore(
         })
     }
 
+    // ── use policy (Settings › Secure vault toggles) ────────────────────────
+    // Stored in the metadata prefs (already backup-excluded with the rest of
+    // the vault), read fresh at every use so a toggle takes effect at once —
+    // including mid-conversation, over grants already given.
+
+    /**
+     * Strict mode: every vault use asks approval, not just the first per
+     * conversation. Default off — the shipped first-use-per-conversation
+     * behaviour.
+     */
+    var strictMode: Boolean
+        get() = metadata.getBoolean(KEY_STRICT_MODE, false)
+        set(value) = synchronized(lock) {
+            metadata.edit().putBoolean(KEY_STRICT_MODE, value).commit()
+            Unit
+        }
+
+    /**
+     * May a credential be injected into a shell command's environment?
+     * Default on (shipped behaviour). Off closes the honest limit named at
+     * the top of this file — an approved command can print its own
+     * environment — leaving only host-bound web_fetch header injection,
+     * where the value never enters an agent-controlled process.
+     */
+    var shellAllowed: Boolean
+        get() = metadata.getBoolean(KEY_ALLOW_SHELL, true)
+        set(value) = synchronized(lock) {
+            metadata.edit().putBoolean(KEY_ALLOW_SHELL, value).commit()
+            Unit
+        }
+
     private fun writeEntries(list: List<VaultEntry>) {
         metadata.edit().putString(KEY_ENTRIES, json.encodeToString(list)).commit()
     }
 
     companion object {
         const val KEY_ENTRIES = "entries"
+        const val KEY_STRICT_MODE = "strict_mode"
+        const val KEY_ALLOW_SHELL = "allow_shell"
 
         /** "https://API.Example.com:8443/path" -> "api.example.com"; "*.example.com" stays. */
         fun normalizeHost(raw: String): String {
