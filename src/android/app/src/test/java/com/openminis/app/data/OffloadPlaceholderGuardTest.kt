@@ -102,7 +102,9 @@ class OffloadPlaceholderGuardTest {
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
         val entry = vm.indexOf("private suspend fun executeTool(")
         val gate = vm.indexOf("ContextOffload.placeholderGate(name, toolId, argsJson)", entry)
-        val dispatch = vm.indexOf("return when (name) {", entry)
+        // [T-secure-vault] Dispatch result is captured so exact vault values
+        // can be scrubbed before it reaches the model; the gate still sits first.
+        val dispatch = vm.indexOf("val rawToolResult = when (name) {", entry)
         assertTrue("the gate is in executeTool", entry in 0 until gate)
         assertTrue("before any tool is dispatched", gate < dispatch)
         // shell_execute: before the command reaches the shell.
