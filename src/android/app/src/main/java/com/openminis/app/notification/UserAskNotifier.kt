@@ -252,7 +252,7 @@ object UserAskNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(c.body))
             .setContentIntent(openChat(ask))
             .setAutoCancel(true)
-            .setSilent(!sound)
+            .setSilent(!sound || EventSounds.isSilent(app, EventSounds.Event.WAITING))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPublicVersion(

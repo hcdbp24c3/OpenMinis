@@ -56,7 +56,7 @@ object ShadowGit {
      */
     const val DIFF_OPTS = "--no-renames --src-prefix=a/ --dst-prefix=b/"
 
-    private val MUTATING_TOOLS = setOf("file_write", "file_edit", "file_undo")
+    private val MUTATING_TOOLS = setOf("file_write", "file_edit", "apply_patch", "file_undo")
 
     /** One conversation's turn: whether a snapshot is still owed, and where the last one was taken. */
     data class Turn(val pending: Boolean, val dir: String? = null)

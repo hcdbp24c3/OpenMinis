@@ -194,7 +194,7 @@ class RequestTooLargeGuardTest {
     fun `the agent loop steps the ladder before the fallback decision`() {
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
         val branch = vm.substringAfter("val sizeKind = com.openminis.app.data.RequestTooLargeGuard.classify(")
-            .substringBefore("val isFallbackableError =")
+            .substringBefore("val explicitChain =")
         assertTrue(branch.contains("ImageBudgetLadder.next(limitsNow, sizeKind, lastSentImages)"))
         assertTrue(branch.contains("imageLimitsBySession[activeSessionId] = lowered"))
         assertTrue(branch.contains("continue"))

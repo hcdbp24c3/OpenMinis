@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch1] apply_patch / model fallback chain / changes walkthrough / event sounds. -->
+<resources>
+    <string name="fallback_chain_title">Fallback chain</string>
+    <string name="fallback_chain_empty">No fallback chain set. Group fallback still applies.</string>
+    <string name="fallback_chain_footer">Tried in this order when the current model fails with quota or rate limiting, a provider 5xx, a timeout, or a network error. Prompt, tool, and cancelled errors never switch models. A switch only retries the provider request: tool calls that already ran are not replayed, their results stay in the conversation. Removing a model here never deletes the model itself.</string>
+    <string name="fallback_chain_add">Add model</string>
+    <string name="fallback_chain_clear">Clear chain</string>
+    <string name="fallback_chain_pick_title">Add a fallback model</string>
+    <string name="fallback_chain_search_hint">Search by name or exact model ID</string>
+    <string name="fallback_chain_no_matches">No models match.</string>
+    <string name="fallback_chain_missing">Model no longer configured</string>
+    <string name="fallback_chain_move_up">Move up</string>
+    <string name="fallback_chain_move_down">Move down</string>
+    <string name="fallback_chain_remove">Remove from chain</string>
+    <string name="fallback_chain_position">Fallback %1$d</string>
+
+    <string name="walkthrough_title">Walkthrough</string>
+    <string name="walkthrough_list">List</string>
+    <string name="walkthrough_progress">File %1$d of %2$d · %3$d accepted · %4$d reverted</string>
+    <string name="walkthrough_previous">Previous</string>
+    <string name="walkthrough_next">Next</string>
+    <string name="walkthrough_accept">Accept</string>
+    <string name="walkthrough_accepted">Accepted</string>
+    <string name="walkthrough_reverted">Reverted</string>
+    <string name="walkthrough_done">All files reviewed: %1$d accepted, %2$d reverted.</string>
+    <string name="walkthrough_accept_note">Accept only marks this file reviewed; it does not change the file.</string>
+
+    <string name="event_sound_title">Notification sounds</string>
+    <string name="event_sound_done">Sound when a task finishes</string>
+    <string name="event_sound_waiting">Sound when waiting for you</string>
+    <string name="event_sound_error">Sound when a task fails</string>
+    <string name="event_sound_footer">Applies to background notifications. Turning one off posts that notification silently; the system channel sound settings still apply when it is on.</string>
+</resources>

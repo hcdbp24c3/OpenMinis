@@ -9,6 +9,7 @@ import com.openminis.app.tools.FileJournal
 import com.openminis.app.tools.FileReadTool
 import com.openminis.app.tools.FileToolIO
 import com.openminis.app.tools.FileUndoTool
+import com.openminis.app.tools.ApplyPatchTool
 import com.openminis.app.tools.FileWriteTool
 import com.openminis.app.tools.ReadImageTool
 import com.openminis.app.tools.SearchTools
@@ -32,6 +33,8 @@ import org.json.JSONObject
  *
  * Remote and working: file_read, file_write, file_edit, file_undo, grep, glob.
  * Local only (refused or explained here): shell_job start, turn_changes,
+ * apply_patch (a multi-file patch cannot be made atomic over separate SSH
+ * transfers, so it is refused rather than half-applied),
  * read_image of a remote path. See NOTES.md for the Review/Git panels and
  * shadow snapshots, which stay local.
  *
@@ -348,7 +351,8 @@ object SshTools {
         argsJson: String,
         isSubAgent: Boolean,
     ): ToolExecutionResult? {
-        val handled = name == FileReadTool.NAME || name == FileWriteTool.NAME || name == FileEditTool.NAME ||
+        val handled = name == ApplyPatchTool.NAME ||
+            name == FileReadTool.NAME || name == FileWriteTool.NAME || name == FileEditTool.NAME ||
             name == FileUndoTool.NAME || name == SearchTools.GREP || name == SearchTools.GLOB ||
             name == ShellJobTool.NAME || name == TurnChangesTool.NAME || name == ReadImageTool.NAME
         if (!handled) return null
@@ -383,6 +387,18 @@ object SshTools {
             }
             TurnChangesTool.NAME ->
                 return fail(localOnly("turn_changes", label, "Changes on the host are not snapshotted; use `git status` and `git diff` through shell_execute."))
+            ApplyPatchTool.NAME -> {
+                // A patch whose every path is on the phone runs locally.
+                val patchPaths = ApplyPatchTool.pathsOf(args.optString("patch", ""))
+                if (patchPaths.isNotEmpty() && patchPaths.all { SshEnvironment.isLocalPath(it) }) return null
+                return fail(
+                    localOnly(
+                        "apply_patch", label,
+                        "It cannot be atomic across separate SSH transfers, so it is refused on the host rather " +
+                            "than half-applied. Use file_edit/file_write per file, or shell_execute with git apply.",
+                    ),
+                )
+            }
             ReadImageTool.NAME -> {
                 if (path.isEmpty() || SshEnvironment.isLocalPath(path) || path.startsWith("minis://")) return null
                 return fail(localOnly("read_image", label, "It can read images under /var/minis on the phone, not files on the host."))

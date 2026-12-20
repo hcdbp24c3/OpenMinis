@@ -177,7 +177,7 @@ class EmptyTurnFallbackTest {
             "currentIdentity = providerIdentity(emptyNext.entryId)",
             "loopSystemPrompt = systemPromptFor(next, loopSystemPrompt)",
             "triedEntryIds.add(emptyNext.entryId)",
-            "fallbackReasons.add(\"⚠️ \${currentProvider.model.displayName}: \$reason\")",
+            "com.openminis.app.data.ModelFallbackPolicy.modelLabel(",
             "EmptyTurnFallback.trailReason(reasoningOnly, afterReminder = reminderAlreadySent)",
         )) assertTrue(line, sw.contains(line) || branch.contains(line))
         assertTrue(sw.indexOf("fallbackReasons.add(") < sw.indexOf("currentProvider = next"))

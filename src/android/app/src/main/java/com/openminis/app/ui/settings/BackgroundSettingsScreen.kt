@@ -183,6 +183,31 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
             )
             BgFooter(stringResource(R.string.settings_task_notifications_footer))
 
+            // [batch1-event-sounds] Per-event notification sound toggles.
+            Spacer(Modifier.size(8.dp))
+            BgSectionTitle(stringResource(R.string.event_sound_title))
+            for ((event, titleRes) in listOf(
+                com.openminis.app.notification.EventSounds.Event.DONE to R.string.event_sound_done,
+                com.openminis.app.notification.EventSounds.Event.WAITING to R.string.event_sound_waiting,
+                com.openminis.app.notification.EventSounds.Event.ERROR to R.string.event_sound_error,
+            )) {
+                var enabled by remember(event) {
+                    mutableStateOf(com.openminis.app.notification.EventSounds.isEnabled(context, event))
+                }
+                BgToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    iconColor = Color(0xFF007AFF),
+                    title = stringResource(titleRes),
+                    checked = enabled,
+                    onCheckedChange = { wanted ->
+                        enabled = wanted
+                        com.openminis.app.notification.EventSounds.setEnabled(context, event, wanted)
+                        if (wanted) com.openminis.app.notification.EventSounds.preview(context)
+                    },
+                )
+            }
+            BgFooter(stringResource(R.string.event_sound_footer))
+
             // T-bg-overlay phase 2: floating tool-status overlay toggle.
             // Tapping ON without SYSTEM_ALERT_WINDOW deep-links the user to
             // the system "Display over other apps" screen; canDrawOverlays

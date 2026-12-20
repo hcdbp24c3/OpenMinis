@@ -154,7 +154,7 @@ object VerificationRules {
      */
     fun classify(toolName: String, argsJson: String, success: Boolean, output: String, pending: Set<String>): Effect {
         when (toolName) {
-            "file_write", "file_edit" -> return if (success) Effect.CHANGE else Effect.NONE
+            "file_write", "file_edit", "apply_patch" -> return if (success) Effect.CHANGE else Effect.NONE
             "turn_changes" -> return if (success) Effect.CHECK else Effect.NONE
             // A page was loaded, a sub agent was asked, a background job was
             // started or read: the model is exercising something. Unknown

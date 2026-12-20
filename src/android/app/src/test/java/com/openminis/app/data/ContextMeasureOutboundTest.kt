@@ -372,7 +372,7 @@ class ContextMeasureOutboundTest {
 
         // A pinned model's overflow is recovered by compaction, never by
         // answering from another model (parity with iOS).
-        assertTrue(vm.contains("val shouldFallback = !isDirectEntryOverflow && (isRateLimit || is5xx || isFallbackableError ||"))
+        assertTrue(vm.contains("val shouldFallback = !isDirectEntryOverflow && fallbackDecision.shouldFallback"))
 
         // Same-session reload keeps learned (incl. overflow-raised) ratios.
         // (Behaviour: CompactionDecisionTest `revert keeps a ratio that exists only in memory`.)

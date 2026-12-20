@@ -354,6 +354,15 @@ fun ModelGroupsScreen(
             // — header + curated rows + add-row + footer all directly in
             // this LazyColumn so the rows can participate in the parent's
             // ReorderableLazyListState (T186 drag-to-reorder).
+            // [batch1-fallback] Explicit ordered fallback chain, above the
+            // agent-loop set: it is routing, like the groups.
+            item("fallback_chain_spacer") {
+                Spacer(modifier = Modifier.height(SectionDesign.SectionTopGap))
+            }
+            item("fallback_chain") {
+                ModelFallbackChainSection(config = config)
+            }
+
             agentLoopModelsSectionItems(
                 providerRepository = providerRepository,
                 config = config,

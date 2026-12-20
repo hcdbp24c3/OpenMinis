@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch1] apply_patch / chuỗi model dự phòng / duyệt thay đổi / âm thông báo. -->
+<resources>
+    <string name="fallback_chain_title">Chuỗi model dự phòng</string>
+    <string name="fallback_chain_empty">Chưa đặt chuỗi dự phòng. Dự phòng theo nhóm vẫn áp dụng.</string>
+    <string name="fallback_chain_footer">Thử theo đúng thứ tự này khi model hiện tại lỗi quota hoặc bị giới hạn tốc độ, provider trả 5xx, hết thời gian chờ, hoặc lỗi mạng. Lỗi do prompt, tool và lỗi bị huỷ không bao giờ chuyển model. Chuyển model chỉ gửi lại request tới provider: các tool đã chạy không bị chạy lại, kết quả của chúng vẫn nằm trong cuộc trò chuyện. Gỡ một model khỏi đây không bao giờ xoá chính model đó.</string>
+    <string name="fallback_chain_add">Thêm model</string>
+    <string name="fallback_chain_clear">Xoá chuỗi</string>
+    <string name="fallback_chain_pick_title">Thêm model dự phòng</string>
+    <string name="fallback_chain_search_hint">Tìm theo tên hoặc đúng Model ID</string>
+    <string name="fallback_chain_no_matches">Không có model nào khớp.</string>
+    <string name="fallback_chain_missing">Model không còn trong cấu hình</string>
+    <string name="fallback_chain_move_up">Đưa lên</string>
+    <string name="fallback_chain_move_down">Đưa xuống</string>
+    <string name="fallback_chain_remove">Gỡ khỏi chuỗi</string>
+    <string name="fallback_chain_position">Dự phòng %1$d</string>
+
+    <string name="walkthrough_title">Duyệt từng file</string>
+    <string name="walkthrough_list">Danh sách</string>
+    <string name="walkthrough_progress">File %1$d/%2$d · đã chấp nhận %3$d · đã hoàn tác %4$d</string>
+    <string name="walkthrough_previous">Trước</string>
+    <string name="walkthrough_next">Tiếp</string>
+    <string name="walkthrough_accept">Chấp nhận</string>
+    <string name="walkthrough_accepted">Đã chấp nhận</string>
+    <string name="walkthrough_reverted">Đã hoàn tác</string>
+    <string name="walkthrough_done">Đã duyệt hết: chấp nhận %1$d, hoàn tác %2$d.</string>
+    <string name="walkthrough_accept_note">Chấp nhận chỉ đánh dấu đã duyệt file này; nó không sửa file.</string>
+
+    <string name="event_sound_title">Âm thông báo</string>
+    <string name="event_sound_done">Phát âm khi tác vụ xong</string>
+    <string name="event_sound_waiting">Phát âm khi đang chờ bạn</string>
+    <string name="event_sound_error">Phát âm khi tác vụ lỗi</string>
+    <string name="event_sound_footer">Áp dụng cho thông báo nền. Tắt một mục thì thông báo đó được gửi im lặng; khi bật, cài đặt âm của kênh thông báo trong hệ thống vẫn áp dụng.</string>
+</resources>

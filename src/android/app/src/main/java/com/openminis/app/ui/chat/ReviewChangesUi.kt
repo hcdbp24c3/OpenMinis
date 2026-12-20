@@ -5,6 +5,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +31,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.stringResource
+import com.openminis.app.R
+import com.openminis.app.agent.ChangesWalkthrough
 import com.openminis.app.agent.ShadowGit
 import com.openminis.app.agent.UnifiedDiff
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +70,8 @@ internal fun TurnChangesDialog(sessionId: String, onDismiss: () -> Unit) {
     var noteOk by remember { mutableStateOf(true) }
     var wrap by remember { mutableStateOf(false) }
     var confirmRevertAll by remember { mutableStateOf(false) }
+    // [batch1-walkthrough] One-file-at-a-time review state; null = list mode.
+    var walk by remember { mutableStateOf<ChangesWalkthrough?>(null) }
     var confirmRevertPath by remember { mutableStateOf<String?>(null) }
 
     // Open/closed as the user left it; a file not in here follows the default.
@@ -162,7 +168,7 @@ internal fun TurnChangesDialog(sessionId: String, onDismiss: () -> Unit) {
                 modifier = Modifier.weight(1f),
                 action = { PanelButton("Try again", onSurface.copy(alpha = 0.8f)) { reload += 1 } },
             )
-            files.isEmpty() -> PanelMessage(
+            files.isEmpty() && walk == null -> PanelMessage(
                 title = "No changes in this turn",
                 body = "The project is as it was when the turn started.",
                 modifier = Modifier.weight(1f),
@@ -188,6 +194,13 @@ internal fun TurnChangesDialog(sessionId: String, onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PanelButton(if (wrap) "Wrap: on" else "Wrap: off", PlanAccent) { wrap = !wrap }
+                        PanelButton(
+                            if (walk == null) stringResource(R.string.walkthrough_title)
+                            else stringResource(R.string.walkthrough_list),
+                            PlanAccent,
+                        ) {
+                            walk = if (walk == null) ChangesWalkthrough.start(files.map { it.path }) else null
+                        }
                         PanelButton(if (anyOpen) "Collapse all" else "Expand all", onSurface.copy(alpha = 0.8f)) {
                             val open = !anyOpen
                             for (f in files) {
@@ -203,7 +216,25 @@ internal fun TurnChangesDialog(sessionId: String, onDismiss: () -> Unit) {
                     }
                 }
                 HorizontalDivider(color = palette.divider)
-                LazyColumn(
+                val walkState = walk
+                if (walkState != null) {
+                    WalkthroughBody(
+                        walk = walkState,
+                        files = files,
+                        diffOf = { diffOf(it) },
+                        fetching = fetching,
+                        fetchFailed = fetchFailed,
+                        onFetch = { fetch(it) },
+                        wrap = wrap,
+                        palette = palette,
+                        cell = cell,
+                        scrolls = scrolls,
+                        working = working || loading,
+                        onWalk = { walk = it },
+                        onRevert = { confirmRevertPath = it },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -357,6 +388,9 @@ internal fun TurnChangesDialog(sessionId: String, onDismiss: () -> Unit) {
                                 ShadowGit.FileRevert.FAILED -> "Could not revert $pendingRevertPath; nothing was confirmed changed."
                             }
                             noteOk = result == ShadowGit.FileRevert.REVERTED
+                            if (result == ShadowGit.FileRevert.REVERTED) {
+                                walk?.let { if (it.current == pendingRevertPath) walk = it.markCurrentReverted() }
+                            }
                             working = false
                             reload += 1
                         }
@@ -364,6 +398,146 @@ internal fun TurnChangesDialog(sessionId: String, onDismiss: () -> Unit) {
                 }) { Text("Revert file", color = RevertAccent) }
             },
             dismissButton = { TextButton(onClick = { confirmRevertPath = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * [batch1-walkthrough] One changed file at a time: progress, its diff,
+ * Previous/Next, Accept (mark reviewed, file untouched) and Revert (the
+ * caller's existing shadow-git per-file revert, with its confirmation).
+ * A reverted file leaves the live diff list; its slot here stays, marked,
+ * so the numbering never shifts mid-review.
+ */
+@Composable
+private fun WalkthroughBody(
+    walk: ChangesWalkthrough,
+    files: List<ShadowGit.ReviewFile>,
+    diffOf: (ShadowGit.ReviewFile) -> UnifiedDiff.FileDiff?,
+    fetching: Map<String, Boolean>,
+    fetchFailed: Map<String, Boolean>,
+    onFetch: (String) -> Unit,
+    wrap: Boolean,
+    palette: DiffPalette,
+    cell: androidx.compose.ui.unit.Dp,
+    scrolls: HashMap<String, ScrollState>,
+    working: Boolean,
+    onWalk: (ChangesWalkthrough) -> Unit,
+    onRevert: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentPath = walk.current
+    val file = files.firstOrNull { it.path == currentPath }
+    val diff = file?.let { diffOf(it) }
+    // A file past the capped patch loads its own diff when stepped to.
+    LaunchedEffect(currentPath, file?.path) {
+        if (file != null && file.diff == null && diffOf(file) == null) onFetch(file.path)
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = if (walk.isDone) {
+                stringResource(R.string.walkthrough_done, walk.accepted.size, walk.reverted.size)
+            } else {
+                stringResource(
+                    R.string.walkthrough_progress,
+                    walk.index + 1, walk.paths.size, walk.accepted.size, walk.reverted.size,
+                )
+            },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (currentPath == null) {
+            PanelNotice(stringResource(R.string.walkthrough_done, 0, 0), palette.muted)
+        } else if (file == null) {
+            // Reverted (or otherwise gone from the diff): keep the slot.
+            PanelNotice(
+                currentPath + " — " + stringResource(
+                    if (currentPath in walk.reverted) R.string.walkthrough_reverted
+                    else R.string.walkthrough_accepted,
+                ),
+                palette.muted,
+            )
+            Spacer(modifier = Modifier.weight(1f))
+        } else {
+            DiffFileHeader(
+                path = file.path,
+                badge = if (diff != null) UnifiedDiff.badge(diff) else if (file.binary) "B" else "M",
+                badgeDescription = if (diff != null) UnifiedDiff.statusWord(diff) else "changed",
+                added = file.added,
+                removed = file.removed,
+                expanded = true,
+                palette = palette,
+                onToggle = {},
+                trailing = {
+                    val mark = when (file.path) {
+                        in walk.accepted -> stringResource(R.string.walkthrough_accepted)
+                        in walk.reverted -> stringResource(R.string.walkthrough_reverted)
+                        else -> null
+                    }
+                    if (mark != null) Text(mark, color = palette.addFg, fontSize = 12.sp)
+                },
+            )
+            LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (diff != null) {
+                    val scroll = scrolls.getOrPut(file.path) { ScrollState(0) }
+                    diffRows("walk:" + file.path, diff, wrap, palette, cell, scroll)
+                }
+                if (diff == null || (diff.incomplete && fetching[file.path] != true)) {
+                    item(key = "walk-more:" + file.path, contentType = "notice") {
+                        when {
+                            fetching[file.path] == true ->
+                                PanelNotice("Loading this file's diff…", palette.muted)
+                            fetchFailed[file.path] == true -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                PanelNotice("Could not load this file's diff.", RevertAccent, Modifier.weight(1f))
+                                TextButton(onClick = { onFetch(file.path) }) { Text("Retry", fontSize = 12.sp) }
+                            }
+                            diff == null -> Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            ) {
+                                PanelButton("Load this file's full diff", PlanAccent) { onFetch(file.path) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = palette.divider)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PanelButton(
+                stringResource(R.string.walkthrough_previous),
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                enabled = walk.canPrevious && !working,
+            ) { onWalk(walk.previous()) }
+            PanelButton(
+                stringResource(R.string.walkthrough_accept),
+                palette.addFg,
+                enabled = currentPath != null && currentPath !in walk.reverted && !working,
+            ) { onWalk(walk.acceptCurrent()) }
+            PanelButton(
+                "Revert",
+                RevertAccent,
+                enabled = file != null && !working,
+            ) { currentPath?.let(onRevert) }
+            PanelButton(
+                stringResource(R.string.walkthrough_next),
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                enabled = walk.canNext && !working,
+            ) { onWalk(walk.next()) }
+        }
+        Text(
+            text = stringResource(R.string.walkthrough_accept_note),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            color = palette.muted,
+            fontSize = 11.sp,
         )
     }
 }

@@ -42,7 +42,7 @@ object SandboxFileChanges {
     val version: StateFlow<Long> = _version.asStateFlow()
 
     /** Tools whose completion may have changed sandbox files. */
-    val WRITING_TOOLS = setOf("file_write", "file_edit", "shell_execute")
+    val WRITING_TOOLS = setOf("file_write", "file_edit", "apply_patch", "shell_execute")
 
     fun toolFinished(toolName: String) {
         if (toolName in WRITING_TOOLS) _version.update { it + 1 }

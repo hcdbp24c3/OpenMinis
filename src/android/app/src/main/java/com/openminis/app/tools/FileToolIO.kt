@@ -303,6 +303,19 @@ internal object FileToolIO {
         }
 
     /**
+     * [batch1-apply-patch] Hold several files' turns at once, in sorted key
+     * order so two multi-file writers cannot deadlock (a single-file writer
+     * never waits for a second key, so it cannot form a cycle either).
+     */
+    fun <T> withPathLocks(files: List<File>, operation: String, timeoutMs: Long = IO_TIMEOUT_MS, body: () -> T): T {
+        val unique = files.distinctBy { lockKey(it) }.sortedBy { lockKey(it) }
+        fun hold(index: Int): T =
+            if (index >= unique.size) body()
+            else withPathLock(unique[index], operation, timeoutMs) { hold(index + 1) }
+        return hold(0)
+    }
+
+    /**
      * One key per host file however its path is spelled: `./`, `..`,
      * symlinks, and the Unicode form and letter case of the name. A file not
      * created yet resolves through its nearest existing ancestor. Folding

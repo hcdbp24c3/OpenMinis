@@ -79,6 +79,8 @@ object AgentTools {
         add(FileReadTool.definition())
         add(FileWriteTool.definition())
         add(FileEditTool.definition())
+        // [batch1-apply-patch] Atomic multi-file patch.
+        add(ApplyPatchTool.definition())
         // [T-coding-m2-undo] Takes back the last file_write / file_edit change.
         add(FileUndoTool.definition())
         // [T-coding-m2-todo] The task list shown above the composer.

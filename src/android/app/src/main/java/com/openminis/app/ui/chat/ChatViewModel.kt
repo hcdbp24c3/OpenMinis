@@ -5200,11 +5200,13 @@ class ChatViewModel(
                             throw ce
                         } catch (e: Exception) {
                             val actual = unwrapFlowException(e)
-                            val err = actual as? com.openminis.app.data.model.LLMError
-                            val worthSwitching = err?.isFallbackable == true ||
-                                err?.isHttpServerError == true ||
-                                actual is com.openminis.app.data.model.LLMError.RateLimited ||
-                                strategy == com.openminis.app.data.model.FallbackStrategy.always
+                            // [batch1-fallback] One classifier for compact
+                            // and the agent loop (ModelFallbackPolicy).
+                            val worthSwitching = com.openminis.app.data.ModelFallbackPolicy.classify(
+                                actual,
+                                explicitChain = com.openminis.app.data.ModelFallbackChain.isConfigured(context),
+                                strategyAlways = strategy == com.openminis.app.data.model.FallbackStrategy.always,
+                            ).shouldFallback
                             val next = if (!worthSwitching) null else {
                                 buildFallbackProviders(
                                     currentProvider ?: throw e,
@@ -8824,9 +8826,14 @@ class ChatViewModel(
             if (isRealModelChange) _fallbackTrigger.value++
             // Persist the fallback model so re-entering the session starts from here
             val groupId = _selectedGroupId.value
-            if (groupId != null && newEntry != null) {
-                persistBinding("""{"type":"group","groupId":"$groupId","lastEntryId":"${newEntry.id}"}""")
-            } else if (newEntry != null) {
+            // [batch1-fallback] A chain entry outside the selected group
+            // must not rewrite the group binding: the group stays the
+            // session's home and the chain member serves this run.
+            val inGroup = groupId != null && newEntry != null &&
+                providerRepository.group(groupId)?.memberEntryIds?.contains(newEntry.id) == true
+            if (inGroup) {
+                persistBinding("""{"type":"group","groupId":"$groupId","lastEntryId":"${newEntry!!.id}"}""")
+            } else if (groupId == null && newEntry != null) {
                 persistBinding("""{"type":"entry","entryId":"${newEntry.id}"}""")
             }
         }
@@ -8834,6 +8841,11 @@ class ChatViewModel(
     }
 
     private fun buildFallbackProviders(primaryProvider: LLMProvider): List<FallbackCandidate> {
+        // [batch1-fallback] The user's explicit ordered chain wins over
+        // group routing: it is the order they configured in Settings, so
+        // nothing is appended behind it and no group member jumps the queue.
+        val chain = com.openminis.app.data.ModelFallbackChain.load(context)
+        if (chain.isNotEmpty()) return explicitChainCandidates(chain)
         // [T-android-compact-fallback] A session bound to a SINGLE entry (no
         // group) used to return an empty chain here, so "my model ran out of
         // quota" had no recovery at all — which is the exact situation users
@@ -8895,6 +8907,57 @@ class ChatViewModel(
             instanceLabel = instance?.label?.ifEmpty { null } ?: entry.model.provider,
             modelName = entry.model.displayName,
         )
+    }
+
+    /**
+     * [batch1-fallback] Candidates from the explicit chain, in chain order.
+     * The current entry is skipped (it just failed); a hidden entry the user
+     * deliberately chained is honoured, but a disabled instance or one with
+     * no credential cannot run and is skipped like a group member. Exact
+     * model ids ride along untouched on each entry.
+     */
+    private fun explicitChainCandidates(chain: List<String>): List<FallbackCandidate> {
+        val config = providerRepository.config.value
+        val activeEntry = _activeEntryId.value
+        val out = mutableListOf<FallbackCandidate>()
+        for (entryId in chain) {
+            if (entryId == activeEntry) continue
+            val entry = config.modelEntries.find { it.id == entryId } ?: continue
+            val instance = config.instances.find { it.id == entry.providerInstanceId } ?: continue
+            if (!instance.isEnabled) continue
+            if (!providerRepository.hasAnyCredential(instance)) continue
+            val apiKey = providerRepository.usableApiKey(instance) ?: ""
+            val provider = try {
+                ProviderFactory.create(instance, apiKey, entry.model, context, sessionId = activeSessionId, overrides = entry.overrides)
+            } catch (_: Exception) { continue }
+            out.add(FallbackCandidate(provider = provider, entryId = entry.id))
+        }
+        return out
+    }
+
+    /** [batch1-fallback] Chain rows that could not be tried, with reasons (exhaustion trail). */
+    private fun unavailableChainMembers(): List<String> {
+        val chain = com.openminis.app.data.ModelFallbackChain.load(context)
+        if (chain.isEmpty()) return unavailableGroupMembers()
+        val config = providerRepository.config.value
+        val out = mutableListOf<String>()
+        for (entryId in chain) {
+            val entry = config.modelEntries.find { it.id == entryId }
+            if (entry == null) {
+                out.add("⚠️ fallback chain entry $entryId: model no longer configured")
+                continue
+            }
+            val instance = config.instances.find { it.id == entry.providerInstanceId }
+            val label = instance?.label?.ifEmpty { entry.model.provider } ?: entry.model.provider
+            val reason = when {
+                instance == null -> "Provider removed"
+                !instance.isEnabled -> "Disabled"
+                !providerRepository.hasAnyCredential(instance) -> "Not logged in"
+                else -> continue
+            }
+            out.add("⚠️ ${com.openminis.app.data.ModelFallbackPolicy.modelLabel(entry.model.displayName, entry.model.id)} ($label): $reason")
+        }
+        return out
     }
 
     private fun unavailableGroupMembers(): List<String> {
@@ -8992,9 +9055,13 @@ class ChatViewModel(
                 _providerName.value = inst.label.ifEmpty { newEntry.model.provider }
             }
             val gid = _selectedGroupId.value
-            if (gid != null) {
+            // [batch1-fallback] Same rule as adoptLoopFallbackBinding: a
+            // chain entry outside the group does not rewrite its binding.
+            val inGroup = gid != null &&
+                providerRepository.group(gid)?.memberEntryIds?.contains(newEntry.id) == true
+            if (inGroup) {
                 persistBinding("""{"type":"group","groupId":"$gid","lastEntryId":"${newEntry.id}"}""")
-            } else {
+            } else if (gid == null) {
                 persistBinding("""{"type":"entry","entryId":"${newEntry.id}"}""")
             }
         }
@@ -13728,7 +13795,7 @@ class ChatViewModel(
                             // gate eventually opens — or ToolCallComplete force-flushes —
                             // the latest accumulated args are pushed.
                             val toolName = prev.toolName
-                            val isHeavyFileTool = toolName == "file_write" || toolName == "file_edit"
+                            val isHeavyFileTool = toolName == "file_write" || toolName == "file_edit" || toolName == "apply_patch"
                             val gateMs = if (isHeavyFileTool) 1_000L else 200L
                             val nowMs = System.currentTimeMillis()
                             val lastTs = if (isHeavyFileTool) lastFileToolInputMs else lastOtherToolInputMs
@@ -13947,39 +14014,11 @@ class ChatViewModel(
                             AppLogger.info(TAG_STREAM, "[subagent_stall] count=$helperStallCount seconds=$helperStallSeconds")
                         }
                     }
-                    val isRateLimit = actual is com.openminis.app.data.model.LLMError.RateLimited
-                    // [T-android-503-fallback] A confirmed HTTP 5xx, taken from
-                    // the structured status the provider mappers now attach.
-                    //
-                    // This used to be `ProviderError && detail matches [5][0-9]{2}`,
-                    // which was wrong in both directions. It missed the common
-                    // case: every provider maps 500/502/503/504/529 to
-                    // TransientError, so an ordinary 503 (including the
-                    // `no_available_workers` / circuit-breaker-open bodies users
-                    // reported) was never 5xx here — under the `default` strategy
-                    // it exhausted the same-model retries and then threw instead
-                    // of moving to the next model in the group, contradicting the
-                    // group setting's own description. And it over-matched: the
-                    // unanchored regex read any three digits starting with 5,
-                    // so a "5000 tokens" message counted as a server error.
-                    //
-                    // Deliberately NOT `actual is TransientError`: local failures
-                    // (dead network, TTFB timeout, empty stream) map to
-                    // TransientError with no status, and switching models cannot
-                    // help those.
-                    val is5xx = (actual as? com.openminis.app.data.model.LLMError)
-                        ?.isHttpServerError == true
-                    // Auto-retry on transient network/5xx/transient errors on the SAME provider
-                    // before considering a fallback (mirrors iOS streamWithAutoRetry).
-                    // Rate limits are provider-level signals that should trigger fallback immediately,
-                    // not retry on the same provider.
-                    // [T-android-503-fallback] Retry membership is unchanged by
-                    // the is5xx rewrite above. It stays keyed on the error CLASS
-                    // so a 5xx the provider already judged permanent for this
-                    // model (OpenAI maps 503 + `no_available_providers` /
-                    // `model_not_found` to ProviderError) keeps falling back
-                    // immediately rather than newly sitting through three
-                    // same-model retries that its own body says are pointless.
+                    // [batch1-fallback] Whether this failure may switch
+                    // models is decided below by ModelFallbackPolicy (the
+                    // structured 5xx status on LLMError, never a substring
+                    // of the message). Same-model retries come first for
+                    // transient errors; rate limits fall back immediately.
                     val isTransient = actual is com.openminis.app.data.model.LLMError.NetworkError ||
                         actual is com.openminis.app.data.model.LLMError.TransientError
                     if (isTransient && retryAttempt < AUTO_RETRY_DELAYS_SEC.size) {
@@ -14112,12 +14151,11 @@ class ChatViewModel(
                     // makes the intent explicit and avoids a one-frame
                     // flash of the stale banner.
                     withContext(Dispatchers.Main) { clearInlineError() }
-                    // [T-android-fallback-providererror] `isFallbackable` was
-                    // defined on LLMError but had ZERO call sites — the whole
-                    // classifier was dead code, so a ProviderError (the shape a
-                    // 400 / 404 / permanent-4xx arrives in) could never move to
-                    // the next model in the group. Wiring it in is what makes
-                    // mid-stream 400/401/429 failures fall back at all.
+                    // [batch1-fallback] ModelFallbackPolicy (below) decides:
+                    // a ProviderError that is really this model/endpoint
+                    // refusing (401/403/404/429/5xx, quota) moves to the next
+                    // model; a prompt-shaped 400/413/422 does not, because the
+                    // next model would be sent the same refused request.
                     //
                     // InvalidApiKey is deliberately INCLUDED rather than split
                     // out. The intuition "auth is the user's problem, switching
@@ -14239,8 +14277,20 @@ class ChatViewModel(
                         )
                         // Fall through: the user still gets the real reason.
                     }
-                    val isFallbackableError =
-                        (actual as? com.openminis.app.data.model.LLMError)?.isFallbackable == true
+                    // [batch1-fallback] Classification lives in
+                    // ModelFallbackPolicy: quota/rate-limit, 5xx and
+                    // auth/model-unavailable always switch; timeout/network
+                    // switch when the user configured an explicit chain (or
+                    // the group strategy is "always"); prompt/user errors
+                    // and cancellation never do. The retry is of this
+                    // provider request only — earlier tool calls are in
+                    // history as results and are not replayed.
+                    val explicitChain = com.openminis.app.data.ModelFallbackChain.isConfigured(context)
+                    val fallbackDecision = com.openminis.app.data.ModelFallbackPolicy.classify(
+                        actual,
+                        explicitChain = explicitChain,
+                        strategyAlways = loopFallbackStrategy == com.openminis.app.data.model.FallbackStrategy.always,
+                    )
                     // [T-ctx-overflow-no-cross-fallback] A context-length rejection
                     // on a session pinned to ONE model is not a reason to answer
                     // from a different one. directEntryFallbackCandidates would
@@ -14254,8 +14304,7 @@ class ChatViewModel(
                     // group, as on iOS; other errors are unaffected.
                     val isDirectEntryOverflow = _selectedGroupId.value == null &&
                         ContextOverflowGuard.isContextOverflow(overflowErr?.httpStatus, overflowErr?.detail)
-                    val shouldFallback = !isDirectEntryOverflow && (isRateLimit || is5xx || isFallbackableError ||
-                        loopFallbackStrategy == com.openminis.app.data.model.FallbackStrategy.always)
+                    val shouldFallback = !isDirectEntryOverflow && fallbackDecision.shouldFallback
                     // [T-android-fallback-chain-refill] Rebuild from the live
                     // group, excluding everything already tried in this streak,
                     // instead of popping a queue that can only shrink. The
@@ -14276,7 +14325,7 @@ class ChatViewModel(
                     val limited = (actual as? com.openminis.app.data.model.LLMError.RateLimited)?.withCause(retryCause)
                     val limitedWait = limited?.sameModelRetryDelaySec
                     val sameModelFirst = limited != null && limitedWait != null && !rateLimitRetried &&
-                        _selectedGroupId.value == null
+                        _selectedGroupId.value == null && !explicitChain
                     val nextCandidate = if (!shouldFallback || sameModelFirst) {
                         null
                     } else {
@@ -14310,9 +14359,9 @@ class ChatViewModel(
                     }
                     if (next != null && nextCandidate != null) {
                         val reason = when {
-                            isRateLimit -> "Rate limited"
-                            actual is com.openminis.app.data.model.LLMError.ProviderError -> actual.detail
-                            else -> actual.message ?: "Error"
+                            actual is com.openminis.app.data.model.LLMError.ProviderError ->
+                                fallbackDecision.reason + ": " + actual.detail.take(160)
+                            else -> fallbackDecision.reason
                         }
                         // [T-android-model-indicator-flash-on-endpoint-retry]
                         // Same-model recovery is a TRANSPARENT retry, not a real
@@ -14326,7 +14375,11 @@ class ChatViewModel(
                         // resolved modelId ACTUALLY changes; an endpoint/instance-
                         // only change must not surface to the UI.
                         val isRealModelChange = next.model.id != currentProvider.model.id
-                        fallbackReasons.add("⚠️ ${currentProvider.model.displayName}: $reason")
+                        fallbackReasons.add(
+                            "⚠️ " + com.openminis.app.data.ModelFallbackPolicy.modelLabel(
+                                currentProvider.model.displayName, currentProvider.model.id,
+                            ) + ": $reason",
+                        )
                         Log.i(TAG, "🔀 $reason on ${currentProvider.model.displayName}, switching to ${next.model.displayName} (realModelChange=$isRealModelChange)")
                         currentProvider = next
                         currentIdentity = providerIdentity(nextCandidate.entryId)
@@ -14348,7 +14401,10 @@ class ChatViewModel(
                         if (adoptLoopFallbackBinding(nextCandidate, classProviderAtSend, isRealModelChange)) {
                             classProviderAtSend = next
                         }
-                        val infoText = fallbackReasons.joinToString("\n") + "\n🔄 Switched to ${currentProvider.model.displayName}"
+                        val infoText = fallbackReasons.joinToString("\n") + "\n🔄 Switched to " +
+                            com.openminis.app.data.ModelFallbackPolicy.modelLabel(
+                                currentProvider.model.displayName, currentProvider.model.id,
+                            )
                         // [FIX-261114-47] The stream goes on inside this turn,
                         // so the turn's start moves with the blocks.
                         turnStartBlockIndex = FallbackNoticeBlocks.put(allToolBlocks, turnStartBlockIndex, AssistantBlock(
@@ -14451,7 +14507,7 @@ class ChatViewModel(
                         // on it threw away the user's history for a failure it
                         // could not fix. Exhaustion now surfaces the errors.
                         if (shouldFallback) {
-                            val skipped = unavailableGroupMembers()
+                            val skipped = unavailableChainMembers()
                             if (fallbackReasons.isNotEmpty() || skipped.isNotEmpty()) {
                                 val trail = (fallbackReasons + skipped).joinToString("\n")
                                 val finalDesc = finalError.message ?: finalError.toString()
@@ -14885,7 +14941,11 @@ class ChatViewModel(
                         val reasoningOnly = !turnReasoningContent.isNullOrEmpty() || turnThinking.isNotEmpty()
                         val reason = EmptyTurnFallback.trailReason(reasoningOnly, afterReminder = reminderAlreadySent)
                         val isRealModelChange = next.model.id != currentProvider.model.id
-                        fallbackReasons.add("⚠️ ${currentProvider.model.displayName}: $reason")
+                        fallbackReasons.add(
+                            "⚠️ " + com.openminis.app.data.ModelFallbackPolicy.modelLabel(
+                                currentProvider.model.displayName, currentProvider.model.id,
+                            ) + ": $reason",
+                        )
                         AppLogger.warning(
                             TAG_STREAM,
                             "🔀 empty turn on ${currentProvider.model.displayName}, switching to ${next.model.displayName} " +
@@ -14900,7 +14960,10 @@ class ChatViewModel(
                         if (adoptLoopFallbackBinding(emptyNext, classProviderAtSend, isRealModelChange)) {
                             classProviderAtSend = next
                         }
-                        val infoText = fallbackReasons.joinToString("\n") + "\n🔄 Switched to ${next.model.displayName}"
+                        val infoText = fallbackReasons.joinToString("\n") + "\n🔄 Switched to " +
+                            com.openminis.app.data.ModelFallbackPolicy.modelLabel(
+                                next.model.displayName, next.model.id,
+                            )
                         // [FIX-261115-10] The same helper as the error path. Its
                         // result is not needed: the next iteration takes the
                         // turn's start from the list again.
@@ -15288,7 +15351,7 @@ class ChatViewModel(
                         // partial artifact is silent corruption of user data and is worse
                         // than no write at all; read-only and shell tools keep the
                         // repair-and-run behaviour. Mirrors iOS ConcurrentTools.
-                        if (truncationRepairTag != null && (name == "file_write" || name == "file_edit")) {
+                        if (truncationRepairTag != null && com.openminis.app.provider.ToolArgTruncation.isWriteTool(name)) {
                             val path = args.optString("path", "").ifBlank { args.optString("file_path", "") }
                             AppLogger.warning(
                                 "ToolPreflight",
@@ -16107,6 +16170,13 @@ class ChatViewModel(
                 if (it.success) maybeReloadSkillsForPath(argsJson)
                 com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
             }
+            // [batch1-apply-patch] Atomic multi-file patch; plan mode, hooks
+            // and the placeholder gate above already applied to it.
+            com.openminis.app.tools.ApplyPatchTool.NAME ->
+                com.openminis.app.tools.ApplyPatchTool.execute(argsJson, fsSessionId, context).also {
+                    if (it.success) skillRepository?.requestReload("apply_patch")
+                    com.openminis.app.sandbox.SandboxFileChanges.toolFinished(name)
+                }
             // [T-coding-m2-undo] Restores the copy FileJournal kept before the
             // last file_write / file_edit. Same session dir as those two tools.
             com.openminis.app.tools.FileUndoTool.NAME ->
@@ -21590,6 +21660,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         "file_read" -> "Read File"
         "file_write" -> "Write File"
         "file_edit" -> "Edit File"
+        "apply_patch" -> "Apply Patch"
         "file_undo" -> "Undo File Change"
         "todo_write" -> "Update Tasks"
         "turn_changes" -> "Review Changes"

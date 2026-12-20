@@ -26,17 +26,15 @@ import org.junit.Test
  */
 class CompactFallbackDecisionTest {
 
-    /** Mirrors the worth-switching test in the compact loop. */
+    /** The compact loop's worth-switching test: ModelFallbackPolicy itself. */
     private fun worthSwitching(
         error: Throwable,
         strategy: FallbackStrategy = FallbackStrategy.default,
-    ): Boolean {
-        val err = error as? LLMError
-        return err?.isFallbackable == true ||
-            err?.isHttpServerError == true ||
-            error is LLMError.RateLimited ||
-            strategy == FallbackStrategy.always
-    }
+    ): Boolean = ModelFallbackPolicy.classify(
+        error,
+        explicitChain = false,
+        strategyAlways = strategy == FallbackStrategy.always,
+    ).shouldFallback
 
     @Test
     fun `quota and auth failures switch models`() {

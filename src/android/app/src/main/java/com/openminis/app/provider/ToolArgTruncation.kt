@@ -29,7 +29,7 @@ object ToolArgTruncation {
     /** Shown on the tool block when a call is refused for this reason. */
     const val UI_MESSAGE = "Blocked: arguments were cut off by the output token limit"
 
-    fun isWriteTool(name: String): Boolean = name == "file_write" || name == "file_edit"
+    fun isWriteTool(name: String): Boolean = name == "file_write" || name == "file_edit" || name == "apply_patch"
 
     /**
      * The model-facing error for a call that failed preflight, when the
@@ -105,6 +105,9 @@ object ToolArgTruncation {
                 "Make smaller edits: replace one short old_string / new_string region per call, or " +
                 "write large new sections with file_write and append=true, or apply the change with " +
                 "a short script run with shell_execute."
+        "apply_patch" ->
+            "Do NOT retry the same oversized patch - it will be cut off at the same place. " +
+                "Split it into several smaller patches, each touching fewer files or hunks."
         else ->
             "Do NOT retry the same oversized call - it will be cut off at the same place. Shorten " +
                 "or split the arguments so each call fits within the output token limit (for long " +

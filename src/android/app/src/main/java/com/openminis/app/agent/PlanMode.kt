@@ -22,7 +22,7 @@ object PlanMode {
     const val PREFS = "session_plan_mode"
 
     /** Tools that change files; hidden and refused while planning. */
-    val WRITE_TOOLS: Set<String> = setOf("file_write", "file_edit", "file_undo")
+    val WRITE_TOOLS: Set<String> = setOf("file_write", "file_edit", "apply_patch", "file_undo")
 
     const val PROMPT_FRAGMENT =
         "- Plan mode is ON. You may read and investigate, but you cannot change anything: the file-writing tools " +

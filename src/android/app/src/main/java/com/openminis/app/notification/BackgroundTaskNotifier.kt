@@ -125,14 +125,20 @@ class BackgroundTaskNotifier(
                 val taskId = ScheduledRunNotification.taskIdOpeningTurn { offset ->
                     chatRepository.dao.messageHeadNewestFirst(sessionId, offset)
                 }
-                postNotification(sessionId, title, body, ScheduledRunNotification.tag(taskId))
+                postNotification(sessionId, title, body, ScheduledRunNotification.tag(taskId), outcome)
             } catch (t: Throwable) {
                 AppLogger.warning(TAG, "notifyTaskCompleted failed: ${t.message}")
             }
         }
     }
 
-    private fun postNotification(sessionId: String, title: String, body: String, tag: String? = null) {
+    private fun postNotification(
+        sessionId: String,
+        title: String,
+        body: String,
+        tag: String? = null,
+        outcome: BackgroundTurnOutcome = BackgroundTurnOutcome.COMPLETED,
+    ) {
         // At post time, not only init: re-words the channel if the app
         // language changed since this notifier was constructed.
         NotificationChannels.ensure(context, CHANNEL_ID)
@@ -171,6 +177,8 @@ class BackgroundTaskNotifier(
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+            // [batch1-event-sounds] Done/waiting/error sound toggles.
+            .setSilent(EventSounds.isSilent(context, EventSounds.eventFor(outcome)))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()

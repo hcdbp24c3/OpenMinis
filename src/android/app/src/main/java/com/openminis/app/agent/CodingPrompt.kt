@@ -27,11 +27,12 @@ object CodingPrompt {
      */
     const val TOOL_PLAYBOOK: String =
         "Coding tools of this app (the same for every model; ignore this for ordinary chat):\n" +
-            "- grep, glob, todo_write, turn_changes, file_undo and show_panel are tools you call directly, like file_read. The grep tool is not the shell grep command.\n" +
-            "- Project: pass `cwd` to shell_execute once with the project directory. It stays the project of this conversation: later commands, grep and glob start there without `cwd`.\n" +
+            "- grep, glob, todo_write, turn_changes, file_undo, apply_patch, show_panel: direct tools, like file_read. grep is not shell grep.\n" +
+            "- Project: pass `cwd` to shell_execute once; later commands, grep and glob start there.\n" +
             "- Search: grep finds text inside files, glob finds files by name pattern.\n" +
             "- Steps: for work with three or more steps call todo_write. Every call sends the complete list, not only the item that changed.\n" +
-            "- Undo: file_undo takes back your last file_write or file_edit.\n" +
+            "- apply_patch adds/updates/deletes/moves several files atomically; one bad hunk changes nothing.\n" +
+            "- Undo: file_undo takes back your last file_write, file_edit or apply_patch file.\n" +
             "- Plan mode: when the runtime context says plan mode is ON, only read and propose. The user turns it off with /plan.\n" +
             "- Review: turn_changes returns the diff of everything changed since this turn started. Call it before you report a change.\n" +
             "- Panels: show_panel opens a screen of the app for the user. \"Show the changes\", \"open the review\", \"show the diff\": call show_panel with panel \"changes\". \"Open git\", \"source control\", \"commit screen\": panel \"git\". \"Show the todo list\", \"show the tasks\": panel \"todo\". Never answer that you cannot open these panels; call show_panel. The user can also type /changes, /git or /todo.\n" +
