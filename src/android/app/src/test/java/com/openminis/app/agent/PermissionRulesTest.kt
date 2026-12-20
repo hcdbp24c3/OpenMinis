@@ -37,9 +37,14 @@ class PermissionRulesTest {
             Preset.CUSTOM,
             PermissionRules.effectivePreset(Preset.TRUSTED, false, true, true),
         )
-        // Never applied a preset: historical defaults are balanced.
+        // [audit-p0a] Never applied a preset: the defaults are balanced,
+        // network prompt included. Network-off is custom, not balanced.
         assertEquals(
             Preset.BALANCED,
+            PermissionRules.effectivePreset(null, true, false, true),
+        )
+        assertEquals(
+            Preset.CUSTOM,
             PermissionRules.effectivePreset(null, true, false, false),
         )
     }
@@ -145,12 +150,19 @@ class PermissionRulesTest {
     fun `session remembers validate and revoke`() {
         val sid = "test-session-perm"
         PermissionRules.clearSessionGrants(sid)
-        PermissionRules.addSessionGrant(sid, "./gradlew test")
-        PermissionRules.addSessionGrant(sid, "rm -rf") // never grantable
-        assertEquals(listOf("./gradlew test"), PermissionRules.sessionGrantsFor(sid))
-        assertTrue(ShellGrants.isCovered("./gradlew test --tests Foo", PermissionRules.sessionGrantsFor(sid)))
-        PermissionRules.removeSessionGrant(sid, "./gradlew test")
-        assertTrue(PermissionRules.sessionGrantsFor(sid).isEmpty())
+        PermissionRules.addSessionGrant(sid, "/root/app", "./gradlew test")
+        PermissionRules.addSessionGrant(sid, "/root/app", "rm -rf") // never grantable
+        assertEquals(listOf("./gradlew test"), PermissionRules.sessionGrantsFor(sid, "/root/app"))
+        assertTrue(
+            ShellGrants.isCovered(
+                "./gradlew test --tests Foo",
+                PermissionRules.sessionGrantsFor(sid, "/root/app"),
+            ),
+        )
+        PermissionRules.removeSessionGrant(
+            PermissionRules.sessionKey(sid, "/root/app"), "./gradlew test",
+        )
+        assertTrue(PermissionRules.sessionGrantsFor(sid, "/root/app").isEmpty())
     }
 
     @Test
