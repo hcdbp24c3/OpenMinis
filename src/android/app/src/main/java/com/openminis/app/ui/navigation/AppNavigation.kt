@@ -3,8 +3,6 @@ package com.openminis.app.ui.navigation
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.unit.dp
@@ -627,11 +625,11 @@ fun AppNavigation(
         //     exit overlapping 300ms enter), short enough that a rapid second
         //     tap still lands on the next destination once safeNavigate's
         //     RESUMED guard releases
-        //   - the small slide distance (~SlideDirection default ≈ container
-        //     width ÷ N — Compose's slideIntoContainer already picks a
-        //     subtle distance) plus fade reads as a single coordinated
-        //     motion rather than a hard cut, matching Settings/Files in
-        //     Material You system apps.
+        //   - slide ONLY, no fade: both destinations are opaque, so the
+        //     entering screen covers the leaving one as it slides. Fading
+        //     both made the two screens blend mid-transition — chat-list
+        //     rows ghosted through the chat (and vice versa) while the
+        //     agent was running, which read as double-rendered text.
         // RESUMED guard via safeNavigate + the colorScheme.background
         // modifier above (T333) still defend against rapid-tap white
         // flashes; the slightly longer enter spec (300ms vs 220ms) is
@@ -640,25 +638,25 @@ fun AppNavigation(
             slideIntoContainer(
                 AnimatedContentTransitionScope.SlideDirection.Start,
                 animationSpec = tween(300, easing = EmphasizedDecelerate),
-            ) + fadeIn(animationSpec = tween(300, easing = EmphasizedDecelerate))
+            )
         },
         exitTransition = {
             slideOutOfContainer(
                 AnimatedContentTransitionScope.SlideDirection.Start,
                 animationSpec = tween(200, easing = EmphasizedAccelerate),
-            ) + fadeOut(animationSpec = tween(200, easing = EmphasizedAccelerate))
+            )
         },
         popEnterTransition = {
             slideIntoContainer(
                 AnimatedContentTransitionScope.SlideDirection.End,
                 animationSpec = tween(300, easing = EmphasizedDecelerate),
-            ) + fadeIn(animationSpec = tween(300, easing = EmphasizedDecelerate))
+            )
         },
         popExitTransition = {
             slideOutOfContainer(
                 AnimatedContentTransitionScope.SlideDirection.End,
                 animationSpec = tween(200, easing = EmphasizedAccelerate),
-            ) + fadeOut(animationSpec = tween(200, easing = EmphasizedAccelerate))
+            )
         },
     ) {
         // [T-android-tablet-split] SESSION_LIST and CHAT both render the same

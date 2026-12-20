@@ -27,6 +27,7 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.currentWindowSize
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.VerticalDivider
@@ -632,6 +633,10 @@ fun ChatSplitScaffold(
     Box(
         Modifier
             .fillMaxSize()
+            // Opaque floor: pane transitions compose both panes; without
+            // this the leaving pane's text shows through transparent
+            // regions of the entering pane (ghost/double-rendered rows).
+            .background(MaterialTheme.colorScheme.background)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (!event.isCtrlPressed && !event.isMetaPressed) return@onPreviewKeyEvent false
@@ -646,7 +651,8 @@ fun ChatSplitScaffold(
         navigator = navigator,
         listPane = {
             AnimatedPane(
-                modifier = if (twoPane) Modifier.width(effectiveListWidth) else Modifier,
+                modifier = (if (twoPane) Modifier.width(effectiveListWidth) else Modifier)
+                    .background(MaterialTheme.colorScheme.background),
             ) {
                 listPane(
                     // Only reflect a selection when both panes are visible.
@@ -701,7 +707,9 @@ fun ChatSplitScaffold(
             }
         },
         detailPane = {
-            AnimatedPane {
+            AnimatedPane(
+                modifier = Modifier.background(MaterialTheme.colorScheme.background),
+            ) {
                 // [T-android-tablet-split-gutters] Divider on the detail pane's
                 // leading edge. The two panes differ only by background colour
                 // (#F2F2F7 vs #FFFFFF) and sat pixel-adjacent with no seam, so

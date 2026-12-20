@@ -6393,6 +6393,19 @@ fun ChatScreen(
                     .onGloballyPositioned { composerWidthPx = it.size.width }
                     // [FEAT-261111-08] Floating icons stay above the composer.
                     .floatingObstacle("composer", FloatingObstacleRegistry.Kind.BOTTOM)
+                    // Opaque scrim behind the status bars (todo / review /
+                    // plan / jobs) and composer: the message list scrolls
+                    // behind this column, and its text showed through the
+                    // gaps between the glass bars, overlapping their labels.
+                    // Gradient only at the very top edge so the column still
+                    // meets the conversation softly.
+                    .background(
+                        Brush.verticalGradient(
+                            0f to ChatColors.background.copy(alpha = 0f),
+                            0.12f to ChatColors.background.copy(alpha = 0.94f),
+                            1f to ChatColors.background,
+                        ),
+                    )
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp)
                     .padding(top = 2.dp, bottom = 8.dp)
