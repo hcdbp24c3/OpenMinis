@@ -238,7 +238,7 @@ class SecureVaultTest {
     }
 
     @Test
-    fun shellUseRefusedWhenShellTurnedOff((): Unit = runBlocking {
+    fun shellUseRefusedWhenShellTurnedOff(): Unit = runBlocking {
         VaultRequestCenter.clearGrantsForTest()
         try {
             val vault = store()
@@ -271,7 +271,7 @@ class SecureVaultTest {
     }
 
     @Test
-    fun shellUseInjectsWhenAllowedAndGranted((): Unit = runBlocking {
+    fun shellUseInjectsWhenAllowedAndGranted(): Unit = runBlocking {
         VaultRequestCenter.clearGrantsForTest()
         try {
             val vault = store()
@@ -294,7 +294,7 @@ class SecureVaultTest {
     }
 
     @Test
-    fun strictModeReasksOnEveryUseDespiteGrant((): Unit = runBlocking {
+    fun strictModeReasksOnEveryUseDespiteGrant(): Unit = runBlocking {
         VaultRequestCenter.clearGrantsForTest()
         try {
             val vault = store()
@@ -340,7 +340,7 @@ class SecureVaultTest {
     }
 
     @Test
-    fun fetchHeadersStillWorkWhenShellTurnedOff((): Unit = runBlocking {
+    fun fetchHeadersStillWorkWhenShellTurnedOff(): Unit = runBlocking {
         VaultRequestCenter.clearGrantsForTest()
         try {
             val vault = store()
