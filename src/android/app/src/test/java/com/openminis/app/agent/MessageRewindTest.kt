@@ -27,13 +27,13 @@ class MessageRewindTest {
         val indexed = listOf(2 to cp("m2"), 6 to cp("m6"))
         val exact = MessageRewind.resolve(2, indexed)
         assertTrue(exact is MessageRewind.Resolution.Exact)
-        assertEquals("m2", exact.checkpoint?.userMessageId)
+        assertEquals("m2", exact.checkpointOrNull?.userMessageId)
 
         // A read-only turn between checkpoints rewinds to the next
         // checkpoint: the same file state.
         val next = MessageRewind.resolve(4, indexed)
         assertTrue(next is MessageRewind.Resolution.Next)
-        assertEquals("m6", next.checkpoint?.userMessageId)
+        assertEquals("m6", next.checkpointOrNull?.userMessageId)
 
         // Before the first checkpoint: also the next one.
         assertTrue(MessageRewind.resolve(0, indexed) is MessageRewind.Resolution.Next)

@@ -77,7 +77,7 @@ object MessageRewind {
         /** No checkpoints at all for this chat (old chat, shadow off, no project). */
         object NoCheckpoint : Resolution()
 
-        val checkpoint: Checkpoint?
+        val checkpointOrNull: Checkpoint?
             get() = when (this) {
                 is Exact -> checkpoint
                 is Next -> checkpoint

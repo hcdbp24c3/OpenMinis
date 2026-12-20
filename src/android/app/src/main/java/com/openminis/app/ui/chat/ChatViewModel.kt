@@ -16765,7 +16765,7 @@ class ChatViewModel(
                 RewindPreview(
                     messageId = messageId,
                     kind = kind,
-                    dir = resolution.checkpoint?.dir
+                    dir = resolution.checkpointOrNull?.dir
                         ?: com.openminis.app.agent.SessionProject.get(context, activeSessionId),
                     busy = _isStreaming.value || _isCompacting.value || helperConfig != null,
                 )
@@ -16812,7 +16812,7 @@ class ChatViewModel(
                 com.openminis.app.agent.MessageRewind.copyRecords(
                     context, activeSessionId, fork.sessionId, fork.idMap,
                 )
-                val checkpoint = resolution.checkpoint
+                val checkpoint = resolution.checkpointOrNull
                 val report = if (checkpoint == null) {
                     context.getString(
                         if (resolution is com.openminis.app.agent.MessageRewind.Resolution.Current) {

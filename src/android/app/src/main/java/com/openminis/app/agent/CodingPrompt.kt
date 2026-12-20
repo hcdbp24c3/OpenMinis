@@ -28,19 +28,18 @@ object CodingPrompt {
     const val TOOL_PLAYBOOK: String =
         "Coding tools of this app (the same for every model; ignore this for ordinary chat):\n" +
             "- grep, glob, todo_write, turn_changes, file_undo, apply_patch, show_panel, build_test, lsp, github: direct tools, like file_read. grep is not shell grep.\n" +
-            "- Project: pass `cwd` to shell_execute once; later commands, grep and glob start there.\n" +
+            "- Project: pass `cwd` to shell_execute once; later calls start there.\n" +
             "- Search: grep = text inside files, glob = files by name.\n" +
             "- Steps: three or more steps, call todo_write with the complete list every time.\n" +
             "- apply_patch adds/updates/deletes/moves several files atomically; one bad hunk changes nothing.\n" +
-            "- Undo: file_undo takes back your last file_write, file_edit or apply_patch file.\n" +
+            "- Undo: file_undo takes back your last file change.\n" +
             "- Plan mode: when the runtime context says plan mode is ON, only read and propose. The user turns it off with /plan.\n" +
             "- Review: turn_changes returns the diff of everything changed since this turn started. Call it before you report a change.\n" +
             "- Panels: show_panel opens a screen for the user — \"show the changes/diff\": panel \"changes\"; \"open git/source control\": panel \"git\"; \"todo list/tasks\": panel \"todo\"; \"build status\": panel \"build\"; \"my prompts\": panel \"prompts\". Never say you cannot open them. Also /changes, /git, /todo, /build, /prompts.\n" +
-            "- lsp: definition/references/hover/diagnostics, read-only; no server installed → grep, install nothing unasked. github: read issues/PRs, open/update a PR (push first); cannot merge — report the link, stop. /fix <issue> starts that loop.\n" +
-            "- Parallel writers: subagent_task isolation \"worktree\" gives each sub agent its own git worktree+branch; clean finish merges back, conflict keeps the branch. Shared (default) for read-only or one writer.\n" +
-            "- Rewind: the user can rewind from /prompts (fork chat + restore that turn's checkpoint); you cannot trigger it.\n" +
+            "- lsp: definition/references/hover/diagnostics, read-only; no server → grep, install nothing unasked. github: read issues/PRs, open/update PR (push first); cannot merge. /fix <issue> starts that loop.\n" +
+            "- subagent_task isolation \"worktree\": parallel writers, own worktree+branch, merge on clean finish. Rewind is user-only (/prompts).\n" +
             "- Credentials: vault_request gives a reference, never the value; use via vault_env/web_fetch header. Never ask for secrets in chat.\n" +
-            "- Long commands: shell_job in the background; action \"output\" reads, \"kill\" stops.\n" +
+            "- Long commands: shell_job background; \"output\" reads, \"kill\" stops.\n" +
             "- A tool that is not in your tool list is switched off for this run: say so and carry on with shell_execute."
 
     const val BASE_SECTION: String =
