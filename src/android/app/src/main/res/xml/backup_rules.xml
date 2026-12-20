@@ -25,6 +25,11 @@
     <exclude domain="sharedpref" path="git_vault_secrets_plain_fallback.xml" />
     <exclude domain="sharedpref" path="ssh_hosts_secrets.xml" />
     <exclude domain="sharedpref" path="ssh_hosts_secrets_plain_fallback.xml" />
+    <!-- [T-secure-vault] Agent-usable credentials: sealed with a
+         Keystore key that never leaves this device. -->
+    <exclude domain="sharedpref" path="secure_vault.xml" />
+    <exclude domain="sharedpref" path="secure_vault_secrets.xml" />
+    <exclude domain="sharedpref" path="secure_vault_secrets_plain_fallback.xml" />
     <!-- [FIX-261031-12] proot_compat.xml (ProotCompatMode): whether THIS
          device's kernel needs proot's compatibility mode. A decision about
          one kernel, wrong on another device after a restore or a transfer. -->

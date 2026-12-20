@@ -26,6 +26,11 @@
         <exclude domain="sharedpref" path="git_vault_secrets_plain_fallback.xml" />
         <exclude domain="sharedpref" path="ssh_hosts_secrets.xml" />
         <exclude domain="sharedpref" path="ssh_hosts_secrets_plain_fallback.xml" />
+        <!-- [T-secure-vault] Agent-usable credentials: sealed with a
+             Keystore key that never leaves this device. -->
+        <exclude domain="sharedpref" path="secure_vault.xml" />
+        <exclude domain="sharedpref" path="secure_vault_secrets.xml" />
+        <exclude domain="sharedpref" path="secure_vault_secrets_plain_fallback.xml" />
         <!-- [FIX-261031-12] proot_compat.xml (ProotCompatMode): a decision
              about this device's kernel, wrong on another device. -->
         <exclude domain="sharedpref" path="proot_compat.xml" />
@@ -56,6 +61,11 @@
         <exclude domain="sharedpref" path="git_vault_secrets_plain_fallback.xml" />
         <exclude domain="sharedpref" path="ssh_hosts_secrets.xml" />
         <exclude domain="sharedpref" path="ssh_hosts_secrets_plain_fallback.xml" />
+        <!-- [T-secure-vault] Agent-usable credentials: sealed with a
+             Keystore key that never leaves this device. -->
+        <exclude domain="sharedpref" path="secure_vault.xml" />
+        <exclude domain="sharedpref" path="secure_vault_secrets.xml" />
+        <exclude domain="sharedpref" path="secure_vault_secrets_plain_fallback.xml" />
         <!-- [FIX-261031-12] proot_compat.xml: see cloud-backup. -->
         <exclude domain="sharedpref" path="proot_compat.xml" />
         <exclude domain="sharedpref" path="a11y_recovery.xml" />
