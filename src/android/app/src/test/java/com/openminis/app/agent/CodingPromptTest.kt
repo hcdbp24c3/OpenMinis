@@ -34,6 +34,8 @@ class CodingPromptTest {
         assertFalse("the template must stay free of Kotlin interpolation", s.contains("$"))
         assertTrue(s.length < 6000)
         assertTrue(s.contains("ignore it for ordinary chat"))
+        assertTrue(s.contains("web_fetch"))
+        assertTrue(s.contains("never curl/wget"))
     }
 
     @Test

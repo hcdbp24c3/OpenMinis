@@ -38,6 +38,7 @@ object CodingPrompt {
             "- Panels: show_panel opens a screen for the user — \"show the changes/diff\": panel \"changes\"; \"open git/source control\": panel \"git\"; \"todo list/tasks\": panel \"todo\"; \"build status\": panel \"build\"; \"my prompts\": panel \"prompts\". Never say you cannot open them. Also /changes, /git, /todo, /build, /prompts.\n" +
             "- lsp: definition/references/hover/diagnostics, read-only; no server → grep, install nothing unasked. github: read issues/PRs, open/update PR (push first); cannot merge. /fix <issue> starts that loop.\n" +
             "- subagent_task isolation \"worktree\": parallel writers, own worktree+branch, merge on clean finish. Rewind is user-only (/prompts).\n" +
+            "- Web: read pages/docs with web_fetch, find them with web_search; never curl/wget in shell just to read the web (it prompts for approval). Shell network only when processing truly needs it.\n" +
             "- Credentials: vault_request gives a reference, never the value; use via vault_env/web_fetch header. Never ask for secrets in chat.\n" +
             "- Long commands: shell_job background; \"output\" reads, \"kill\" stops.\n" +
             "- A tool that is not in your tool list is switched off for this run: say so and carry on with shell_execute."

@@ -48,6 +48,20 @@ class ShellApprovalTest {
     }
 
     @Test
+    fun `a network command says network, not changes files`() {
+        val cmd = "curl -sL https://example.com/docs | head -60"
+        val change = ShellApproval.pendingChange(cmd, CommandRisk.classify(cmd), "/root", isNetwork = true)
+        assertEquals("accesses the network", change.items.single().newDisplay)
+    }
+
+    @Test
+    fun `vault kind chips wrap instead of squeezing`() {
+        val src = ProductionSources.read("ui/settings/SecureVaultScreen.kt")
+        assertTrue(src.contains("FlowRow(horizontalArrangement"))
+        assertTrue(src.contains("softWrap = false"))
+    }
+
+    @Test
     fun `a very long command is cut with a note, not dropped`() {
         val long = "echo " + "x".repeat(5_000)
         val caption = ShellApproval.caption(long)

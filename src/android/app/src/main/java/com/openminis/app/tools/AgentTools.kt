@@ -191,7 +191,8 @@ object AgentTools {
             "The command runs via /bin/sh -c with stdout and stderr merged. " +
             "Each invocation spawns a fresh process — there is no shared terminal session. " +
             "Default timeout is 15 minutes. " +
-            "A `cd` inside one command does not carry over to the next — use `cwd` to choose where a command runs.",
+            "A `cd` inside one command does not carry over to the next — use `cwd` to choose where a command runs. " +
+            "Do not use curl/wget here just to read web pages or docs — use web_fetch/web_search instead; shell network commands need the user's approval each time.",
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 5-10 word summary of what this tool call does, shown to the user (e.g. 'Install Python data analysis packages', 'List files in home directory'). Use the same language as the user."),
             "command" to AgentToolParam("string", "The shell command to execute. Supports multi-line commands directly — no special escaping needed. Keep under 1000 chars; for longer scripts, write to a file with file_write first, then run it."),

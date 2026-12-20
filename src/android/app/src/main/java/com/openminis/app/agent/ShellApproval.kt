@@ -150,6 +150,8 @@ object ShellApproval {
                     oldDisplay = "",
                     newDisplay = when {
                         hasVaultEnv -> "uses a vault secret in its environment"
+                        isNetwork -> verdict.reason?.let { "accesses the network; $it" }
+                            ?: "accesses the network"
                         else -> verdict.reason ?: "changes files or state"
                     },
                     verb = "run",
