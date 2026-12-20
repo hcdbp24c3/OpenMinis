@@ -37,8 +37,11 @@ object VaultTools {
             "To USE the reference: pass shell_execute `vault_env` as a JSON object mapping an " +
             "environment variable name to the reference, e.g. {\"API_KEY\":\"vault:<id>\"}, then read " +
             "\$API_KEY in that one command; or set a web_fetch header value to the reference (or " +
-            "\"Bearer vault:<id>\") and the app substitutes it for that host. The first use in a " +
-            "conversation asks the user's approval, naming the entry. If an entry with the suggested " +
+            "\"Bearer vault:<id>\") and the app substitutes it for that host. Use asks the user's " +
+            "approval, naming the entry — the first use in a conversation, or every use when the " +
+            "user has strict vault mode on. The user can also turn shell use off entirely in " +
+            "Settings; then vault_env is refused and only host-bound web_fetch headers work. " +
+            "If an entry with the suggested " +
             "name already exists, its reference is returned at once without bothering the user. " +
             "Check vault_list first when you are unsure what is already stored.",
         parameters = mapOf(
@@ -119,11 +122,19 @@ object VaultTools {
     fun executeList(argsJson: String, context: Context): ToolExecutionResult {
         val title = runCatching { JSONObject(argsJson).optString("tool_title", LIST_NAME) }
             .getOrDefault(LIST_NAME)
-        val entries = SecureVault.store(context).entries()
+        val store = SecureVault.store(context)
+        val entries = store.entries()
         val array = JSONArray()
         for (entry in entries) array.put(JSONObject(entryJson(entry, "stored")))
         return ToolExecutionResult(
-            JSONObject().put("entries", array).put("count", entries.size).toString(),
+            JSONObject()
+                .put("entries", array)
+                .put("count", entries.size)
+                // The user's use policy, so the agent plans around it instead
+                // of discovering it from a refusal.
+                .put("strict_mode", store.strictMode)
+                .put("shell_allowed", store.shellAllowed)
+                .toString(),
             true, toolTitle = title,
         )
     }
@@ -195,6 +206,33 @@ object VaultTools {
     )
 
     /**
+     * The refusal when the user has shell use turned off. One text for the
+     * early check (before the command's own approval dialog) and the
+     * enforcement in [resolveShellEnv], so the agent reads the same rule
+     * either way.
+     */
+    internal const val SHELL_DISABLED_ERROR =
+        "Error: vault use in shell commands is turned off in Settings > Secure vault " +
+            "(\"Allow vault in shell commands\" is off), so `vault_env` was refused and " +
+            "nothing was injected. A credential may only be sent as a host-bound " +
+            "web_fetch header, where the value never enters a command's environment. " +
+            "Do not work around this; use web_fetch, or ask the user to turn shell " +
+            "use back on."
+
+    /**
+     * Non-null when [bindings] must be refused because shell use is off.
+     * Checked before the shell approval dialog so the user is not asked to
+     * approve a command that will then be refused; [resolveShellEnv]
+     * re-checks at injection time regardless.
+     */
+    fun shellUseRefusal(context: Context, bindings: Map<String, String>): String? =
+        if (bindings.isNotEmpty() && !SecureVault.store(context).shellAllowed) {
+            SHELL_DISABLED_ERROR
+        } else {
+            null
+        }
+
+    /**
      * Resolve `vault_env` bindings to actual env values, asking approval per
      * entry. The values exist only in the returned map, handed to the shell
      * process environment — never written into the command text.
@@ -205,9 +243,18 @@ object VaultTools {
         bindings: Map<String, String>,
         commandCaption: String,
         isSubAgent: Boolean,
+    ): Pair<ShellInjection?, String?> =
+        resolveShellEnv(SecureVault.store(context), sessionId, bindings, commandCaption, isSubAgent)
+
+    internal suspend fun resolveShellEnv(
+        store: SecureVaultStore,
+        sessionId: String?,
+        bindings: Map<String, String>,
+        commandCaption: String,
+        isSubAgent: Boolean,
     ): Pair<ShellInjection?, String?> {
         if (bindings.isEmpty()) return ShellInjection(emptyMap(), emptyList()) to null
-        val store = SecureVault.store(context)
+        if (!store.shellAllowed) return null to SHELL_DISABLED_ERROR
         val env = LinkedHashMap<String, String>()
         val used = ArrayList<VaultEntry>()
         for ((envName, ref) in bindings) {
@@ -258,9 +305,17 @@ object VaultTools {
         headers: Map<String, String>,
         targetHost: String,
         isSubAgent: Boolean,
+    ): Triple<Map<String, String>?, List<VaultEntry>, String?> =
+        resolveFetchHeaders(SecureVault.store(context), sessionId, headers, targetHost, isSubAgent)
+
+    internal suspend fun resolveFetchHeaders(
+        store: SecureVaultStore,
+        sessionId: String?,
+        headers: Map<String, String>,
+        targetHost: String,
+        isSubAgent: Boolean,
     ): Triple<Map<String, String>?, List<VaultEntry>, String?> {
         if (!headersUseVault(headers)) return Triple(headers, emptyList(), null)
-        val store = SecureVault.store(context)
         val used = ArrayList<VaultEntry>()
         val out = LinkedHashMap<String, String>()
         for ((name, value) in headers) {

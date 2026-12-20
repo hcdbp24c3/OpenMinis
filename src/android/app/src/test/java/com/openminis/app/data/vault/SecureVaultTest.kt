@@ -3,6 +3,7 @@ package com.openminis.app.data.vault
 import android.content.SharedPreferences
 import com.openminis.app.agent.vault.VaultRequestCenter
 import com.openminis.app.tools.VaultTools
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,7 +22,10 @@ import javax.crypto.SecretKey
  *  - host binding refuses other hosts, wildcards cover subdomains only;
  *  - exact values are scrubbed from output;
  *  - use-once entries are deleted after use;
- *  - vault_env accepts references only, never a literal secret.
+ *  - vault_env accepts references only, never a literal secret;
+ *  - the Settings toggles: strict mode re-asks on every use (a remembered
+ *    grant does not waive it), and shell use off refuses vault_env while
+ *    host-bound web_fetch headers keep working.
  */
 class SecureVaultTest {
 
@@ -205,6 +209,163 @@ class SecureVaultTest {
         assertTrue(VaultTools.headersUseVault(mapOf("Authorization" to "Bearer vault:abc-123")))
         assertTrue(VaultTools.headersUseVault(mapOf("X-Api-Key" to "vault:abc-123")))
         assertFalse(VaultTools.headersUseVault(mapOf("Accept" to "application/json")))
+    }
+
+    @Test
+    fun policyDefaultsPreserveShippedBehaviourAndPersist() {
+        val metadata = FakePrefs()
+        val vault = store(metadata)
+        // Shipped behaviour: approval once per conversation, shell allowed.
+        assertFalse(vault.strictMode)
+        assertTrue(vault.shellAllowed)
+
+        vault.strictMode = true
+        vault.shellAllowed = false
+        // A fresh store over the same prefs (next process) reads them back.
+        val reopened = store(metadata)
+        assertTrue(reopened.strictMode)
+        assertFalse(reopened.shellAllowed)
+    }
+
+    @Test
+    fun strictModeOverridesRememberedGrant() {
+        assertFalse(VaultRequestCenter.needsApproval(granted = true, strict = false))
+        assertTrue(VaultRequestCenter.needsApproval(granted = false, strict = false))
+        // The toggle's whole point: an approval already given in this
+        // conversation does not waive the dialog once strict is on.
+        assertTrue(VaultRequestCenter.needsApproval(granted = true, strict = true))
+        assertTrue(VaultRequestCenter.needsApproval(granted = false, strict = true))
+    }
+
+    @Test
+    fun shellUseRefusedWhenShellTurnedOff((): Unit = runBlocking {
+        VaultRequestCenter.clearGrantsForTest()
+        try {
+            val vault = store()
+            val entry = vault.put(
+                "Coolify", VaultKind.API_KEY, "coolify.example.com",
+                VaultSecret(secret = secretValue),
+            )
+            // Even a remembered grant does not resurrect shell use.
+            VaultRequestCenter.grant("s-shell-off", entry.id, "shell env \$API_KEY")
+            vault.shellAllowed = false
+
+            val (injection, error) = VaultTools.resolveShellEnv(
+                vault, "s-shell-off", mapOf("API_KEY" to entry.ref),
+                commandCaption = "deploy", isSubAgent = false,
+            )
+            assertNull(injection)
+            assertTrue(error!!.contains("turned off in Settings > Secure vault"))
+            assertTrue(error.contains("web_fetch"))
+
+            // A command with no vault_env is unaffected by the toggle.
+            val (empty, emptyError) = VaultTools.resolveShellEnv(
+                vault, "s-shell-off", emptyMap(),
+                commandCaption = "ls", isSubAgent = false,
+            )
+            assertNull(emptyError)
+            assertTrue(empty!!.env.isEmpty())
+        } finally {
+            VaultRequestCenter.clearGrantsForTest()
+        }
+    }
+
+    @Test
+    fun shellUseInjectsWhenAllowedAndGranted((): Unit = runBlocking {
+        VaultRequestCenter.clearGrantsForTest()
+        try {
+            val vault = store()
+            val entry = vault.put(
+                "Coolify", VaultKind.API_KEY, "coolify.example.com",
+                VaultSecret(secret = secretValue),
+            )
+            VaultRequestCenter.grant("s-shell-on", entry.id, "shell env \$API_KEY")
+
+            val (injection, error) = VaultTools.resolveShellEnv(
+                vault, "s-shell-on", mapOf("API_KEY" to entry.ref),
+                commandCaption = "deploy", isSubAgent = false,
+            )
+            assertNull(error)
+            assertEquals(secretValue, injection!!.env["API_KEY"])
+        } finally {
+            VaultRequestCenter.clearGrantsForTest()
+            VaultSessionSecrets.clearForTest()
+        }
+    }
+
+    @Test
+    fun strictModeReasksOnEveryUseDespiteGrant((): Unit = runBlocking {
+        VaultRequestCenter.clearGrantsForTest()
+        try {
+            val vault = store()
+            val entry = vault.put(
+                "Api", VaultKind.API_KEY, "api.example.com",
+                VaultSecret(secret = secretValue),
+            )
+            val headers = mapOf("Authorization" to "Bearer ${entry.ref}")
+            // Approved earlier in this conversation, for both scopes. A sub
+            // agent stands in for "the dialog would have to show": it cannot
+            // ask, so needing approval is observable without UI.
+            VaultRequestCenter.grant(
+                "s-strict", entry.id, "web_fetch header Authorization to api.example.com",
+            )
+            VaultRequestCenter.grant("s-strict", entry.id, "shell env \$API_KEY")
+
+            // Strict off: the remembered grants waive approval, as shipped.
+            val (resolved, _, fetchError) = VaultTools.resolveFetchHeaders(
+                vault, "s-strict", headers, "api.example.com", isSubAgent = true,
+            )
+            assertNull(fetchError)
+            assertEquals("Bearer $secretValue", resolved!!["Authorization"])
+
+            // Strict on: the same grants no longer waive anything — fetch
+            // and shell both need a fresh approval.
+            vault.strictMode = true
+            val (strictResolved, _, strictFetchError) = VaultTools.resolveFetchHeaders(
+                vault, "s-strict", headers, "api.example.com", isSubAgent = true,
+            )
+            assertNull(strictResolved)
+            assertTrue(strictFetchError!!.contains("needs the user's approval"))
+
+            val (strictInjection, strictShellError) = VaultTools.resolveShellEnv(
+                vault, "s-strict", mapOf("API_KEY" to entry.ref),
+                commandCaption = "deploy", isSubAgent = true,
+            )
+            assertNull(strictInjection)
+            assertTrue(strictShellError!!.contains("needs the user's approval"))
+        } finally {
+            VaultRequestCenter.clearGrantsForTest()
+            VaultSessionSecrets.clearForTest()
+        }
+    }
+
+    @Test
+    fun fetchHeadersStillWorkWhenShellTurnedOff((): Unit = runBlocking {
+        VaultRequestCenter.clearGrantsForTest()
+        try {
+            val vault = store()
+            val entry = vault.put(
+                "Api", VaultKind.API_KEY, "api.example.com",
+                VaultSecret(secret = secretValue),
+            )
+            VaultRequestCenter.grant(
+                "s-fetch-only", entry.id, "web_fetch header Authorization to api.example.com",
+            )
+            // The point of the toggle: shell off, host-bound fetch untouched.
+            vault.shellAllowed = false
+
+            val (resolved, used, error) = VaultTools.resolveFetchHeaders(
+                vault, "s-fetch-only",
+                mapOf("Authorization" to "Bearer ${entry.ref}"),
+                "api.example.com", isSubAgent = false,
+            )
+            assertNull(error)
+            assertEquals("Bearer $secretValue", resolved!!["Authorization"])
+            assertEquals(listOf(entry.id), used.map { it.id })
+        } finally {
+            VaultRequestCenter.clearGrantsForTest()
+            VaultSessionSecrets.clearForTest()
+        }
     }
 
     @Test

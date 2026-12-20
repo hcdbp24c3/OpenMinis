@@ -33,7 +33,9 @@ import kotlin.coroutines.resume
  * Use: the first use of an entry in a conversation (per host, for fetch)
  * asks through [ConfigConfirmationGate], the same one-dialog approval the
  * shell uses, naming the entry — never the value. Later uses in that
- * conversation proceed; a new conversation asks again.
+ * conversation proceed; a new conversation asks again. Strict mode
+ * (Settings › Secure vault) removes the remembered grant: every use asks,
+ * and a strict approval is one-shot — it records no grant for later.
  */
 object VaultRequestCenter {
 
@@ -151,12 +153,24 @@ object VaultRequestCenter {
         synchronized(lock) { grants += grantKey(sessionId, entryId, scope) }
     }
 
+    internal fun clearGrantsForTest() {
+        synchronized(lock) { grants.clear() }
+    }
+
+    /**
+     * The whole strict-mode rule in one place: a remembered grant only
+     * waives the dialog when strict mode is off. Turning strict on therefore
+     * re-asks even where this conversation was already approved.
+     */
+    internal fun needsApproval(granted: Boolean, strict: Boolean): Boolean =
+        strict || !granted
+
     /**
      * May [entry] be used for [scope] ("shell env NAME", "fetch api.host")
      * in this conversation? Asks once per conversation+entry+scope through
-     * the shared confirmation gate; the dialog names the entry and where it
-     * goes, never the value. Returns null when allowed, else the
-     * tool-result text explaining the refusal.
+     * the shared confirmation gate — or on every use when [strict] — the
+     * dialog names the entry and where it goes, never the value. Returns
+     * null when allowed, else the tool-result text explaining the refusal.
      */
     suspend fun approveUse(
         sessionId: String?,
@@ -164,8 +178,9 @@ object VaultRequestCenter {
         scope: String,
         detail: String,
         isSubAgent: Boolean,
+        strict: Boolean = false,
     ): String? {
-        if (isGranted(sessionId, entry.id, scope)) return null
+        if (!needsApproval(isGranted(sessionId, entry.id, scope), strict)) return null
         if (isSubAgent) {
             return "Error: using vault entry \"${entry.name}\" needs the user's approval, " +
                 "and a sub agent cannot ask. Report this to the parent agent, which can " +
@@ -183,12 +198,20 @@ object VaultRequestCenter {
                 ),
             ),
             caption = "The value stays inside the app: it is injected where shown and " +
-                "scrubbed from output. It is not shown to the model.",
+                "scrubbed from output. It is not shown to the model." +
+                if (strict) {
+                    " Strict vault mode is on, so approval is asked for every use."
+                } else {
+                    ""
+                },
         )
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(change)) {
             is ConfirmOutcome.Approved -> {
                 if (outcome.items.any { it.isApproved }) {
-                    grant(sessionId, entry.id, scope)
+                    // A strict approval covers this one use only; recording a
+                    // grant would let a later non-strict use skip the dialog
+                    // on the strength of an approval given under strict rules.
+                    if (!strict) grant(sessionId, entry.id, scope)
                     null
                 } else {
                     DECLINED
@@ -225,7 +248,10 @@ object VaultRequestCenter {
                 "\"${entry.host}\" and cannot be sent to \"$targetHost\". " +
                 "Ask the user for a credential for that host with vault_request."
         }
-        approveUse(sessionId, entry, scope, detail, isSubAgent)?.let { return null to it }
+        // Strict read fresh from the store at each use: toggling it in
+        // Settings applies to the very next use, grants notwithstanding.
+        approveUse(sessionId, entry, scope, detail, isSubAgent, strict = store.strictMode)
+            ?.let { return null to it }
         val secret = store.secret(entry)
             ?: return null to "Error: vault entry \"${entry.name}\" exists but its value " +
                 "cannot be opened on this device (the keystore key is gone, e.g. after a " +
