@@ -86,7 +86,9 @@ class HeadlessAttachmentsTest {
         assertTrue(vm.contains("sendMessage(text, skipContextCheck = false, headless = true, prefill = prefill, headlessAttachments = attachments)"))
         assertTrue(vm.contains("submitPrompt(com.openminis.app.agent.jobs.HelperRunner.STEER_NUDGE_PROMPT)"))
         assertTrue(vm.contains("childVm.submitPrompt(first)"))
-        assertTrue(vm.contains("childVm.submitPrompt(hr.childPrompt(args))"))
+        // [batch4-worktree] The child prompt may carry the worktree brief.
+        assertTrue(vm.contains("childVm.submitPrompt("))
+        assertTrue(vm.contains("hr.childPrompt(args) +"))
         assertTrue(vm.contains("val outcome = submitPrompt(text)"))
         // The deferred answer.
         assertTrue(vm.contains("sendMessage(text, skipContextCheck = true, headless = true, userAskAnswer = true)"))

@@ -172,9 +172,11 @@ class SubAgentBudgetCutTest {
     }
 
     @Test fun `source - every path hands over the report, and a wrap-up that failed is covered`() {
-        assertEquals(1, vm.split("registry.finish(job.id, state, childResultText(job.id, childVm, clock, rows, facts))").size - 1)
-        assertEquals(1, vm.split("registry.finish(jobId, state, childResultText(jobId, childVm, clock, rows, facts))").size - 1)
-        assertTrue(vm.contains("val deliverable = childResultText(job.id, childVm, clock, childRows, facts)"))
+        // [batch4-worktree] Both finishes append the worktree report line to
+        // the same childResultText deliverable.
+        assertEquals(1, vm.split("childResultText(job.id, childVm, clock, rows, facts) +").size - 1)
+        assertEquals(1, vm.split("childResultText(jobId, childVm, clock, rows, facts) +").size - 1)
+        assertTrue(vm.contains("var deliverable = childResultText(job.id, childVm, clock, childRows, facts)"))
         // [PAR-261111-04] every ending without an answer, not only a time cut.
         assertTrue(vm.contains("if (stoppedByHand || answered) return facts.lastText"))
     }
