@@ -111,11 +111,13 @@ object ShellApproval {
         commandApproved(items) && items.any { it.id == REMEMBER_ITEM_ID && it.isApproved }
 
     /** [batch2-permissions] The optional session-remember row, off by default. */
-    fun rememberSessionItem(prefix: String): PendingConfigChangeItem =
+    fun rememberSessionItem(prefix: String, place: String = ""): PendingConfigChangeItem =
         PendingConfigChangeItem(
             id = REMEMBER_SESSION_ITEM_ID,
             displayName = "Allow \"$prefix\" for this chat",
-            path = "until the app restarts",
+            // [audit-p0a] The remember is scoped to this place (project or
+            // SSH host); the row says so instead of implying the whole chat.
+            path = if (place.isEmpty()) "until the app restarts" else "in $place, until the app restarts",
             oldDisplay = "",
             newDisplay = "Switch on to stop being asked in this conversation. " +
                 "Remove it later in Settings > Agent Tools.",
@@ -136,6 +138,8 @@ object ShellApproval {
         // [batch2-permissions] Offered when there is a conversation to remember for.
         sessionRememberPrefix: String? = null,
         hasVaultEnv: Boolean = false,
+        // [audit-p0a] Network commands ask every time: no remember rows.
+        isNetwork: Boolean = false,
     ): PendingConfigChange =
         PendingConfigChange(
             items = listOf(
@@ -156,12 +160,12 @@ object ShellApproval {
                     },
                 ),
             ) + (
-                // Never for a dangerous command or a vault-env command,
-                // whatever the caller passed: both ask every time.
-                if (verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv) {
+                // Never for a dangerous, vault-env or network command,
+                // whatever the caller passed: all three ask every time.
+                if (verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv && !isNetwork) {
                     listOfNotNull(
                         rememberPrefix?.let { rememberItem(it, dir) },
-                        sessionRememberPrefix?.let { rememberSessionItem(it) },
+                        sessionRememberPrefix?.let { rememberSessionItem(it, dir) },
                     )
                 } else {
                     emptyList()
@@ -206,18 +210,26 @@ object ShellApproval {
         val risky = confirmRisky(context)
         val changes = confirmChanges(context)
         val verdict = CommandRisk.classify(command)
+        // [audit-p0a] Judged once, before any covered exit: a network
+        // command is never covered by a grant, a category or a session
+        // remember, and is never offered a remember row.
+        val isNetwork = PermissionRules.isNetworkCommand(command)
         // A prefix the user chose to stop being asked about, for this project
         // only; an enabled safe category; or a session remember. Dangerous,
         // network and vault-env commands never take these exits (enforced in
         // ShellGrants / PermissionRules, and again by hasVaultEnv here).
-        val canGrant = grantDir != null && verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv
+        val canGrant = grantDir != null && verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv && !isNetwork
         val grants = if (canGrant) ShellGrants.list(context, grantDir!!) else emptyList()
-        val sessionGrants = if (sessionId != null && !hasVaultEnv) {
-            PermissionRules.sessionGrantsFor(sessionId)
+        // [audit-p0a] Session remembers are scoped to this place: the
+        // project directory, or the SSH grant key when on a host. The same
+        // chat in another project (or on a host) asks again.
+        val sessionScope = grantDir ?: dir
+        val sessionGrants = if (sessionId != null && !hasVaultEnv && !isNetwork) {
+            PermissionRules.sessionGrantsFor(sessionId, sessionScope)
         } else {
             emptyList()
         }
-        val covered = !hasVaultEnv && verdict.level == CommandRisk.Level.NORMAL && (
+        val covered = !hasVaultEnv && !isNetwork && verdict.level == CommandRisk.Level.NORMAL && (
             (canGrant && ShellGrants.isCovered(command, grants)) ||
                 ShellGrants.isCovered(command, sessionGrants) ||
                 (grantDir != null && PermissionRules.categoryCovers(
@@ -230,14 +242,14 @@ object ShellApproval {
             confirmRisky = risky,
             confirmChanges = changes,
             promptNetwork = PermissionRules.promptNetwork(context),
-            isNetwork = PermissionRules.isNetworkCommand(command),
+            isNetwork = isNetwork,
             hasVaultEnv = hasVaultEnv,
             covered = covered,
         )
         if (!prompt) return null
         if (isSubAgent) return subAgentRefusal(verdict)
         val rememberPrefix = if (canGrant) ShellGrants.suggest(command, grants) else null
-        val sessionPrefix = if (sessionId != null && !hasVaultEnv &&
+        val sessionPrefix = if (sessionId != null && !hasVaultEnv && !isNetwork &&
             verdict.level == CommandRisk.Level.NORMAL
         ) {
             ShellGrants.suggest(command, sessionGrants)
@@ -245,14 +257,14 @@ object ShellApproval {
             null
         }
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(
-            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv),
+            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv, isNetwork),
         )) {
             is ConfirmOutcome.Approved -> if (commandApproved(outcome.items)) {
                 if (rememberPrefix != null && rememberApproved(outcome.items)) {
                     ShellGrants.add(context, grantDir!!, rememberPrefix)
                 }
                 if (sessionPrefix != null && sessionId != null && rememberSessionApproved(outcome.items)) {
-                    PermissionRules.addSessionGrant(sessionId, sessionPrefix)
+                    PermissionRules.addSessionGrant(sessionId, sessionScope, sessionPrefix)
                 }
                 null
             } else {

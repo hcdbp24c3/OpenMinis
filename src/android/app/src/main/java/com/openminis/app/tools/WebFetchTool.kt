@@ -73,6 +73,10 @@ object WebFetchTool {
             // an IP-literal host, so a public page that 302s to
             // `http://169.254.169.254/` was only caught after the fact.
             .addNetworkInterceptor(FetchUrlGuard.hopGuard())
+            // [audit-p0a] Vault/credential headers are bound to the first
+            // host: strip them on any redirect hop to another host (or an
+            // https->http downgrade) instead of forwarding the secret.
+            .addNetworkInterceptor(FetchUrlGuard.sensitiveHeaderGuard())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -296,7 +300,14 @@ object WebFetchTool {
             }
         }
 
-        val result = load(url, method, headers, body, contentType, format, extract, timeoutSeconds)
+        // [audit-p0a] Headers that must not follow a redirect off this
+        // host: vault-substituted ones, plus credential-named custom ones.
+        val sensitiveHeaders = VaultTools.vaultHeaderNames(rawHeaders) +
+            rawHeaders.keys.filter { FetchUrlGuard.isSensitiveHeaderName(it) }
+        val result = load(
+            url, method, headers, body, contentType, format, extract, timeoutSeconds,
+            sensitiveHeaders = sensitiveHeaders,
+        )
         // [T-secure-vault] The credential was sent; a use-once entry goes now.
         if (context != null && vaultEntries.isNotEmpty()) {
             val store = com.openminis.app.data.vault.SecureVault.store(context)
@@ -622,6 +633,9 @@ object WebFetchTool {
         extract: String,
         timeoutSeconds: Int,
         retries: Boolean = true,
+        // [audit-p0a] Header names bound to this URL's host (see
+        // FetchUrlGuard.SensitiveHeaders); stripped on cross-host hops.
+        sensitiveHeaders: Set<String> = emptySet(),
     ): LoadResult {
         // One total deadline for the whole call (connect + redirects + body),
         // not just per-read: a trickling server must not hold the tool open.
@@ -650,6 +664,17 @@ object WebFetchTool {
                 "POST" -> builder.post(body.toRequestBody(bodyContentType.toMediaTypeOrNull()))
                 "HEAD" -> builder.head()
                 else -> builder.get()
+            }
+            if (sensitiveHeaders.isNotEmpty()) {
+                val uri = java.net.URI(url)
+                builder.tag(
+                    FetchUrlGuard.SensitiveHeaders::class.java,
+                    FetchUrlGuard.SensitiveHeaders(
+                        scheme = uri.scheme.orEmpty(),
+                        host = uri.host.orEmpty(),
+                        names = sensitiveHeaders,
+                    ),
+                )
             }
             builder.build()
         } catch (e: Exception) {

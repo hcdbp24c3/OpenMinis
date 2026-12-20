@@ -92,6 +92,65 @@ object FetchUrlGuard {
         chain.proceed(request)
     }
 
+    /**
+     * [audit-p0a] Tag a request carries when some of its headers must only
+     * reach the original host: vault-substituted headers (host-bound at
+     * substitution time) and caller-supplied credential headers. OkHttp
+     * strips only `Authorization` on a cross-host redirect, so a custom
+     * `X-Api-Key: vault:<id>` used to be forwarded to the redirect target.
+     */
+    internal class SensitiveHeaders(
+        val scheme: String,
+        val host: String,
+        val names: Set<String>,
+    )
+
+    /** Header names that carry credentials by convention. */
+    internal fun isSensitiveHeaderName(name: String): Boolean {
+        val n = name.lowercase()
+        return n == "authorization" || n == "cookie" || n == "proxy-authorization" ||
+            n.contains("api-key") || n.contains("apikey") || n.contains("auth") ||
+            n.contains("token") || n.contains("secret") || n.contains("credential")
+    }
+
+    /**
+     * [audit-p0a] True when this hop must not carry the tagged headers: a
+     * different host than the one they were bound to, or an https-to-http
+     * downgrade (same host or not — the secret would travel in clear).
+     */
+    internal fun shouldStripSensitive(
+        originalScheme: String,
+        originalHost: String,
+        scheme: String,
+        host: String,
+    ): Boolean =
+        !host.equals(originalHost, ignoreCase = true) ||
+            (originalScheme.equals("https", ignoreCase = true) &&
+                !scheme.equals("https", ignoreCase = true))
+
+    /**
+     * Network interceptor: runs on every hop, redirect hops included, and
+     * removes the tagged headers before the request is written when
+     * [shouldStripSensitive] says this hop is not their host. The fetch
+     * continues without them; the credential never leaves its bound host.
+     */
+    internal fun sensitiveHeaderGuard(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val tag = request.tag(SensitiveHeaders::class.java)
+        if (tag == null || tag.names.isEmpty() ||
+            !shouldStripSensitive(tag.scheme, tag.host, request.url.scheme, request.url.host)
+        ) {
+            chain.proceed(request)
+        } else {
+            val builder = request.newBuilder()
+            for (name in tag.names) builder.removeHeader(name)
+            // Belt and braces: the standard credential headers go too.
+            builder.removeHeader("Authorization")
+            builder.removeHeader("Cookie")
+            chain.proceed(builder.build())
+        }
+    }
+
     /** True for anything that is not a globally routable unicast address. */
     internal fun isUnsafeAddress(address: InetAddress): Boolean {
         if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||

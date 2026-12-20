@@ -292,6 +292,10 @@ object VaultTools {
     internal fun headersUseVault(headers: Map<String, String>): Boolean =
         headers.values.any { HEADER_REF.containsMatchIn(it) }
 
+    /** [audit-p0a] Names of headers carrying a vault reference (bound to one host). */
+    internal fun vaultHeaderNames(headers: Map<String, String>): Set<String> =
+        headers.filterValues { HEADER_REF.containsMatchIn(it) }.keys
+
     /**
      * Substitute `vault:<ref>` inside header values (whole value or after a
      * scheme like `Bearer `), enforcing the entry's host binding against the

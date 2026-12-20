@@ -151,10 +151,14 @@ internal fun PermissionRulesSection() {
             footer = stringResource(R.string.perm_session_footer),
         ) {
             sessionRows.forEachIndexed { index, (sid, prefix) ->
+                // [audit-p0a] The key is session + scope (project/host);
+                // show both so a remember's reach is visible before revoke.
+                val scope = sid.substringAfter('\u0000', "")
                 SettingsValueRow(
                     title = prefix,
                     value = stringResource(R.string.perm_rule_remove),
-                    subtitle = stringResource(R.string.perm_session_chat, sid.take(8)),
+                    subtitle = stringResource(R.string.perm_session_chat, sid.take(8)) +
+                        if (scope.isEmpty()) "" else " \u00b7 $scope",
                     onClick = { PermissionRules.removeSessionGrant(sid, prefix) },
                     showDivider = index < sessionRows.size - 1,
                 )
