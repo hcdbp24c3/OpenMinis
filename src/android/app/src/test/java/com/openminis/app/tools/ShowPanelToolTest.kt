@@ -41,7 +41,7 @@ class ShowPanelToolTest {
         val openaiParams = openai.getJSONObject("parameters")
         assertEquals("string", openaiParams.getJSONObject("properties").getJSONObject("panel").getString("type"))
         assertEquals(2, openaiParams.getJSONArray("required").length())
-        assertEquals(4, openaiParams.getJSONObject("properties").getJSONObject("panel").getJSONArray("enum").length())
+        assertEquals(CodingPanels.ALL.size, openaiParams.getJSONObject("properties").getJSONObject("panel").getJSONArray("enum").length())
 
         val anthropic = def.toAnthropicJson()
         assertEquals("show_panel", anthropic.getString("name"))

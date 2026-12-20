@@ -216,6 +216,9 @@ class NetworkCoverageTest {
             // (fork) Clients of fork-only features, written before Settings > Network
             // existed. They still connect directly; routing them is a follow-up.
             "agent/GitPullRequest.kt", "tools/RepoDigestTool.kt", "tools/WebFetchTool.kt", "tools/WebSearchTool.kt",
+            // [batch3-github] Same decision as GitPullRequest: api.github.com
+            // only, Git Vault token sent only there.
+            "tools/GitHubTool.kt",
             // [FEAT-261115-06] usage statistics: its own client, deliberately not
             // routed through the chat proxy / Tailscale settings (only in builds
             // configured for statistics; a no-op otherwise).
