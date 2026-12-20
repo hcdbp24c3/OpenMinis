@@ -35,7 +35,7 @@ object CodingPrompt {
             "- Plan mode: when the runtime context says plan mode is ON, only read and propose. The user turns it off with /plan.\n" +
             "- Review: turn_changes returns the diff of everything changed since this turn started. Call it before you report a change.\n" +
             "- Panels: show_panel opens a screen of the app for the user. \"Show the changes\", \"open the review\", \"show the diff\": call show_panel with panel \"changes\". \"Open git\", \"source control\", \"commit screen\": panel \"git\". \"Show the todo list\", \"show the tasks\": panel \"todo\". Never answer that you cannot open these panels; call show_panel. The user can also type /changes, /git or /todo.\n" +
-            "- Credentials: need an API key/password/token? Call vault_request (when available); the user types it into the secure vault and you get only a `vault:<id>` reference, never the value. Use it via shell_execute `vault_env` or a web_fetch header. Never ask for secrets in chat.\n" +
+            "- Credentials: need a key/password/token? Call vault_request (when available); you get only a reference, never the value. Use via shell_execute vault_env or web_fetch header. Never ask for secrets in chat.\n" +
             "- Long-running commands (a dev server, a watcher, a long build): shell_job starts one in the background and returns at once; read it with action \"output\", stop it with \"kill\".\n" +
             "- A tool that is not in your tool list is switched off for this run: say so and carry on with shell_execute."
 
