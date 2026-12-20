@@ -12,27 +12,11 @@ import org.junit.Test
 class ShellApprovalTest {
 
     @Test
-    fun `read-only commands never ask`() {
-        assertFalse(ShellApproval.needsApproval(Level.READ_ONLY, confirmRisky = true, confirmChanges = true))
-    }
-
-    @Test
-    fun `by default only dangerous commands ask`() {
-        assertTrue(ShellApproval.needsApproval(Level.DANGEROUS, confirmRisky = true, confirmChanges = false))
-        assertFalse(ShellApproval.needsApproval(Level.NORMAL, confirmRisky = true, confirmChanges = false))
-    }
-
-    @Test
-    fun `the careful switch asks for everything that is not read-only`() {
-        assertTrue(ShellApproval.needsApproval(Level.NORMAL, confirmRisky = false, confirmChanges = true))
-        assertTrue(ShellApproval.needsApproval(Level.DANGEROUS, confirmRisky = false, confirmChanges = true))
-    }
-
-    @Test
-    fun `both switches off asks for nothing`() {
-        for (level in Level.values()) {
-            assertFalse(ShellApproval.needsApproval(level, confirmRisky = false, confirmChanges = false))
-        }
+    fun `single policy - read-only runs, writes and dangerous ask`() {
+        assertFalse(ShellPolicy.needsPrompt(Level.READ_ONLY, isNetwork = false, hasVaultEnv = false, covered = false))
+        assertTrue(ShellPolicy.needsPrompt(Level.NORMAL, isNetwork = false, hasVaultEnv = false, covered = false))
+        assertTrue(ShellPolicy.needsPrompt(Level.DANGEROUS, isNetwork = false, hasVaultEnv = false, covered = true))
+        assertFalse(ShellPolicy.needsPrompt(Level.NORMAL, isNetwork = false, hasVaultEnv = false, covered = true))
     }
 
     @Test

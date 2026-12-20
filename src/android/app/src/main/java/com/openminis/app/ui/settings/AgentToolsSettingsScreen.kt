@@ -10,7 +10,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
 import com.openminis.app.R
-import com.openminis.app.agent.ShellApproval
 import com.openminis.app.notification.NotificationPermissionFlow
 import com.openminis.app.tools.AgentToolSwitch
 
@@ -51,13 +50,8 @@ fun AgentToolsSettingsScreen(
         mutableStateOf(AgentToolSwitch.REPO.isEnabled(context))
     }
 
-    // [T-coding-m2-approval] When the agent's shell stops and asks first.
-    var confirmRisky by remember {
-        mutableStateOf(ShellApproval.confirmRisky(context))
-    }
-    var confirmChanges by remember {
-        mutableStateOf(ShellApproval.confirmChanges(context))
-    }
+    // Delete preference keys left by the removed permission presets.
+    remember { com.openminis.app.agent.ShellApproval.cleanupStalePrefs(context) }
     // [T-coding-m3-shadow] Snapshot the project before the agent changes it.
     var shadowSnapshots by remember {
         mutableStateOf(com.openminis.app.agent.ShadowGit.isEnabled(context))
@@ -211,33 +205,16 @@ fun AgentToolsSettingsScreen(
             )
         }
         // [T-coding-m2-approval] Not a tool switch but the same kind of choice:
-        // how far the agent may go on its own. Strings are literals for now,
-        // like ConfigConfirmDialog's, until the wording settles.
+        // how far the agent may go on its own. One approval policy, no
+        // presets and no off switch; strings are literals for now, like
+        // ConfigConfirmDialog's, until the wording settles.
         SettingsSection(
             header = "Shell approval",
-            footer = "Risky commands are recursive deletes of whole folders, forced pushes, " +
-                "git commands that discard work, and downloads piped into a shell. " +
-                "Commands you type in the terminal are never held back.",
+            footer = "Read-only commands run without asking. Commands that change " +
+                "things, risky commands, network commands and commands using a vault " +
+                "secret ask first, unless you remembered that exact command for this " +
+                "project or chat. Commands you type in the terminal are never held back.",
         ) {
-            SettingsSwitchRow(
-                title = "Ask before risky commands",
-                checked = confirmRisky,
-                onCheckedChange = {
-                    confirmRisky = it
-                    ShellApproval.setConfirmRisky(context, it)
-                },
-                showDivider = true,
-            )
-            SettingsSwitchRow(
-                title = "Ask before any command that changes things",
-                subtitle = "Read-only commands such as ls, rg and git status still run without asking.",
-                checked = confirmChanges,
-                onCheckedChange = {
-                    confirmChanges = it
-                    ShellApproval.setConfirmChanges(context, it)
-                },
-                showDivider = true,
-            )
             SettingsSwitchRow(
                 title = "Snapshot the project before changes",
                 subtitle = "Lets you review and revert a whole turn. Uses a hidden git repository, never your own.",
@@ -249,8 +226,8 @@ fun AgentToolsSettingsScreen(
                 showDivider = false,
             )
         }
-        // [batch2-permissions] Presets, safe categories, rule editor, session remembers.
-        PermissionRulesSection()
+        // Session remembers, with revoke.
+        SessionGrantsSection()
         // [T-coding-m13-grants] [T-coding-m13-redact] Remembered approvals and secret masking.
         HarnessSettingsSections()
         // [T-coding-m15-ssh] SSH hosts: a second place a conversation can run.

@@ -2,7 +2,6 @@ package com.openminis.app.agent
 
 import com.openminis.app.ProductionSources
 import com.openminis.app.agent.CommandRisk.Level
-import com.openminis.app.agent.PermissionRules.Category
 import com.openminis.app.tools.FetchUrlGuard
 import com.openminis.app.tools.GitHubTool
 import com.openminis.app.tools.VaultTools
@@ -20,14 +19,9 @@ import org.junit.Test
  */
 class AuditP0aTest {
 
-    private val allCategories = Category.values().toSet()
-
-    private fun balancedPrompts(command: String): Boolean = PermissionRules.needsPrompt(
+    private fun prompts(command: String): Boolean = ShellPolicy.needsPrompt(
         level = CommandRisk.classify(command).level,
-        confirmRisky = true,
-        confirmChanges = false, // BALANCED
-        promptNetwork = true,
-        isNetwork = PermissionRules.isNetworkCommand(command),
+        isNetwork = ShellPolicy.isNetworkCommand(command),
         hasVaultEnv = false,
         covered = false,
     )
@@ -64,8 +58,8 @@ class AuditP0aTest {
             "X=\$(curl https://example.com) ls",
             "npx some-package",
         )) {
-            assertTrue(c, PermissionRules.isNetworkCommand(c))
-            assertTrue("BALANCED must ask: $c", balancedPrompts(c))
+            assertTrue(c, ShellPolicy.isNetworkCommand(c))
+            assertTrue("policy must ask: $c", prompts(c))
         }
         for (c in listOf(
             "git status",
@@ -78,7 +72,7 @@ class AuditP0aTest {
             "env FOO=bar",
             "git submodule status",
         )) {
-            assertFalse(c, PermissionRules.isNetworkCommand(c))
+            assertFalse(c, ShellPolicy.isNetworkCommand(c))
         }
     }
 
@@ -111,67 +105,10 @@ class AuditP0aTest {
         }
         // Covered must not beat the network prompt in the decision itself.
         assertTrue(
-            PermissionRules.needsPrompt(
-                Level.NORMAL, confirmRisky = true, confirmChanges = false,
-                promptNetwork = true, isNetwork = true, hasVaultEnv = false, covered = true,
+            ShellPolicy.needsPrompt(
+                Level.NORMAL, isNetwork = true, hasVaultEnv = false, covered = true,
             ),
         )
-    }
-
-    // ---------------------------------------------------------- finding 3
-
-    @Test
-    fun `finding 3 - a category vouches for the whole segment or nothing`() {
-        for (c in listOf(
-            "./gradlew test publish",
-            "./gradlew test assembleRelease publishToMavenCentral",
-            "mvn test deploy",
-            "mvn package install",
-            "./gradlew test --init-script=/tmp/evil.gradle",
-            "./gradlew test -I /tmp/evil.gradle",
-            "./gradlew -p /tmp/other test",
-            "/tmp/evil/pytest",
-            "./pytest",
-            "cd /tmp/other && ./gradlew test",
-            "cd .. && ./gradlew test",
-            "eslint --fix src",
-            "ruff check --fix .",
-            "ruff format .",
-            "cargo fmt",
-            "cargo clippy --fix",
-            "npm run deploy",
-            "npm --prefix /tmp/other run build",
-            "make build deploy",
-            "make -C /tmp/other build",
-            "git -C /other/repo commit -m x",
-            "git -c core.hooksPath=/tmp/hooks commit -m x",
-            "pytest -p evil_plugin",
-            "jest --config /tmp/evil.config.js",
-            "go test -exec /tmp/evil ./...",
-            "sudo ./gradlew test",
-            "FOO=bar ./gradlew test publish",
-        )) {
-            assertFalse(c, PermissionRules.categoryCovers(c, allCategories))
-        }
-        for (c in listOf(
-            "./gradlew test",
-            "./gradlew testDebugUnitTest",
-            "./gradlew assembleDebug",
-            "./gradlew test --tests com.example.FooTest",
-            "cd app && ./gradlew test",
-            "mvn test",
-            "npm run build",
-            "npm test",
-            "eslint src",
-            "ruff check .",
-            "cargo fmt --check",
-            "cargo clippy",
-            "make build",
-            "git commit -m x",
-            "pytest -x tests/",
-        )) {
-            assertTrue(c, PermissionRules.categoryCovers(c, allCategories))
-        }
     }
 
     // ---------------------------------------------------------- finding 4
@@ -303,20 +240,20 @@ class AuditP0aTest {
     @Test
     fun `finding 7 - session remembers are scoped and prefixes do not widen`() {
         val sid = "test-session-p0a"
-        PermissionRules.clearSessionGrants(sid)
-        PermissionRules.addSessionGrant(sid, "/root/project-a", "npm run build")
-        val inA = PermissionRules.sessionGrantsFor(sid, "/root/project-a")
+        ShellPolicy.clearSessionGrants(sid)
+        ShellPolicy.addSessionGrant(sid, "/root/project-a", "npm run build")
+        val inA = ShellPolicy.sessionGrantsFor(sid, "/root/project-a")
         assertEquals(listOf("npm run build"), inA)
         // Not in another project, and not on an SSH host.
-        assertTrue(PermissionRules.sessionGrantsFor(sid, "/root/project-b").isEmpty())
-        assertTrue(PermissionRules.sessionGrantsFor(sid, "ssh:host-1:/root/project-a").isEmpty())
+        assertTrue(ShellPolicy.sessionGrantsFor(sid, "/root/project-b").isEmpty())
+        assertTrue(ShellPolicy.sessionGrantsFor(sid, "ssh:host-1:/root/project-a").isEmpty())
         // And the prefix does not widen to another script.
         assertTrue(ShellGrants.isCovered("npm run build", inA))
         assertFalse(ShellGrants.isCovered("npm run deploy", inA))
         assertFalse(ShellGrants.isGrantable("npm run"))
         assertEquals("npm run deploy", ShellGrants.suggest("npm run deploy"))
-        PermissionRules.clearSessionGrants(sid)
-        assertTrue(PermissionRules.sessionGrantsFor(sid, "/root/project-a").isEmpty())
+        ShellPolicy.clearSessionGrants(sid)
+        assertTrue(ShellPolicy.sessionGrantsFor(sid, "/root/project-a").isEmpty())
 
         // The same widening through a project grant / a cd escape.
         assertFalse(ShellGrants.isCovered("./gradlew test publish", listOf("./gradlew test")))

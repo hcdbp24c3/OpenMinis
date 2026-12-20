@@ -11,9 +11,9 @@ import com.openminis.app.config.confirm.PendingConfigChangeItem
  * [T-coding-m2-approval] Stops the agent's shell before a command that could
  * cost the user work, and asks.
  *
- * Two switches (Settings › Agent Tools):
- *  - risky commands: on by default. Only what [CommandRisk] calls DANGEROUS.
- *  - every command that is not read-only: off by default, for a careful session.
+ * One policy, no presets and no off switch ([ShellPolicy]): read-only
+ * commands run without asking; writes, dangerous commands, network
+ * commands and vault-env commands ask first.
  *
  * The question is put through [ConfigConfirmationGate] on purpose. That gate
  * already is what an approval on a phone needs — one dialog at a time, mounted
@@ -21,8 +21,8 @@ import com.openminis.app.config.confirm.PendingConfigChangeItem
  * background — so the command rides it as a one-row change instead of growing a
  * second queue, dialog and notifier beside it.
  *
- * [T-coding-m13-grants] In the careful mode a command that is not dangerous can
- * be remembered: the dialog carries a second row, switched off by default,
+ * [T-coding-m13-grants] A command that is not dangerous, network or
+ * vault-env can be remembered: the dialog carries a second row, off by default,
  * "Always allow `<prefix>` in this project". Switching it on before approving
  * stores a [ShellGrants] grant, and later commands it covers run without
  * asking. Dangerous commands never get that row and are never covered.
@@ -31,42 +31,45 @@ import com.openminis.app.config.confirm.PendingConfigChangeItem
  * the user typing, and is never gated.
  */
 object ShellApproval {
-    const val PREFS = "shell_approval"
-    const val KEY_CONFIRM_RISKY = "shell.approval.risky.enabled"
-    const val KEY_CONFIRM_CHANGES = "shell.approval.changes.enabled"
-
     /** Longest command shown in full in the dialog and the notification. */
     const val CAPTION_MAX_CHARS = 1_500
 
-    private fun prefs(context: Context) =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    /**
+     * Preference keys left by the removed permission presets and approval
+     * switches. Deleted on load so an old value (e.g. a preset that let
+     * ordinary writes run, or a switch turned off) can never widen the
+     * single policy. Only these keys are removed: the "shell_approval"
+     * file is shared with [ShadowGit], whose key must survive.
+     */
+    internal val STALE_PREFS: List<Pair<String, List<String>>> = listOf(
+        "permission_rules" to listOf("preset", "prompt_network", "categories_by_project"),
+        "shell_approval" to listOf(
+            "shell.approval.risky.enabled",
+            "shell.approval.changes.enabled",
+        ),
+    )
 
-    fun confirmRisky(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_CONFIRM_RISKY, true)
+    private val stalePrefsCleaned = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun setConfirmRisky(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_CONFIRM_RISKY, enabled).apply()
-    }
-
-    fun confirmChanges(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_CONFIRM_CHANGES, false)
-
-    fun setConfirmChanges(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_CONFIRM_CHANGES, enabled).apply()
+    /** Idempotent; safe with any old values, and never throws. */
+    fun cleanupStalePrefs(context: Context) {
+        if (!stalePrefsCleaned.compareAndSet(false, true)) return
+        try {
+            for ((file, keys) in STALE_PREFS) {
+                val prefs = context.applicationContext
+                    .getSharedPreferences(file, Context.MODE_PRIVATE)
+                if (keys.any { prefs.contains(it) }) {
+                    val editor = prefs.edit()
+                    keys.forEach { editor.remove(it) }
+                    editor.apply()
+                }
+            }
+        } catch (_: Exception) {
+            // Cleanup is best-effort; the keys are never read again either way.
+        }
     }
 
     // ------------------------------------------------------------------ pure
-
-    /** True when the user must be asked before a command of this [level] runs. */
-    fun needsApproval(
-        level: CommandRisk.Level,
-        confirmRisky: Boolean,
-        confirmChanges: Boolean,
-    ): Boolean = when (level) {
-        CommandRisk.Level.READ_ONLY -> false
-        CommandRisk.Level.NORMAL -> confirmChanges
-        CommandRisk.Level.DANGEROUS -> confirmRisky || confirmChanges
-    }
 
     fun caption(command: String): String {
         val trimmed = command.trim()
@@ -80,7 +83,7 @@ object ShellApproval {
     /** [T-coding-m13-grants] Row ids, so the answer is read by row and not by position. */
     const val COMMAND_ITEM_ID = "shell-approval-command"
     const val REMEMBER_ITEM_ID = "shell-approval-remember"
-    // [batch2-permissions] Remember for this conversation only (in memory).
+    // Remember for this conversation only (in memory).
     const val REMEMBER_SESSION_ITEM_ID = "shell-approval-remember-session"
 
     /**
@@ -110,7 +113,7 @@ object ShellApproval {
     fun rememberApproved(items: List<PendingConfigChangeItem>): Boolean =
         commandApproved(items) && items.any { it.id == REMEMBER_ITEM_ID && it.isApproved }
 
-    /** [batch2-permissions] The optional session-remember row, off by default. */
+    /** The optional session-remember row, off by default. */
     fun rememberSessionItem(prefix: String, place: String = ""): PendingConfigChangeItem =
         PendingConfigChangeItem(
             id = REMEMBER_SESSION_ITEM_ID,
@@ -135,7 +138,7 @@ object ShellApproval {
         verdict: CommandRisk.Verdict,
         dir: String,
         rememberPrefix: String? = null,
-        // [batch2-permissions] Offered when there is a conversation to remember for.
+        // Offered when there is a conversation to remember for.
         sessionRememberPrefix: String? = null,
         hasVaultEnv: Boolean = false,
         // [audit-p0a] Network commands ask every time: no remember rows.
@@ -201,23 +204,22 @@ object ShellApproval {
         dir: String,
         isSubAgent: Boolean,
         grantDir: String? = null,
-        // [batch2-permissions] Conversation for session remembers; null = none.
+        // Conversation for session remembers; null = none.
         sessionId: String? = null,
-        // [batch2-permissions] The command carries vault_env bindings: it
-        // always prompts, and no grant/category/session remember covers it.
+        // The command carries vault_env bindings: it
+        // always prompts, and no grant/session remember covers it.
         hasVaultEnv: Boolean = false,
     ): String? {
-        val risky = confirmRisky(context)
-        val changes = confirmChanges(context)
+        cleanupStalePrefs(context)
         val verdict = CommandRisk.classify(command)
         // [audit-p0a] Judged once, before any covered exit: a network
-        // command is never covered by a grant, a category or a session
+        // command is never covered by a grant or a session
         // remember, and is never offered a remember row.
-        val isNetwork = PermissionRules.isNetworkCommand(command)
-        // A prefix the user chose to stop being asked about, for this project
-        // only; an enabled safe category; or a session remember. Dangerous,
-        // network and vault-env commands never take these exits (enforced in
-        // ShellGrants / PermissionRules, and again by hasVaultEnv here).
+        val isNetwork = ShellPolicy.isNetworkCommand(command)
+        // A prefix the user chose to stop being asked about, for this
+        // project only, or a session remember. Dangerous, network and
+        // vault-env commands never take these exits (enforced in
+        // ShellGrants / ShellPolicy, and again by hasVaultEnv here).
         val canGrant = grantDir != null && verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv && !isNetwork
         val grants = if (canGrant) ShellGrants.list(context, grantDir!!) else emptyList()
         // [audit-p0a] Session remembers are scoped to this place: the
@@ -225,23 +227,16 @@ object ShellApproval {
         // chat in another project (or on a host) asks again.
         val sessionScope = grantDir ?: dir
         val sessionGrants = if (sessionId != null && !hasVaultEnv && !isNetwork) {
-            PermissionRules.sessionGrantsFor(sessionId, sessionScope)
+            ShellPolicy.sessionGrantsFor(sessionId, sessionScope)
         } else {
             emptyList()
         }
         val covered = !hasVaultEnv && !isNetwork && verdict.level == CommandRisk.Level.NORMAL && (
             (canGrant && ShellGrants.isCovered(command, grants)) ||
-                ShellGrants.isCovered(command, sessionGrants) ||
-                (grantDir != null && PermissionRules.categoryCovers(
-                    command,
-                    PermissionRules.categoriesFor(context, grantDir),
-                ))
+                ShellGrants.isCovered(command, sessionGrants)
             )
-        val prompt = PermissionRules.needsPrompt(
+        val prompt = ShellPolicy.needsPrompt(
             level = verdict.level,
-            confirmRisky = risky,
-            confirmChanges = changes,
-            promptNetwork = PermissionRules.promptNetwork(context),
             isNetwork = isNetwork,
             hasVaultEnv = hasVaultEnv,
             covered = covered,
@@ -264,7 +259,7 @@ object ShellApproval {
                     ShellGrants.add(context, grantDir!!, rememberPrefix)
                 }
                 if (sessionPrefix != null && sessionId != null && rememberSessionApproved(outcome.items)) {
-                    PermissionRules.addSessionGrant(sessionId, sessionScope, sessionPrefix)
+                    ShellPolicy.addSessionGrant(sessionId, sessionScope, sessionPrefix)
                 }
                 null
             } else {

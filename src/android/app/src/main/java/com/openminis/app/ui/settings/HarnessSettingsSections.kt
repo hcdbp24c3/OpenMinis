@@ -29,8 +29,8 @@ internal fun HarnessSettingsSections() {
         val rows = projects.flatMap { (dir, grants) -> grants.map { dir to it } }
         SettingsSection(
             header = "Remembered shell approvals",
-            footer = "Commands starting with these words run without asking in that project, when " +
-                "\"Ask before any command that changes things\" is on. Risky commands still ask every time. " +
+            footer = "Commands starting with these words run without asking in that project. " +
+                "Risky, network and vault-secret commands still ask every time. " +
                 "Tap one to remove it.",
         ) {
             rows.forEachIndexed { index, (dir, grant) ->

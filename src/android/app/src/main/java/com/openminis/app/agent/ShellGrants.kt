@@ -6,8 +6,8 @@ import org.json.JSONArray
 /**
  * [T-coding-m13-grants] "Always allow this command in this project".
  *
- * With "Ask before any command that changes things" switched on, every build,
- * test run and `git add` stops for a tap. A grant is a command prefix (one or
+ * Under the single approval policy every build, test run and `git add`
+ * stops for a tap unless the user remembered it. A grant is a command prefix (one or
  * two words, such as `./gradlew test` or `git add`) the user chose to stop
  * being asked about, for one project directory.
  *
@@ -92,7 +92,7 @@ object ShellGrants {
         // [audit-p0a] A grant never covers a network command, so a network
         // prefix is not grantable at all: `npm install`, `gh api`,
         // `terraform destroy`, `docker pull` ask every time.
-        if (PermissionRules.isNetworkCommand(words.joinToString(" "))) return null
+        if (ShellPolicy.isNetworkCommand(words.joinToString(" "))) return null
         val needsSub = head in NEEDS_SUBCOMMAND || name in NEEDS_SUBCOMMAND
         if (needsSub) {
             // [audit-p0a] `npm run` alone would widen to every script,
@@ -140,7 +140,7 @@ object ShellGrants {
 
     /**
      * [audit-p0a] True when a segment changes directory out of the project
-     * tree a grant/category belongs to: an absolute path, `~`, `..`, or a
+     * tree a grant belongs to: an absolute path, `~`, `..`, or a
      * bare `cd` (home). A relative sub-directory stays inside.
      */
     internal fun segmentEscapesProject(words: List<String>): Boolean {
@@ -218,7 +218,7 @@ object ShellGrants {
         if (CommandRisk.classify(command).level == CommandRisk.Level.DANGEROUS) return false
         // [audit-p0a] Network commands ask every time; no grant covers one,
         // however the grant was stored.
-        if (PermissionRules.isNetworkCommand(command)) return false
+        if (ShellPolicy.isNetworkCommand(command)) return false
         val valid = grants.mapNotNull { grantWords(it) }
         if (valid.isEmpty()) return false
         val segments = CommandRisk.splitSegments(command)
@@ -243,7 +243,7 @@ object ShellGrants {
         if (hasUnmatchableSyntax(command)) return null
         if (CommandRisk.classify(command).level != CommandRisk.Level.NORMAL) return null
         // [audit-p0a] Never offer to remember a network command.
-        if (PermissionRules.isNetworkCommand(command)) return null
+        if (ShellPolicy.isNetworkCommand(command)) return null
         val valid = grants.mapNotNull { grantWords(it) }
         var suggestion: String? = null
         for (segment in CommandRisk.splitSegments(command)) {

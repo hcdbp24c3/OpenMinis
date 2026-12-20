@@ -17,7 +17,7 @@ import org.json.JSONObject
  * What still applies, and where:
  *  - plan mode: `PlanMode.refusal` runs in `executeTool` before this, on the
  *    command as written, wherever it is going to run;
- *  - approval: [ShellApproval.check] is called here with the same switches and
+ *  - approval: [ShellApproval.check] is called here with the same policy and
  *    the same risk classifier, but with its own place label and its own grant
  *    key ([SshEnvironment.grantKey]) — an always-allow prefix given for the
  *    sandbox never covers a host, and one host's never covers another;
@@ -93,7 +93,7 @@ object SshShell {
         val script = SshCommand.shellScript(cwd.dir, command)
         SshCommand.scriptError(script)?.let { return refuse(it) }
 
-        // Same gate, same switches, judged on the command as the model wrote it.
+        // Same gate, same policy, judged on the command as the model wrote it.
         ShellApproval.check(
             context = context,
             command = command,
