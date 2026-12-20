@@ -79,7 +79,7 @@ object GitHubLoop {
                 dash = true
             }
         }
-        return sb.toString().trim('-')
+        return sb.toString().take(maxChars).trim('-')
     }
 
     /** The branch a fix for [ref] goes on. Deterministic, so a re-run updates the same PR. */

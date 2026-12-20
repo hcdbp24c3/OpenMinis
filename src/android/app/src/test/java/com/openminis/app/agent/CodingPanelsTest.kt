@@ -102,14 +102,14 @@ class CodingPanelsTest {
     }
 
     @Test
-    fun `the slash commands are the three panels`() {
+    fun `the slash commands are the panels`() {
         assertEquals(CodingPanels.ALL, PanelCommands.ALL.map { it.id })
-        assertEquals(listOf("Changes", "Git", "Todo", "Build"), PanelCommands.ALL.map { it.title })
+        assertEquals(listOf("Changes", "Git", "Todo", "Build", "Prompts"), PanelCommands.ALL.map { it.title })
         for (c in PanelCommands.ALL) {
             assertTrue(c.id, c.subtitle.isNotBlank())
             assertEquals(c.id, CodingPanels.normalize(c.id))
             assertNull("a panel command is an action, not a prompt", CodingCommands.promptFor(c.id))
         }
-        assertEquals(setOf("changes", "git", "todo", "build"), PanelCommands.IDS)
+        assertEquals(setOf("changes", "git", "todo", "build", "prompts"), PanelCommands.IDS)
     }
 }

@@ -81,7 +81,7 @@ class LspServersTest {
         val py = LspServers.CLIENT_PY
         assertTrue(py.contains("textDocument/didOpen"))
         assertFalse(py.contains("didChange"))
-        assertFalse(py.contains("didSave\""))
+        assertTrue(py.contains("\"didSave\": False"))
         assertTrue(py.contains("\"applyEdit\": False"))
         assertTrue(py.contains("read-only client"))
         // No file writes in the client.

@@ -29,17 +29,16 @@ object CodingPrompt {
         "Coding tools of this app (the same for every model; ignore this for ordinary chat):\n" +
             "- grep, glob, todo_write, turn_changes, file_undo, apply_patch, show_panel, build_test, lsp, github: direct tools, like file_read. grep is not shell grep.\n" +
             "- Project: pass `cwd` to shell_execute once; later commands, grep and glob start there.\n" +
-            "- Search: grep finds text inside files, glob finds files by name pattern.\n" +
+            "- Search: grep = text inside files, glob = files by name.\n" +
             "- Steps: three or more steps, call todo_write with the complete list every time.\n" +
             "- apply_patch adds/updates/deletes/moves several files atomically; one bad hunk changes nothing.\n" +
             "- Undo: file_undo takes back your last file_write, file_edit or apply_patch file.\n" +
             "- Plan mode: when the runtime context says plan mode is ON, only read and propose. The user turns it off with /plan.\n" +
             "- Review: turn_changes returns the diff of everything changed since this turn started. Call it before you report a change.\n" +
-            "- Panels: show_panel opens a screen of the app for the user. \"Show the changes\", \"open the review\", \"show the diff\": call show_panel with panel \"changes\". \"Open git\", \"source control\", \"commit screen\": panel \"git\". \"Show the todo list\", \"show the tasks\": panel \"todo\". \"Build status\": panel \"build\" (build_test runs it). \"My prompts\", \"jump to a message\": panel \"prompts\". Never answer that you cannot open these panels; call show_panel. The user can also type /changes, /git, /todo, /build or /prompts.\n" +
-            "- Code intelligence: lsp answers definition/references/hover/diagnostics read-only when a language server is installed; if it says none is, use grep and do not install one unasked.\n" +
-            "- GitHub: github reads issues/PRs and opens or updates a PR (push first). It cannot merge: report the PR link and stop for the user's approval. /fix <issue> starts that loop.\n" +
-            "- Credentials: need a key/token? Call vault_request (when available); you get a reference, never the value. Use via vault_env or web_fetch header. Never ask for secrets in chat.\n" +
-            "- Long commands (dev server, watcher, long build): shell_job runs one in the background; read with action \"output\", stop with \"kill\".\n" +
+            "- Panels: show_panel opens a screen for the user — \"show the changes/diff\": panel \"changes\"; \"open git/source control\": panel \"git\"; \"todo list/tasks\": panel \"todo\"; \"build status\": panel \"build\"; \"my prompts\": panel \"prompts\". Never say you cannot open them. Also /changes, /git, /todo, /build, /prompts.\n" +
+            "- lsp: definition/references/hover/diagnostics, read-only; no server installed → grep, install nothing unasked. github: read issues/PRs, open/update a PR (push first); cannot merge — report the link, stop. /fix <issue> starts that loop.\n" +
+            "- Credentials: vault_request gives a reference, never the value; use via vault_env/web_fetch header. Never ask for secrets in chat.\n" +
+            "- Long commands: shell_job in the background; action \"output\" reads, \"kill\" stops.\n" +
             "- A tool that is not in your tool list is switched off for this run: say so and carry on with shell_execute."
 
     const val BASE_SECTION: String =

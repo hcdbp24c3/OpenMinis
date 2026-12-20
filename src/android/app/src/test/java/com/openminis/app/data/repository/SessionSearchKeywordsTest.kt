@@ -103,7 +103,7 @@ class SessionSearchKeywordsTest {
         db = DriverManager.getConnection("jdbc:sqlite::memory:")
         db.createStatement().use {
             it.execute("CREATE TABLE sessions (id TEXT, title TEXT, model_id TEXT, created_at INTEGER, updated_at INTEGER)")
-            it.execute("CREATE TABLE messages (session_id TEXT, sort_order INTEGER, parts_json TEXT)")
+            it.execute("CREATE TABLE messages (id TEXT, session_id TEXT, sort_order INTEGER, parts_json TEXT)")
         }
         session("text", "Chat one", listOf(listOf(text("I like apple pie"))))
         session("output", "Chat two", listOf(listOf(toolResult("t1", "banana count: 3"))))
@@ -138,8 +138,9 @@ class SessionSearchKeywordsTest {
             it.setString(1, id); it.setString(2, title); it.setLong(3, t0); it.setLong(4, t0); it.execute()
         }
         messages.forEachIndexed { i, parts ->
-            db.prepareStatement("INSERT INTO messages VALUES (?, ?, ?)").use {
-                it.setString(1, id); it.setInt(2, i); it.setString(3, "[" + parts.joinToString(",") + "]"); it.execute()
+            db.prepareStatement("INSERT INTO messages VALUES (?, ?, ?, ?)").use {
+                it.setString(1, "$id-$i"); it.setString(2, id); it.setInt(3, i)
+                it.setString(4, "[" + parts.joinToString(",") + "]"); it.execute()
             }
         }
     }
