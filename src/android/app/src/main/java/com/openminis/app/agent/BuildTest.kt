@@ -211,7 +211,7 @@ object BuildTest {
      * Empty when there is no project or nothing is recognised.
      */
     fun detectFor(context: Context, sessionId: String): Pair<String?, List<Detected>> {
-        val dir = if (sessionId.isEmpty()) null else SessionProject.get(context, sessionId)
+        val dir = (if (sessionId.isEmpty()) null else SessionProject.get(context, sessionId))
             ?: return null to emptyList()
         val host = try {
             PRootKernel.resolveSessionHostPath(sessionId, dir, context)
