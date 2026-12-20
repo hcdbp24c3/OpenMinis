@@ -4,12 +4,12 @@ import android.content.Context
 import com.openminis.app.data.ContextOffload
 import com.openminis.app.data.model.AgentToolDefinition
 import com.openminis.app.data.model.AgentToolParam
+import com.openminis.app.tools.ApplyPatchTool
 import com.openminis.app.tools.FileEditTool
 import com.openminis.app.tools.FileJournal
 import com.openminis.app.tools.FileReadTool
 import com.openminis.app.tools.FileToolIO
 import com.openminis.app.tools.FileUndoTool
-import com.openminis.app.tools.ApplyPatchTool
 import com.openminis.app.tools.FileWriteTool
 import com.openminis.app.tools.ReadImageTool
 import com.openminis.app.tools.SearchTools

@@ -685,7 +685,7 @@ internal object ContextTrimPlanner {
      * whole under L2L3 / SK, so the history always shows one normal call of
      * the kind the model must write in full.
      */
-    val INTACT_EXAMPLE_TOOLS: Set<String> = setOf("file_write", "file_edit", "shell_execute", "memory_write", "subagent_task")
+    val INTACT_EXAMPLE_TOOLS: Set<String> = setOf("file_write", "file_edit", "apply_patch", "shell_execute", "memory_write", "subagent_task")
 
     /** A call whose string arguments add up to more than this is not kept as the example. [Untested value.] */
     const val INTACT_EXAMPLE_MAX_CHARS = 3_000

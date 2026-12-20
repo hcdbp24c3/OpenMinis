@@ -112,7 +112,7 @@ class ScheduledRunNotificationTest {
         val fg = n.indexOf("if (isAppForeground()) return")
         val lookup = n.indexOf("ScheduledRunNotification.taskIdOpeningTurn")
         assertTrue(gates in 0 until lookup && fg in 0 until lookup)
-        assertTrue(n.contains("postNotification(sessionId, title, body, ScheduledRunNotification.tag(taskId))"))
+        assertTrue(n.contains("postNotification(sessionId, title, body, ScheduledRunNotification.tag(taskId), outcome)"))
         assertTrue(n.contains("nm.notify(tag, sessionId.hashCode(), notification)"))
         // Cleared on foreground by (tag, id), so tagged entries go too.
         assertTrue(n.contains("nm.cancel(sb.tag, sb.id)"))

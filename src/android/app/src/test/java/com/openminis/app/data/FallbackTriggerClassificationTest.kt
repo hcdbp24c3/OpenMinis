@@ -325,7 +325,7 @@ class FallbackTriggerClassificationTest {
 
     @Test
     fun `production still builds the trail from the provider detail`() {
-        assertTrue(vmSrc.contains("actual is com.openminis.app.data.model.LLMError.ProviderError -> actual.detail"))
+        assertTrue(vmSrc.contains("fallbackDecision.reason + \": \" + actual.detail.take(160)"))
         assertTrue(vmSrc.contains("val trail = (fallbackReasons + skipped).joinToString(\"\\n\")"))
         assertTrue(vmSrc.contains("throw com.openminis.app.data.model.LLMError.ProviderError(\"\$trail\\n\$finalDesc\")"))
     }
