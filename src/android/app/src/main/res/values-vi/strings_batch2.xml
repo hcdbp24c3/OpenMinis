@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch2] /goal loop, Build &amp; Test dashboard, permission presets, theme presets. -->
+<resources>
+    <string name="goal_chip">Mục tiêu · lượt %1$d/%2$d · chạm để dừng</string>
+
+    <string name="build_test_title">Build &amp; Test</string>
+    <string name="build_test_chip">Build &amp; Test</string>
+    <string name="build_test_chip_passed">Build &amp; Test · đạt</string>
+    <string name="build_test_chip_failed">Build &amp; Test · lỗi</string>
+    <string name="build_test_no_project">Chat này chưa có thư mục project. Hãy bảo agent làm việc trong một thư mục project trước.</string>
+    <string name="build_test_detecting">Đang nhận diện lệnh của project…</string>
+    <string name="build_test_none_detected">Không nhận diện được lệnh build/test nào trong project này.</string>
+    <string name="build_test_run">Chạy</string>
+    <string name="build_test_running">Đang chạy…</string>
+    <string name="build_test_passed">Đạt: %1$s (exit %2$d, %3$ds)</string>
+    <string name="build_test_failed">Lỗi: %1$s (exit %2$d, %3$ds)</string>
+    <string name="build_test_close">Đóng</string>
+
+    <string name="perm_cancel">Huỷ</string>
+    <string name="perm_preset_title">Preset quyền</string>
+    <string name="perm_preset_footer">Lệnh chỉ đọc luôn chạy không cần hỏi. Lệnh nguy hiểm, lệnh mạng và lệnh dùng secret trong vault hỏi ở mọi preset; không có chế độ bỏ qua phê duyệt.</string>
+    <string name="perm_preset_strict">Chặt</string>
+    <string name="perm_preset_strict_sub">Hỏi trước mọi lệnh không phải chỉ đọc.</string>
+    <string name="perm_preset_balanced">Cân bằng</string>
+    <string name="perm_preset_balanced_sub">Hỏi trước lệnh nguy hiểm và lệnh mạng; thay đổi local thông thường vẫn chạy.</string>
+    <string name="perm_preset_trusted">Project tin cậy</string>
+    <string name="perm_preset_trusted_sub">Hỏi trước thay đổi, trừ lệnh build, test và lint chạy không cần hỏi.</string>
+    <string name="perm_preset_custom">Tuỳ chỉnh</string>
+    <string name="perm_preset_custom_sub">Các công tắc phía trên không còn khớp preset nào. Chọn một preset để đặt lại.</string>
+    <string name="perm_rules_title">Quy tắc theo project</string>
+    <string name="perm_rules_footer">Danh mục và tiền tố được phép chạy không cần hỏi, theo từng project. Chạm vào tiền tố để xoá. Lệnh nguy hiểm, lệnh mạng và lệnh dùng secret vault vẫn hỏi mỗi lần.</string>
+    <string name="perm_categories_custom">Danh mục đã đặt riêng cho project này</string>
+    <string name="perm_categories_preset">Danh mục theo preset</string>
+    <string name="perm_categories_follow_preset">Theo preset trở lại</string>
+    <string name="perm_category_build">Cho phép lệnh build</string>
+    <string name="perm_category_test">Cho phép lệnh test</string>
+    <string name="perm_category_lint">Cho phép lệnh lint</string>
+    <string name="perm_category_git">Cho phép git add / commit</string>
+    <string name="perm_rule_prefix">Tiền tố đã nhớ</string>
+    <string name="perm_rule_remove">Xoá</string>
+    <string name="perm_rule_add">Thêm tiền tố đã nhớ…</string>
+    <string name="perm_rule_add_title">Nhớ một tiền tố lệnh</string>
+    <string name="perm_rule_add_body">Lệnh bắt đầu bằng tiền tố này chạy không cần hỏi trong %1$s. Một hoặc hai từ, ví dụ ./gradlew test hoặc git add.</string>
+    <string name="perm_rule_add_hint">Shell, trình thông dịch, công cụ tải xuống, lệnh xoá/di chuyển và git push không bao giờ nhớ được.</string>
+    <string name="perm_rule_add_invalid">Tiền tố này không nhớ được.</string>
+    <string name="perm_rule_add_confirm">Thêm</string>
+    <string name="perm_session_title">Đã nhớ trong phiên này</string>
+    <string name="perm_session_footer">Được phép trong một chat cho tới khi app khởi động lại. Chạm để xoá.</string>
+    <string name="perm_session_chat">Chat %1$s</string>
+
+    <string name="theme_preset_title">Preset giao diện</string>
+    <string name="theme_preset_footer">Preset đổi màu toàn bộ app, kể cả chat. Chỉ lưu trên thiết bị này.</string>
+    <string name="theme_preset_default">Mặc định</string>
+    <string name="theme_preset_ocean">Đại dương</string>
+    <string name="theme_preset_forest">Rừng</string>
+    <string name="theme_preset_sunset">Hoàng hôn</string>
+    <string name="theme_preset_mono">Đơn sắc</string>
+    <string name="theme_preset_custom">Bảng màu tuỳ chỉnh</string>
+    <string name="theme_preset_custom_sub">Chọn bốn màu; phần còn lại tự suy ra.</string>
+    <string name="theme_custom_edit">Sửa màu tuỳ chỉnh…</string>
+    <string name="theme_custom_title">Bảng màu tuỳ chỉnh</string>
+    <string name="theme_custom_body">Màu hex, ví dụ #528AD2. Bản tối tự suy ra từ cùng lựa chọn.</string>
+    <string name="theme_custom_primary">Màu chính</string>
+    <string name="theme_custom_background">Nền</string>
+    <string name="theme_custom_surface">Bề mặt</string>
+    <string name="theme_custom_text">Chữ</string>
+    <string name="theme_custom_apply">Áp dụng</string>
+</resources>

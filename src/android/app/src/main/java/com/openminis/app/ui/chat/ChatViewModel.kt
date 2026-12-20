@@ -4569,6 +4569,13 @@ class ChatViewModel(
             title = "Plan",
             subtitle = "",
         ),
+        // [batch2-goal] /goal loop: a tap fills the composer with the syntax.
+        SlashCommand(
+            id = com.openminis.app.agent.GoalLoop.ID,
+            icon = Icons.Outlined.Build,
+            title = com.openminis.app.agent.GoalLoop.TITLE,
+            subtitle = "Loop until the goal is met or a limit stops it",
+        ),
     ) + com.openminis.app.agent.PanelCommands.ALL.map { c ->
         // [T-coding-m10-panels] /changes, /git, /todo open a coding panel directly.
         SlashCommand(id = c.id, icon = Icons.Outlined.Build, title = c.title, subtitle = c.subtitle)
@@ -4672,6 +4679,14 @@ class ChatViewModel(
         com.openminis.app.agent.CustomCommands.composerTextFor(
             context, activeSessionId, cmd.id, saved, customCommandReservedNames(),
         )?.let { filled ->
+            _pendingCaret.value = filled.length
+            return filled
+        }
+
+        // [batch2-goal] A tap fills "/goal " (plus whatever was typed as the
+        // objective); sending it starts the loop via tryExecuteInputAsSlashCommand.
+        if (cmd.id == com.openminis.app.agent.GoalLoop.ID) {
+            val filled = if (saved.isNullOrBlank()) "/goal " else "/goal " + saved.trim()
             _pendingCaret.value = filled.length
             return filled
         }
@@ -4826,6 +4841,16 @@ class ChatViewModel(
             appendSystemInfo(text = reply, iconKind = "study")
             return true
         }
+        // [batch2-goal] "/goal <objective> [--turns N] [--check <cmd>]" carries
+        // arguments, so it is parsed here instead of matching a bare title.
+        val afterSlash = trimmed.drop(1)
+        if (afterSlash.equals("goal", ignoreCase = true) ||
+            afterSlash.startsWith("goal ", ignoreCase = true) ||
+            afterSlash.startsWith("goal\t", ignoreCase = true)
+        ) {
+            handleGoalCommand(afterSlash.drop(4).trim())
+            return true
+        }
         val name = trimmed.drop(1).lowercase()
         val cmd = availableSlashCommands.firstOrNull { it.title.lowercase() == name }
             ?: return false
@@ -4834,6 +4859,189 @@ class ChatViewModel(
         if (com.openminis.app.agent.CodingCommands.promptFor(cmd.id) != null) return false
         executeSlashCommand(cmd)
         return true
+    }
+
+    // ── [batch2-goal] /goal loop driver ────────────────────────────────
+    //
+    // A goal turn is an ordinary turn submitted through the same funnel as a
+    // typed message. When it ends, the watcher below accounts the turn
+    // (turns / tokens / elapsed), runs the check command when there is one,
+    // and either submits the continuation or reports the stop reason. Only
+    // turns this driver submitted are counted ([goalAwaitingTurn]).
+
+    @Volatile
+    private var goalAwaitingTurn = false
+
+    @Suppress("unused")
+    private val goalWatcher = viewModelScope.launch {
+        var wasStreaming = false
+        _isStreaming.collect { streaming ->
+            val ended = wasStreaming && !streaming
+            wasStreaming = streaming
+            if (ended && goalAwaitingTurn) onGoalTurnEnded()
+        }
+    }
+
+    private fun handleGoalCommand(rest: String) {
+        val goal = com.openminis.app.agent.GoalLoop
+        when (val parsed = goal.parse(rest)) {
+            is com.openminis.app.agent.GoalLoop.Parsed.Invalid ->
+                appendSystemInfo(text = parsed.message, iconKind = "goal")
+            is com.openminis.app.agent.GoalLoop.Parsed.Stop -> {
+                if (goal.requestCancel(context, activeSessionId)) {
+                    if (goalAwaitingTurn) {
+                        appendSystemInfo(
+                            text = "Goal will stop after the current turn.",
+                            iconKind = "goal",
+                        )
+                    } else {
+                        reportGoalStop()
+                    }
+                } else {
+                    appendSystemInfo(text = "No goal is running in this chat.", iconKind = "goal")
+                }
+            }
+            is com.openminis.app.agent.GoalLoop.Parsed.StatusQuery -> {
+                val state = goal.get(context, activeSessionId)
+                appendSystemInfo(
+                    text = state?.let { goal.statusLine(it) } ?: "No goal in this chat.\n" + goal.USAGE,
+                    iconKind = "goal",
+                )
+            }
+            is com.openminis.app.agent.GoalLoop.Parsed.Start -> startGoal(parsed.spec)
+        }
+    }
+
+    private fun startGoal(spec: com.openminis.app.agent.GoalLoop.Spec) {
+        val goal = com.openminis.app.agent.GoalLoop
+        val existing = goal.get(context, activeSessionId)
+        if (existing?.isActive == true) {
+            appendSystemInfo(
+                text = "A goal is already running: ${existing.spec.objective}\n" +
+                    "Stop it first with /goal stop.",
+                iconKind = "goal",
+            )
+            return
+        }
+        if (_isStreaming.value || _isCompacting.value) {
+            appendSystemInfo(
+                text = "Wait for the current turn to finish before starting a goal.",
+                iconKind = "goal",
+            )
+            return
+        }
+        viewModelScope.launch {
+            val stats = loadSessionTokenStats()
+            val state = com.openminis.app.agent.GoalLoop.State(
+                spec = spec,
+                tokensBaseline = stats.input + stats.output,
+                startedAtMs = System.currentTimeMillis(),
+            )
+            goal.put(context, activeSessionId, state)
+            appendSystemInfo(
+                text = "Goal started: ${spec.objective} · up to ${spec.maxTurns} turns" +
+                    (spec.maxTokens?.let { " · $it tokens" } ?: "") +
+                    (spec.maxMinutes?.let { " · $it min" } ?: "") +
+                    (spec.checkCommand?.let { " · check: $it" } ?: "") +
+                    ". Tap the goal chip or send /goal stop to cancel.",
+                iconKind = "goal",
+            )
+            submitGoalTurn(goal.firstPrompt(spec))
+        }
+    }
+
+    private fun submitGoalTurn(prompt: String) {
+        goalAwaitingTurn = true
+        com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        val outcome = submitPrompt(prompt)
+        if (outcome is SubmitOutcome.Rejected) {
+            goalAwaitingTurn = false
+            val goal = com.openminis.app.agent.GoalLoop
+            val state = goal.get(context, activeSessionId)
+            if (state?.isActive == true) {
+                goal.put(
+                    context, activeSessionId,
+                    state.copy(
+                        status = com.openminis.app.agent.GoalLoop.Status.STOPPED,
+                        stopReason = com.openminis.app.agent.GoalLoop.StopReason.CANCELLED,
+                    ),
+                )
+                reportGoalStop()
+            }
+            appendSystemInfo(
+                text = "Goal turn was not sent (${outcome.reason}); the goal stopped.",
+                iconKind = "goal",
+            )
+        }
+    }
+
+    private fun reportGoalStop() {
+        val goal = com.openminis.app.agent.GoalLoop
+        val state = goal.get(context, activeSessionId) ?: return
+        if (state.reported) return
+        goal.put(context, activeSessionId, state.copy(reported = true))
+        appendSystemInfo(text = goal.stopSummary(state), iconKind = "goal")
+    }
+
+    private fun onGoalTurnEnded() {
+        // Queued prompts run next; the goal decision waits for the queue to
+        // drain so a user follow-up is not mistaken for a goal turn.
+        if (_promptQueue.value.isNotEmpty()) return
+        goalAwaitingTurn = false
+        val goal = com.openminis.app.agent.GoalLoop
+        val state = goal.get(context, activeSessionId) ?: return
+        if (!state.isActive) {
+            reportGoalStop()
+            return
+        }
+        viewModelScope.launch {
+            val stats = loadSessionTokenStats()
+            var updated = state.copy(
+                turnsUsed = state.turnsUsed + 1,
+                tokensUsed = (stats.input + stats.output - state.tokensBaseline).coerceAtLeast(0),
+            )
+            var checkTail: String? = null
+            var checkExit: Int? = null
+            val check = updated.spec.checkCommand
+            if (check != null) {
+                val dir = com.openminis.app.agent.SessionProject.get(context, activeSessionId)
+                    ?: com.openminis.app.agent.SessionProject.DEFAULT_DIR
+                val (exit, tail) = try {
+                    com.openminis.app.agent.BuildTest.runCheck(activeSessionId, dir, check)
+                } catch (_: Exception) {
+                    -1 to ""
+                }
+                checkExit = exit
+                checkTail = tail
+                updated = updated.copy(lastCheckExit = exit)
+            }
+            // The user may have cancelled while the check ran.
+            val latest = goal.get(context, activeSessionId)
+            val cancelled = latest != null && !latest.isActive &&
+                latest.stopReason == com.openminis.app.agent.GoalLoop.StopReason.CANCELLED
+            val lastText = _messages.value.lastOrNull { it.role == "assistant" }?.let { msg ->
+                msg.content + "\n" + msg.toolBlocks
+                    .filter { it.kind == "text" }
+                    .joinToString("\n") { it.content }
+            }.orEmpty()
+            val stop = goal.stopReasonAfterTurn(
+                state = updated,
+                nowMs = System.currentTimeMillis(),
+                checkExit = checkExit,
+                lastAssistantText = lastText,
+                cancelled = cancelled,
+            )
+            if (stop != null) {
+                goal.put(
+                    context, activeSessionId,
+                    updated.copy(status = com.openminis.app.agent.GoalLoop.Status.STOPPED, stopReason = stop),
+                )
+                reportGoalStop()
+            } else {
+                goal.put(context, activeSessionId, updated)
+                submitGoalTurn(goal.continuationPrompt(updated, checkTail))
+            }
+        }
     }
 
     /**
@@ -16134,6 +16342,11 @@ class ChatViewModel(
             // a sub agent has no screen and is refused.
             com.openminis.app.tools.ShowPanelTool.NAME ->
                 com.openminis.app.tools.ShowPanelTool.execute(argsJson, activeSessionId, isSubAgent = helperConfig != null)
+            // [batch2-build] Build & Test dashboard: detect / run / status.
+            com.openminis.app.tools.BuildTestTool.NAME ->
+                com.openminis.app.tools.BuildTestTool.execute(
+                    argsJson, context, activeSessionId, isSubAgent = helperConfig != null,
+                )
             // [T-coding-m13-subagent-define] The main agent defines its own sub
             // agent; refused for a sub agent and when the switch is off.
             com.openminis.app.tools.SubAgentDefineTool.NAME ->
@@ -18049,6 +18262,9 @@ class ChatViewModel(
                 isSubAgent = helperConfig != null,
                 // [T-coding-m13-grants] Remembered prefixes belong to a project.
                 grantDir = projectDir.dir,
+                // [batch2-permissions] Session remembers; vault-env always asks.
+                sessionId = activeSessionId,
+                hasVaultEnv = vaultBindings.isNotEmpty(),
             )?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
 
             // [T-secure-vault] Resolve references to values only now, after
@@ -21665,6 +21881,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         "todo_write" -> "Update Tasks"
         "turn_changes" -> "Review Changes"
         "show_panel" -> "Open Panel" // [T-coding-m10-panels]
+        "build_test" -> "Build & Test" // [batch2-build]
         "grep" -> "Search Files"
         "glob" -> "Find Files"
         "browser_use" -> "Browse Web"

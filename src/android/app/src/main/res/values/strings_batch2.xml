@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch2] /goal loop, Build &amp; Test dashboard, permission presets, theme presets. -->
+<resources>
+    <string name="goal_chip">Goal · turn %1$d/%2$d · tap to stop</string>
+
+    <string name="build_test_title">Build &amp; Test</string>
+    <string name="build_test_chip">Build &amp; Test</string>
+    <string name="build_test_chip_passed">Build &amp; Test · passed</string>
+    <string name="build_test_chip_failed">Build &amp; Test · failed</string>
+    <string name="build_test_no_project">No project directory set for this chat yet. Ask the agent to work in a project folder first.</string>
+    <string name="build_test_detecting">Detecting project commands…</string>
+    <string name="build_test_none_detected">No build/test commands detected in this project.</string>
+    <string name="build_test_run">Run</string>
+    <string name="build_test_running">Running…</string>
+    <string name="build_test_passed">Passed: %1$s (exit %2$d, %3$ds)</string>
+    <string name="build_test_failed">Failed: %1$s (exit %2$d, %3$ds)</string>
+    <string name="build_test_close">Close</string>
+
+    <string name="perm_cancel">Cancel</string>
+    <string name="perm_preset_title">Permission preset</string>
+    <string name="perm_preset_footer">Read-only commands always run without asking. Risky commands, network commands and commands using a vault secret ask in every preset; there is no mode that skips approval.</string>
+    <string name="perm_preset_strict">Strict</string>
+    <string name="perm_preset_strict_sub">Ask before anything that is not read-only.</string>
+    <string name="perm_preset_balanced">Balanced</string>
+    <string name="perm_preset_balanced_sub">Ask before risky and network commands; ordinary local changes run.</string>
+    <string name="perm_preset_trusted">Trusted project</string>
+    <string name="perm_preset_trusted_sub">Ask before changes, except build, test and lint commands, which run without asking.</string>
+    <string name="perm_preset_custom">Custom</string>
+    <string name="perm_preset_custom_sub">The switches above no longer match a preset. Pick a preset to reset them.</string>
+    <string name="perm_rules_title">Project rules</string>
+    <string name="perm_rules_footer">Categories and prefixes allowed without asking, per project. Tap a prefix to remove it. Risky, network and vault-secret commands still ask every time.</string>
+    <string name="perm_categories_custom">Categories set for this project</string>
+    <string name="perm_categories_preset">Categories follow the preset</string>
+    <string name="perm_categories_follow_preset">Follow the preset again</string>
+    <string name="perm_category_build">Allow build commands</string>
+    <string name="perm_category_test">Allow test commands</string>
+    <string name="perm_category_lint">Allow lint commands</string>
+    <string name="perm_category_git">Allow git add / commit</string>
+    <string name="perm_rule_prefix">Remembered prefix</string>
+    <string name="perm_rule_remove">Remove</string>
+    <string name="perm_rule_add">Add a remembered prefix…</string>
+    <string name="perm_rule_add_title">Remember a command prefix</string>
+    <string name="perm_rule_add_body">Commands starting with this prefix run without asking in %1$s. One or two words, for example ./gradlew test or git add.</string>
+    <string name="perm_rule_add_hint">Shells, interpreters, download tools, delete/move commands and git push can never be remembered.</string>
+    <string name="perm_rule_add_invalid">This prefix cannot be remembered.</string>
+    <string name="perm_rule_add_confirm">Add</string>
+    <string name="perm_session_title">Remembered for this session</string>
+    <string name="perm_session_footer">Allowed in one chat until the app restarts. Tap to remove.</string>
+    <string name="perm_session_chat">Chat %1$s</string>
+
+    <string name="theme_preset_title">Theme preset</string>
+    <string name="theme_preset_footer">A preset recolours the whole app, chat included. It is stored only on this device.</string>
+    <string name="theme_preset_default">Default</string>
+    <string name="theme_preset_ocean">Ocean</string>
+    <string name="theme_preset_forest">Forest</string>
+    <string name="theme_preset_sunset">Sunset</string>
+    <string name="theme_preset_mono">Mono</string>
+    <string name="theme_preset_custom">Custom palette</string>
+    <string name="theme_preset_custom_sub">Pick four colours; the rest is derived.</string>
+    <string name="theme_custom_edit">Edit custom colours…</string>
+    <string name="theme_custom_title">Custom palette</string>
+    <string name="theme_custom_body">Hex colours, for example #528AD2. The dark variant is derived from the same picks.</string>
+    <string name="theme_custom_primary">Primary</string>
+    <string name="theme_custom_background">Background</string>
+    <string name="theme_custom_surface">Surface</string>
+    <string name="theme_custom_text">Text</string>
+    <string name="theme_custom_apply">Apply</string>
+</resources>

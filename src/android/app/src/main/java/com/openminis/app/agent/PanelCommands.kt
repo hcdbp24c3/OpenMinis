@@ -14,6 +14,8 @@ object PanelCommands {
         Command(CodingPanels.CHANGES, "Changes", "Review what this turn changed"),
         Command(CodingPanels.GIT, "Git", "Open the Git panel for this project"),
         Command(CodingPanels.TODO, "Todo", "Show the task list"),
+        // [batch2-build]
+        Command(CodingPanels.BUILD, "Build", "Build & Test dashboard for this project"),
     )
 
     val IDS: Set<String> = ALL.map { it.id }.toSet()

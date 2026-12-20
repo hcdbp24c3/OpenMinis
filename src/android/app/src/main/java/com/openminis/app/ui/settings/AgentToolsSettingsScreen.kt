@@ -249,6 +249,8 @@ fun AgentToolsSettingsScreen(
                 showDivider = false,
             )
         }
+        // [batch2-permissions] Presets, safe categories, rule editor, session remembers.
+        PermissionRulesSection()
         // [T-coding-m13-grants] [T-coding-m13-redact] Remembered approvals and secret masking.
         HarnessSettingsSections()
         // [T-coding-m15-ssh] SSH hosts: a second place a conversation can run.

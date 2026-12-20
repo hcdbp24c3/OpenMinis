@@ -100,6 +100,8 @@ object SshShell {
             dir = SshEnvironment.approvalPlace(profile, cwd.dir),
             isSubAgent = isSubAgent,
             grantDir = SshEnvironment.grantKey(profile.id, cwd.dir),
+            // [batch2-permissions] Session remembers apply on hosts too.
+            sessionId = activeSessionId,
         )?.let { return refuse(it) }
 
         val session = SshRunner.Session(activeSessionId, fsSessionId)

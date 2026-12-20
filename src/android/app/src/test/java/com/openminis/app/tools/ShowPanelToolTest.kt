@@ -83,12 +83,12 @@ class ShowPanelToolTest {
         assertFalse(bad.success)
         assertNull(bad.panel)
         assertTrue(bad.text.contains("'terminal'"))
-        assertTrue(bad.text.contains("changes, git, todo"))
+        assertTrue(bad.text.contains("changes, git, todo, build"))
 
         val missing = ShowPanelTool.outcomeFor(null, false, "s1")
         assertFalse(missing.success)
         assertNull(missing.panel)
-        assertTrue(missing.text.contains("changes, git, todo"))
+        assertTrue(missing.text.contains("changes, git, todo, build"))
     }
 
     @Test

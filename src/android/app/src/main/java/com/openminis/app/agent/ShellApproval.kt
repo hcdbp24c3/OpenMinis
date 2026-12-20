@@ -80,6 +80,8 @@ object ShellApproval {
     /** [T-coding-m13-grants] Row ids, so the answer is read by row and not by position. */
     const val COMMAND_ITEM_ID = "shell-approval-command"
     const val REMEMBER_ITEM_ID = "shell-approval-remember"
+    // [batch2-permissions] Remember for this conversation only (in memory).
+    const val REMEMBER_SESSION_ITEM_ID = "shell-approval-remember-session"
 
     /**
      * [T-coding-m13-grants] The optional second row of the dialog. It starts
@@ -99,7 +101,8 @@ object ShellApproval {
 
     /** True when the user approved running the command itself (not merely the remember row). */
     fun commandApproved(items: List<PendingConfigChangeItem>): Boolean {
-        val row = items.firstOrNull { it.id == COMMAND_ITEM_ID } ?: items.firstOrNull { it.id != REMEMBER_ITEM_ID }
+        val row = items.firstOrNull { it.id == COMMAND_ITEM_ID }
+            ?: items.firstOrNull { it.id != REMEMBER_ITEM_ID && it.id != REMEMBER_SESSION_ITEM_ID }
         return row != null && row.isApproved
     }
 
@@ -107,11 +110,32 @@ object ShellApproval {
     fun rememberApproved(items: List<PendingConfigChangeItem>): Boolean =
         commandApproved(items) && items.any { it.id == REMEMBER_ITEM_ID && it.isApproved }
 
+    /** [batch2-permissions] The optional session-remember row, off by default. */
+    fun rememberSessionItem(prefix: String): PendingConfigChangeItem =
+        PendingConfigChangeItem(
+            id = REMEMBER_SESSION_ITEM_ID,
+            displayName = "Allow \"$prefix\" for this chat",
+            path = "until the app restarts",
+            oldDisplay = "",
+            newDisplay = "Switch on to stop being asked in this conversation. " +
+                "Remove it later in Settings > Agent Tools.",
+            verb = "allow",
+            risk = ConfigRisk.NORMAL,
+            isApproved = false,
+        )
+
+    /** True when the command was approved AND the session row was switched on. */
+    fun rememberSessionApproved(items: List<PendingConfigChangeItem>): Boolean =
+        commandApproved(items) && items.any { it.id == REMEMBER_SESSION_ITEM_ID && it.isApproved }
+
     fun pendingChange(
         command: String,
         verdict: CommandRisk.Verdict,
         dir: String,
         rememberPrefix: String? = null,
+        // [batch2-permissions] Offered when there is a conversation to remember for.
+        sessionRememberPrefix: String? = null,
+        hasVaultEnv: Boolean = false,
     ): PendingConfigChange =
         PendingConfigChange(
             items = listOf(
@@ -120,7 +144,10 @@ object ShellApproval {
                     displayName = "Shell command",
                     path = "in $dir",
                     oldDisplay = "",
-                    newDisplay = verdict.reason ?: "changes files or state",
+                    newDisplay = when {
+                        hasVaultEnv -> "uses a vault secret in its environment"
+                        else -> verdict.reason ?: "changes files or state"
+                    },
                     verb = "run",
                     risk = if (verdict.level == CommandRisk.Level.DANGEROUS) {
                         ConfigRisk.DESTRUCTIVE
@@ -129,9 +156,13 @@ object ShellApproval {
                     },
                 ),
             ) + (
-                // Never for a dangerous command, whatever the caller passed.
-                if (rememberPrefix != null && verdict.level == CommandRisk.Level.NORMAL) {
-                    listOf(rememberItem(rememberPrefix, dir))
+                // Never for a dangerous command or a vault-env command,
+                // whatever the caller passed: both ask every time.
+                if (verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv) {
+                    listOfNotNull(
+                        rememberPrefix?.let { rememberItem(it, dir) },
+                        sessionRememberPrefix?.let { rememberSessionItem(it) },
+                    )
                 } else {
                     emptyList()
                 }
@@ -166,23 +197,62 @@ object ShellApproval {
         dir: String,
         isSubAgent: Boolean,
         grantDir: String? = null,
+        // [batch2-permissions] Conversation for session remembers; null = none.
+        sessionId: String? = null,
+        // [batch2-permissions] The command carries vault_env bindings: it
+        // always prompts, and no grant/category/session remember covers it.
+        hasVaultEnv: Boolean = false,
     ): String? {
         val risky = confirmRisky(context)
         val changes = confirmChanges(context)
-        if (!risky && !changes) return null
         val verdict = CommandRisk.classify(command)
-        if (!needsApproval(verdict.level, risky, changes)) return null
-        // [T-coding-m13-grants] A prefix the user chose to stop being asked about,
-        // for this project only. Dangerous commands never take this exit.
-        val canGrant = grantDir != null && verdict.level == CommandRisk.Level.NORMAL
+        // A prefix the user chose to stop being asked about, for this project
+        // only; an enabled safe category; or a session remember. Dangerous,
+        // network and vault-env commands never take these exits (enforced in
+        // ShellGrants / PermissionRules, and again by hasVaultEnv here).
+        val canGrant = grantDir != null && verdict.level == CommandRisk.Level.NORMAL && !hasVaultEnv
         val grants = if (canGrant) ShellGrants.list(context, grantDir!!) else emptyList()
-        if (canGrant && ShellGrants.isCovered(command, grants)) return null
+        val sessionGrants = if (sessionId != null && !hasVaultEnv) {
+            PermissionRules.sessionGrantsFor(sessionId)
+        } else {
+            emptyList()
+        }
+        val covered = !hasVaultEnv && verdict.level == CommandRisk.Level.NORMAL && (
+            (canGrant && ShellGrants.isCovered(command, grants)) ||
+                ShellGrants.isCovered(command, sessionGrants) ||
+                (grantDir != null && PermissionRules.categoryCovers(
+                    command,
+                    PermissionRules.categoriesFor(context, grantDir),
+                ))
+            )
+        val prompt = PermissionRules.needsPrompt(
+            level = verdict.level,
+            confirmRisky = risky,
+            confirmChanges = changes,
+            promptNetwork = PermissionRules.promptNetwork(context),
+            isNetwork = PermissionRules.isNetworkCommand(command),
+            hasVaultEnv = hasVaultEnv,
+            covered = covered,
+        )
+        if (!prompt) return null
         if (isSubAgent) return subAgentRefusal(verdict)
         val rememberPrefix = if (canGrant) ShellGrants.suggest(command, grants) else null
-        return when (val outcome = ConfigConfirmationGate.requestConfirmation(pendingChange(command, verdict, dir, rememberPrefix))) {
+        val sessionPrefix = if (sessionId != null && !hasVaultEnv &&
+            verdict.level == CommandRisk.Level.NORMAL
+        ) {
+            ShellGrants.suggest(command, sessionGrants)
+        } else {
+            null
+        }
+        return when (val outcome = ConfigConfirmationGate.requestConfirmation(
+            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv),
+        )) {
             is ConfirmOutcome.Approved -> if (commandApproved(outcome.items)) {
                 if (rememberPrefix != null && rememberApproved(outcome.items)) {
                     ShellGrants.add(context, grantDir!!, rememberPrefix)
+                }
+                if (sessionPrefix != null && sessionId != null && rememberSessionApproved(outcome.items)) {
+                    PermissionRules.addSessionGrant(sessionId, sessionPrefix)
                 }
                 null
             } else {

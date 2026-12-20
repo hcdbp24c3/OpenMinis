@@ -21,8 +21,10 @@ object CodingPanels {
     const val CHANGES = "changes"
     const val GIT = "git"
     const val TODO = "todo"
+    // [batch2-build] Build & Test dashboard.
+    const val BUILD = "build"
 
-    val ALL: List<String> = listOf(CHANGES, GIT, TODO)
+    val ALL: List<String> = listOf(CHANGES, GIT, TODO, BUILD)
 
     data class Request(val sessionId: String, val panel: String, val seq: Long)
 
@@ -42,6 +44,7 @@ object CodingPanels {
             CHANGES, "change", "review", "review_changes", "diff", "turn_changes" -> CHANGES
             GIT, "git_panel", "source_control", "scm" -> GIT
             TODO, "todos", "todo_list", "tasks", "task_list", "plan" -> TODO
+            BUILD, "build_test", "tests", "test_panel", "dashboard" -> BUILD
             else -> null
         }
     }
@@ -51,6 +54,7 @@ object CodingPanels {
         CHANGES -> "Review changes"
         GIT -> "Git"
         TODO -> "Todo list"
+        BUILD -> "Build & Test"
         else -> panel
     }
 

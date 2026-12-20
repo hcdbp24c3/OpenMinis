@@ -201,6 +201,7 @@ object ShellJobTool {
             dir = dir,
             isSubAgent = false,
             grantDir = projectDir.dir,
+            sessionId = sessionId,
         )?.let { return ToolExecutionResult(it, false, toolTitle = title) }
 
         val (job, refusal) = ShellJobs.start(

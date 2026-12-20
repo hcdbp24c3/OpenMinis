@@ -29,13 +29,14 @@ object ShowPanelTool {
             "panel=\"git\": the Git panel with status, staging, commit and branches " +
             "(use when the user asks to open git, source control or the commit screen). " +
             "panel=\"todo\": the todo list card (use when the user asks to see the task list). " +
+            "panel=\"build\": the Build & Test dashboard (use when the user asks to see build/test status). " +
             "It only opens the panel and returns no content: call turn_changes or run git when you " +
             "need to read the changes yourself. Do not call it unless the user asked to see a panel.",
         parameters = mapOf(
             "tool_title" to AgentToolParam("string", "A concise 3-8 word summary of what this tool call does, shown to the user (e.g. 'Open the Git panel')."),
             "panel" to AgentToolParam(
                 "string",
-                "Which panel to open: \"changes\", \"git\" or \"todo\".",
+                "Which panel to open: \"changes\", \"git\", \"todo\" or \"build\".",
                 enumValues = CodingPanels.ALL,
             ),
         ),
@@ -85,6 +86,7 @@ object ShowPanelTool {
             "Opened the Git panel for the user. It works on the conversation's project directory; " +
                 "if no project is set yet the panel says so."
         CodingPanels.TODO -> "Opened the todo list for the user."
+        CodingPanels.BUILD -> "Opened the Build & Test dashboard for the user."
         else -> "Opened the " + CodingPanels.label(panel) + " panel for the user."
     }
 

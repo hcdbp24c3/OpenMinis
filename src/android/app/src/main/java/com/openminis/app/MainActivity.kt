@@ -518,12 +518,20 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs = remember { getAppearancePrefs(this) }
             var themeMode by remember { mutableIntStateOf(prefs.getInt(KEY_THEME_MODE, 0)) }
+            // [batch2-theme] Bumped when a preset/custom palette changes.
+            var themePresetVersion by remember { mutableIntStateOf(0) }
             var appBaseLevel by remember { mutableIntStateOf(prefs.getInt(KEY_FONT_APP_BASE, 0)) }
 
             DisposableEffect(prefs) {
                 val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
                     when (key) {
                         KEY_THEME_MODE -> themeMode = sp.getInt(KEY_THEME_MODE, 0)
+                        com.openminis.app.ui.theme.ThemePresets.KEY_PRESET,
+                        com.openminis.app.ui.theme.ThemePresets.KEY_CUSTOM_PRIMARY,
+                        com.openminis.app.ui.theme.ThemePresets.KEY_CUSTOM_BACKGROUND,
+                        com.openminis.app.ui.theme.ThemePresets.KEY_CUSTOM_SURFACE,
+                        com.openminis.app.ui.theme.ThemePresets.KEY_CUSTOM_TEXT ->
+                            themePresetVersion += 1
                         KEY_FONT_APP_BASE -> appBaseLevel = sp.getInt(KEY_FONT_APP_BASE, 0)
                         KEY_KEEP_SCREEN_AWAKE -> applyKeepScreenAwakeFlag(
                             SessionActivityTracker.activeSessions.value.isNotEmpty()
@@ -571,7 +579,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MinisTheme(darkTheme = darkTheme, fontScale = fontScale) {
+            val themeTokens = remember(darkTheme, themePresetVersion) {
+                com.openminis.app.ui.theme.ThemePresets.tokensFor(this@MainActivity, darkTheme)
+            }
+            MinisTheme(darkTheme = darkTheme, fontScale = fontScale, tokens = themeTokens) {
                 val navController = rememberNavController().also { this.navController = it }
 
                 // T166: drive `SessionActivityTracker.setPresent` /

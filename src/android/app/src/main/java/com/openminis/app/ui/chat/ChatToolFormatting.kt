@@ -152,6 +152,7 @@ internal fun friendlyToolTitleFor(toolName: String?): String = when (toolName) {
     "todo_write" -> "Update Tasks"
     "turn_changes" -> "Review Changes"
     "show_panel" -> "Open Panel" // [T-coding-m10-panels]
+    "build_test" -> "Build & Test" // [batch2-build]
     "browser_use" -> "Browse Web"
     "read_image" -> "Read Image"
     "memory_write" -> "Write Memory"

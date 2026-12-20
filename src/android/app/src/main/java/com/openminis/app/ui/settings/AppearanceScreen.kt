@@ -396,6 +396,9 @@ fun AppearanceScreen(
         // -- Glass effect (UI-261102-08) --
         GlassEffectSection(prefs)
 
+        // [batch2-theme] Presets + custom palette (same design tokens for chat and settings).
+        ThemePresetSection()
+
         // -- Launch Session --
         // Same per-row icon treatment as the Theme section. Bolt = Auto
         // (system picks), History = Last Session (revisit), ChatBubble =

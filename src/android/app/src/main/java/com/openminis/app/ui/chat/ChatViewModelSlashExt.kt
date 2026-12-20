@@ -126,6 +126,13 @@ internal fun ChatViewModel.filteredSlashCommands(): List<SlashCommand> {
             "clear" -> cmd.copy(
                 subtitle = context.getString(R.string.slash_clear_subtitle),
             )
+            // [batch2-goal]
+            "goal" -> cmd.copy(
+                subtitle = com.openminis.app.agent.GoalLoop.get(context, activeSessionId)
+                    ?.takeIf { it.isActive }
+                    ?.let { "Running: turn ${it.turnsUsed}/${it.spec.maxTurns} — /goal stop cancels" }
+                    ?: "Loop until the goal is met or a limit stops it",
+            )
             // [T-coding-m3-plan]
             "plan" -> cmd.copy(
                 subtitle = if (com.openminis.app.agent.PlanMode.isOn(context, activeSessionId)) {

@@ -154,15 +154,60 @@ private val MinisShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),   // Dialog, BottomSheet
 )
 
+/**
+ * [batch2-theme] The Material3 scheme derived from the same design tokens
+ * as the chat palette ([ThemePresets.chatPaletteFor]): one source, so a
+ * preset or custom palette tints settings and chat together.
+ */
+fun colorSchemeFor(tokens: ThemePresets.DesignTokens, dark: Boolean): androidx.compose.material3.ColorScheme {
+    fun c(argb: Long) = Color(argb)
+    val secondary = ThemePresets.blend(tokens.primary, tokens.text, 0.45)
+    val tertiary = ThemePresets.blend(tokens.primary, tokens.background, 0.35)
+    val primaryContainer = ThemePresets.blend(tokens.primary, tokens.surface, if (dark) 0.55 else 0.78)
+    val secondaryContainer = ThemePresets.blend(secondary, tokens.surface, if (dark) 0.55 else 0.80)
+    val tertiaryContainer = ThemePresets.blend(tertiary, tokens.surface, if (dark) 0.55 else 0.80)
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = c(tokens.primary),
+        onPrimary = c(tokens.onPrimary),
+        primaryContainer = c(primaryContainer),
+        onPrimaryContainer = c(tokens.text),
+        secondary = c(secondary),
+        onSecondary = c(ThemePresets.onColor(secondary)),
+        secondaryContainer = c(secondaryContainer),
+        onSecondaryContainer = c(tokens.text),
+        tertiary = c(tertiary),
+        onTertiary = c(ThemePresets.onColor(tertiary)),
+        tertiaryContainer = c(tertiaryContainer),
+        onTertiaryContainer = c(tokens.text),
+        background = c(tokens.background),
+        onBackground = c(tokens.text),
+        surface = c(tokens.background),
+        onSurface = c(tokens.text),
+        surfaceVariant = c(tokens.surface),
+        onSurfaceVariant = c(tokens.secondaryText),
+        surfaceContainerLowest = c(tokens.background),
+        surfaceContainerLow = c(tokens.surface),
+        surfaceContainer = c(tokens.surface),
+        surfaceContainerHigh = c(tokens.surfaceElevated),
+        surfaceContainerHighest = c(tokens.surfaceElevated),
+        outline = c(tokens.outline),
+        outlineVariant = c(tokens.outline),
+    )
+}
+
 @Composable
 fun MinisTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     fontScale: Float = 1f,
+    // [batch2-theme] Design tokens in force; default = the shipped colours.
+    tokens: ThemePresets.DesignTokens = ThemePresets.preset(ThemePresets.DEFAULT_ID)
+        .let { if (darkTheme) it.dark else it.light },
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val colorScheme = colorSchemeFor(tokens, darkTheme)
     val typography = scaledTypography(fontScale)
-    val chatPalette = if (darkTheme) DarkChatPalette else LightChatPalette
+    val chatPalette = ThemePresets.chatPaletteFor(tokens, darkTheme)
     val configuration = appThemeConfiguration(LocalConfiguration.current, darkTheme)
 
     MaterialTheme(
@@ -207,13 +252,15 @@ private fun appThemeConfiguration(base: android.content.res.Configuration, darkT
  */
 @Composable
 fun MinisAppearance(darkTheme: Boolean, content: @Composable () -> Unit) {
+    val tokens = ThemePresets.preset(ThemePresets.DEFAULT_ID)
+        .let { if (darkTheme) it.dark else it.light }
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
+        colorScheme = colorSchemeFor(tokens, darkTheme),
         shapes = MaterialTheme.shapes,
         typography = MaterialTheme.typography,
     ) {
         CompositionLocalProvider(
-            LocalChatPalette provides if (darkTheme) DarkChatPalette else LightChatPalette,
+            LocalChatPalette provides ThemePresets.chatPaletteFor(tokens, darkTheme),
             content = content,
         )
     }

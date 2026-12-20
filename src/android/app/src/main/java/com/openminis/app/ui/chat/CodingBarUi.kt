@@ -3,6 +3,8 @@ package com.openminis.app.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +31,10 @@ import com.openminis.app.agent.CodingPanels
 import com.openminis.app.agent.PlanMode
 import com.openminis.app.agent.SessionProject
 import com.openminis.app.agent.ShadowGit
+import com.openminis.app.agent.BuildTest
+import com.openminis.app.agent.GoalLoop
+import androidx.compose.ui.res.stringResource
+import com.openminis.app.R
 
 internal val PlanAccent = Color(0xFF8E7CF0)
 internal val ChangesAccent = Color(0xFF34C759)
@@ -72,6 +78,7 @@ internal fun SessionCodingBar(
 
     var showChanges by remember(id) { mutableStateOf(false) }
     var showGit by remember(id) { mutableStateOf(false) }
+    var showBuild by remember(id) { mutableStateOf(false) }
 
     // A request is for one conversation and one panel; the todo panel is not ours.
     // Consumed as soon as it is shown, so a recomposition does not reopen a sheet
@@ -89,18 +96,33 @@ internal fun SessionCodingBar(
                     showGit = true
                     CodingPanels.consume(asked.seq)
                 }
+                CodingPanels.BUILD -> {
+                    showBuild = true
+                    CodingPanels.consume(asked.seq)
+                }
             }
         }
     }
 
+    // [batch2-goal] Active goal for this conversation, if any.
+    val goalStates by GoalLoop.states.collectAsState()
+    val goal = remember(id, goalStates) {
+        if (id.isEmpty()) null else goalStates[id] ?: GoalLoop.get(context, id)
+    }
+    val goalActive = goal?.isActive == true
+    // [batch2-build] Last dashboard result, for the chip label.
+    val buildResults by BuildTest.results.collectAsState()
+    val buildResult = buildResults[id]
+    val showBuildChip = (projectDir != null && !sshEnv.isRemote) || touched
     val showChangesChip = hasSnapshot || touched
     // [T-coding-m15-ssh] The Git sheet works on the local sandbox, so a local
     // project alone does not offer it while the conversation runs on a host.
     val showGitChip = (projectDir != null && !sshEnv.isRemote) || touched
-    if (planOn || showChangesChip || showGitChip || sshEnv.showChip) {
+    if (planOn || showChangesChip || showGitChip || showBuildChip || goalActive || sshEnv.showChip) {
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -129,6 +151,28 @@ internal fun SessionCodingBar(
                     onClick = { showGit = true },
                 )
             }
+            if (showBuildChip) {
+                CodingChip(
+                    text = when {
+                        buildResult == null -> stringResource(R.string.build_test_chip)
+                        buildResult.passed -> stringResource(R.string.build_test_chip_passed)
+                        else -> stringResource(R.string.build_test_chip_failed)
+                    },
+                    accent = BuildAccent,
+                    onClick = { showBuild = true },
+                )
+            }
+            if (goalActive && goal != null) {
+                CodingChip(
+                    text = stringResource(
+                        R.string.goal_chip,
+                        goal.turnsUsed,
+                        goal.spec.maxTurns,
+                    ),
+                    accent = GoalAccent,
+                    onClick = { GoalLoop.requestCancel(context, id) },
+                )
+            }
         }
     }
 
@@ -146,6 +190,10 @@ internal fun SessionCodingBar(
 
     if (showChanges && id.isNotEmpty()) {
         TurnChangesDialog(sessionId = id, onDismiss = { showChanges = false })
+    }
+
+    if (showBuild && id.isNotEmpty()) {
+        BuildTestDialog(sessionId = id, onDismiss = { showBuild = false })
     }
 }
 

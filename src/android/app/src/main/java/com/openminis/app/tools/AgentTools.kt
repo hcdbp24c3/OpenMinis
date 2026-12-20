@@ -93,6 +93,8 @@ object AgentTools {
         // [T-coding-m10-panels] Opens Review changes / Git / the todo card for
         // the user. Not for a sub agent: it has no screen of its own.
         if (!isHelper) add(ShowPanelTool.definition())
+        // [batch2-build] Build & Test dashboard: detect / run / status.
+        if (!isHelper) add(BuildTestTool.definition())
         if (supportsImageInput || visionGroupConfigured) {
             add(ReadImageTool.definition())
         }
