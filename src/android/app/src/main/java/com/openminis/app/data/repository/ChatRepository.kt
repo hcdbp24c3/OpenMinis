@@ -343,6 +343,9 @@ class ChatRepository(internal val dao: ChatDao) {
         val session: ChatSessionEntity,
         val snippet: String?,
         val titleMatched: Boolean,
+        // [batch3-search] The message [snippet] was taken from; null for a
+        // title-only match. Opening the result jumps to this exact message.
+        val hitMessageId: String? = null,
     )
 
     /**
@@ -386,15 +389,18 @@ class ChatRepository(internal val dao: ChatDao) {
             val title = row.session.title
             val titleMatched = title != null && SessionSearch.firstHit(title, terms) != null
             var snippet = row.hitPartsJson?.let { SessionSearch.searchSnippet(it, terms) }
+            var hitMessageId = if (snippet != null) row.hitMessageId else null
             if (snippet == null && row.hitPartsJson != null && lookbackBudget > 0) {
                 lookbackBudget--
-                snippet = olderSearchSnippet(row.session.id, terms, visibleOnly)
+                val older = olderSearchSnippet(row.session.id, terms, visibleOnly)
+                snippet = older?.first
+                hitMessageId = older?.second
             }
             if (!titleMatched && snippet == null) {
                 dropped++
                 continue
             }
-            out.add(SessionSearchResult(row.session, snippet, titleMatched))
+            out.add(SessionSearchResult(row.session, snippet, titleMatched, hitMessageId))
         }
         if (dropped > 0) {
             android.util.Log.i(
@@ -405,8 +411,12 @@ class ChatRepository(internal val dao: ChatDao) {
         return out
     }
 
-    /** The newest match was already tried; look through the next few. */
-    private suspend fun olderSearchSnippet(sessionId: String, terms: List<String>, visibleOnly: Boolean): String? {
+    /** The newest match was already tried; look through the next few. Returns snippet + its message id. */
+    private suspend fun olderSearchSnippet(
+        sessionId: String,
+        terms: List<String>,
+        visibleOnly: Boolean,
+    ): Pair<String, String?>? {
         val older = try {
             dao.runPartsJsonQuery(
                 androidx.sqlite.db.SimpleSQLiteQuery(
@@ -417,7 +427,9 @@ class ChatRepository(internal val dao: ChatDao) {
         } catch (e: android.database.sqlite.SQLiteException) {
             return null
         }
-        return older.drop(1).firstNotNullOfOrNull { SessionSearch.searchSnippet(it.partsJson, terms) }
+        return older.drop(1).firstNotNullOfOrNull { row ->
+            SessionSearch.searchSnippet(row.partsJson, terms)?.let { it to row.messageId }
+        }
     }
 
     fun observeMessages(sessionId: String): Flow<List<MessageEntity>> =

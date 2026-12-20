@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch3] LSP chỉ đọc, vòng GitHub, chọn phần tử trong preview, điều hướng tin nhắn. -->
+<resources>
+    <string name="element_picker_menu">Chọn phần tử</string>
+    <string name="element_picker_hint">Chạm vào một phần tử để đính kèm vào tin nhắn</string>
+    <string name="element_picker_cancel">Hủy</string>
+    <string name="element_picker_added">Đã thêm phần tử vào tin nhắn</string>
+    <string name="element_picker_no_chat">Không có cuộc trò chuyện để thêm phần tử</string>
+
+    <string name="message_nav_title">Prompt của bạn (%1$d)</string>
+    <string name="message_nav_filter_hint">Lọc prompt</string>
+    <string name="message_nav_empty">Chưa có prompt nào trong cuộc trò chuyện này.</string>
+    <string name="message_nav_no_match">Không có prompt nào khớp bộ lọc.</string>
+    <string name="message_nav_untitled">(tệp đính kèm)</string>
+</resources>

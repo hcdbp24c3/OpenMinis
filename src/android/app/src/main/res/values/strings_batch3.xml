@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [batch3] LSP read-only, GitHub closed loop, preview element picker, message nav. -->
+<resources>
+    <string name="element_picker_menu">Pick element</string>
+    <string name="element_picker_hint">Tap an element to attach it to your message</string>
+    <string name="element_picker_cancel">Cancel</string>
+    <string name="element_picker_added">Element added to your message</string>
+    <string name="element_picker_no_chat">No chat to add the element to</string>
+
+    <string name="message_nav_title">Your prompts (%1$d)</string>
+    <string name="message_nav_filter_hint">Filter prompts</string>
+    <string name="message_nav_empty">No prompts in this chat yet.</string>
+    <string name="message_nav_no_match">No prompt matches that filter.</string>
+    <string name="message_nav_untitled">(attachment)</string>
+</resources>

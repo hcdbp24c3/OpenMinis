@@ -80,6 +80,20 @@ object PlanMode {
             return "Refused: plan mode is on, so $toolName is unavailable. Describe the change in your plan instead; " +
                 "the user turns plan mode off when they want it carried out."
         }
+        // [batch3-github] Reading an issue/PR is planning; opening or
+        // updating a PR is not. [batch3-lsp] lsp is read-only by
+        // construction and stays available while planning.
+        if (toolName == "github") {
+            val action = try {
+                JSONObject(argsJson).optString("action", "")
+            } catch (_: Exception) {
+                ""
+            }.trim().lowercase()
+            if (action == "pr_create" || action == "pr_update") {
+                return "Refused: plan mode is on, so opening or updating a pull request is unavailable. " +
+                    "Put it in your plan instead; the user turns plan mode off when they want it carried out."
+            }
+        }
         if (toolName == "shell_execute") {
             val command = try {
                 JSONObject(argsJson).optString("command", "")

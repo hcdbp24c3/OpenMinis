@@ -115,6 +115,8 @@ fun WebPreviewBottomSheet(
     onFloat: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    // [batch3-picker] Element picking over this preview.
+    var picking by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val view = LocalView.current
     val darkTheme = ChatColors.isDark
@@ -241,6 +243,8 @@ fun WebPreviewBottomSheet(
                 onToggleDesktop = { holder.toggleDesktopMode() },
                 // [FEAT-261112-07] A sandbox / cached HTML page is a file.
                 onAddToChatInput = com.openminis.app.ui.chat.AddToChatInput.action(context, holder.currentUrl, close = onDismiss),
+                // [batch3-picker]
+                onPickElement = { picking = true },
                 // TODO(webapp-hidden): WebApp "Pin to Home Screen" entry
                 // temporarily hidden — feature not yet validated/complete.
                 // Re-enable by removing the `@Suppress` block and restoring
@@ -317,6 +321,22 @@ fun WebPreviewBottomSheet(
                     modifier = Modifier.fillMaxSize(),
                 )
                 holder.download?.let { WebPreviewDownloadPane(holder, it) }
+                if (picking) {
+                    ElementPickerOverlay(
+                        holder = holder,
+                        onPicked = { picked ->
+                            picking = false
+                            if (com.openminis.app.ui.chat.ElementPickerAttach.attach(
+                                    context, holder.webView, picked,
+                                )
+                            ) {
+                                onDismiss()
+                            }
+                        },
+                        onCancel = { picking = false },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
             }
         }
     }
@@ -346,6 +366,8 @@ internal fun WebPreviewToolbar(
     onFloat: (() -> Unit)? = null,
     /** [FEAT-261112-07] Non-null (the page is a local file) shows "Add to Chat Input". */
     onAddToChatInput: (() -> Unit)? = null,
+    /** [batch3-picker] Non-null shows "Pick element". */
+    onPickElement: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -419,6 +441,18 @@ internal fun WebPreviewToolbar(
                         onOpenExternal()
                     },
                 )
+                if (onPickElement != null) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(stringResource(R.string.element_picker_menu)) },
+                        leadingIcon = {
+                            MenuItemIcon(MenuSymbols.AttachFileAdd)
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onPickElement()
+                        },
+                    )
+                }
                 if (onAddToChatInput != null) {
                     androidx.compose.material3.DropdownMenuItem(
                         text = { Text(stringResource(R.string.add_to_chat_input)) },

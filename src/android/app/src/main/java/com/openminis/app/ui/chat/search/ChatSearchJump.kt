@@ -16,25 +16,39 @@ import com.openminis.app.ui.chat.FlatChatItem
 object ChatSearchJumpRequests {
     const val TTL_MS = 20_000L
 
-    private class Request(val sessionId: String, val terms: List<String>, val atMs: Long)
+    private class Request(
+        val sessionId: String,
+        val terms: List<String>,
+        val atMs: Long,
+        // [batch3-search] The exact message the result quoted, when known.
+        val messageId: String? = null,
+    )
 
     @Volatile private var pending: Request? = null
 
-    fun request(sessionId: String, terms: List<String>, nowMs: Long = System.currentTimeMillis()) {
+    fun request(
+        sessionId: String,
+        terms: List<String>,
+        nowMs: Long = System.currentTimeMillis(),
+        messageId: String? = null,
+    ) {
         val kept = terms.filter { it.isNotBlank() }
-        pending = if (kept.isEmpty()) null else Request(sessionId, kept, nowMs)
+        pending = if (kept.isEmpty()) null else Request(sessionId, kept, nowMs, messageId)
     }
 
     fun clear() {
         pending = null
     }
 
-    /** The keywords to land on in [sessionId], once; null when there is no live request for it. */
-    fun take(sessionId: String, nowMs: Long = System.currentTimeMillis()): List<String>? {
+    /** What to land on in [sessionId]: keywords, plus the exact message when known. */
+    data class Landing(val terms: List<String>, val messageId: String?)
+
+    /** The landing for [sessionId], once; null when there is no live request for it. */
+    fun take(sessionId: String, nowMs: Long = System.currentTimeMillis()): Landing? {
         val r = pending ?: return null
         if (r.sessionId != sessionId) return null
         pending = null
-        return r.terms.takeIf { nowMs - r.atMs <= TTL_MS }
+        return if (nowMs - r.atMs <= TTL_MS) Landing(r.terms, r.messageId) else null
     }
 }
 
@@ -61,7 +75,7 @@ internal object ChatSearchJump {
         val tools = ArrayList<FlatChatItem.AssistantToolUse>()
     }
 
-    fun target(rows: List<FlatChatItem>, terms: List<String>): Target? {
+    fun target(rows: List<FlatChatItem>, terms: List<String>, messageId: String? = null): Target? {
         val wanted = terms.filter { it.isNotEmpty() }
         if (wanted.isEmpty() || rows.isEmpty()) return null
         val steps = ArrayList<Step>()
@@ -87,7 +101,32 @@ internal object ChatSearchJump {
                 else -> Unit
             }
         }
-        for (s in steps.asReversed()) {
+        // [batch3-search] The result named its message: land there even when
+        // a newer message also holds a keyword (the snippet may have come
+        // from the older-lookback pass). Only that step is considered; if it
+        // is not loaded yet, no target — the caller loads older and retries.
+        val ordered = if (messageId.isNullOrEmpty()) {
+            steps.asReversed()
+        } else {
+            val exact = steps.filter { it.messageId == messageId }
+            if (exact.isEmpty()) {
+                // A user bubble's step carries no messageId (see above); its
+                // row key does.
+                val userRow = rows.firstOrNull {
+                    it is FlatChatItem.UserBubble && it.message.id == messageId
+                } as? FlatChatItem.UserBubble
+                if (userRow != null) {
+                    val text = SessionSearch.shownText(userRow.message.content)
+                    for (term in wanted) {
+                        if (text.contains(term, ignoreCase = true)) return Target(userRow.key, term)
+                    }
+                    return Target(userRow.key, wanted.first())
+                }
+                return null
+            }
+            exact.asReversed()
+        }
+        for (s in ordered) {
             for (term in wanted) {
                 s.texts.firstOrNull { it.second.contains(term, ignoreCase = true) }?.let { return Target(it.first.key, term) }
             }

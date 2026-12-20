@@ -63,6 +63,8 @@ class PluginStore(private val root: File) {
         val mcpAllowed: String = "",
         val hooksAllowed: String = "",
         val agentsAllowed: String = "",
+        // [batch3-lsp] Language servers: same gate as MCP (they start a program).
+        val lspAllowed: String = "",
         val applied: Applied = Applied(),
         // [T-coding-m15-plugins] Where an update comes from. All empty for plugins installed before this existed.
         /**
@@ -216,6 +218,7 @@ class PluginStore(private val root: File) {
                         .put("mcpAllowed", r.mcpAllowed)
                         .put("hooksAllowed", r.hooksAllowed)
                         .put("agentsAllowed", r.agentsAllowed)
+                        .put("lspAllowed", r.lspAllowed)
                         .put("applied", applied)
                         .put("sourceRevision", r.sourceRevision)
                         .put("sourceWanted", r.sourceWanted)
@@ -264,6 +267,7 @@ class PluginStore(private val root: File) {
                         mcpAllowed = o.optString("mcpAllowed", ""),
                         hooksAllowed = o.optString("hooksAllowed", ""),
                         agentsAllowed = o.optString("agentsAllowed", ""),
+                        lspAllowed = o.optString("lspAllowed", ""),
                         applied = Applied(
                             skills = strings(a?.optJSONArray("skills")),
                             mcp = strings(a?.optJSONArray("mcp")),

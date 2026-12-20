@@ -42,6 +42,8 @@ object Plugins {
     const val KIND_MCP = "mcp"
     const val KIND_HOOKS = "hooks"
     const val KIND_AGENTS = "agents"
+    // [batch3-lsp]
+    const val KIND_LSP = "lsp"
 
     /** [T-coding-m15-plugins] The marketplace entry a fetch came through, when there is one. */
     class Origin(
@@ -714,7 +716,7 @@ object Plugins {
 
     /**
      * Allow ([on] true) or stop one of the kinds that can run something:
-     * [KIND_MCP], [KIND_HOOKS] or [KIND_AGENTS]. Allowing records the
+     * [KIND_MCP], [KIND_HOOKS], [KIND_AGENTS] or [KIND_LSP]. Allowing records the
      * fingerprint of what the plugin holds right now, which is what the
      * screen just showed.
      */
@@ -726,6 +728,7 @@ object Plugins {
                 KIND_MCP -> r.copy(mcpAllowed = if (on && current != null) current.mcpFingerprint() else "")
                 KIND_HOOKS -> r.copy(hooksAllowed = if (on && current != null) current.hooksFingerprint() else "")
                 KIND_AGENTS -> r.copy(agentsAllowed = if (on && current != null) current.agentsFingerprint() else "")
+                KIND_LSP -> r.copy(lspAllowed = if (on && current != null) current.lspFingerprint() else "")
                 else -> r
             }
         } ?: return emptyList()
@@ -1058,5 +1061,46 @@ object Plugins {
         }
         commandsCache = commands
         return commands
+    }
+
+    /**
+     * [batch3-lsp] Language servers from enabled plugins whose LSP list the
+     * user allowed exactly as it stands (fingerprint match), with the plugin
+     * folder placeholders expanded to the sandbox copy. Blocking (reads the
+     * registry and manifests): call off the main thread.
+     */
+    fun lspServers(context: Context): List<com.openminis.app.agent.LspServers.Server> {
+        val out = ArrayList<com.openminis.app.agent.LspServers.Server>()
+        try {
+            val pluginStore = store(context)
+            for (record in pluginStore.list()) {
+                if (!record.enabled || record.lspAllowed.isEmpty()) continue
+                val bundle = pluginStore.bundleDir(record.id)
+                val contents = try {
+                    PluginBundle.read(bundle, record.name, record.sourceKind == PluginSources.KIND_NPM)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (contents.lsp.isEmpty() || record.lspAllowed != contents.lspFingerprint()) continue
+                val root = PluginActivator.sandboxRoot(record.id)
+                for (item in contents.lsp) {
+                    out.add(
+                        com.openminis.app.agent.LspServers.Server(
+                            name = item.name,
+                            command = PluginBundle.expandRoot(item.command, root),
+                            args = item.args.map { PluginBundle.expandRoot(it, root) },
+                            env = item.env.mapValues { PluginBundle.expandRoot(it.value, root) },
+                            extensions = item.extensions,
+                            languageIds = item.languageIds,
+                            source = "plugin:" + record.id,
+                        ),
+                    )
+                    if (out.size >= com.openminis.app.agent.LspServers.MAX_SERVERS) return out
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "plugin lsp servers failed: ${e.message}")
+        }
+        return out
     }
 }

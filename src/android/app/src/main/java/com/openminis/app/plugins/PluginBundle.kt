@@ -33,6 +33,7 @@ object PluginBundle {
     val HOOK_EVENTS: Set<String> = setOf("pre_tool", "post_tool", "user_prompt", "turn_end")
     const val HOOK_TIMEOUT_DEFAULT = 20
     const val HOOK_TIMEOUT_MAX = 120
+    const val MAX_LSP_SERVERS = 12
 
     /** Stand-ins a plugin may use for its own folder inside the sandbox. */
     val ROOT_PLACEHOLDERS: List<String> = listOf("\${PLUGIN_ROOT}", "\${CLAUDE_PLUGIN_ROOT}")
@@ -95,6 +96,33 @@ object PluginBundle {
         }
     }
 
+    /**
+     * [batch3-lsp] One language server the plugin declares (`lspServers`).
+     * Read-only in use: the app only ever asks it for definition, references,
+     * hover and diagnostics. It still starts a program in the sandbox, so it
+     * is gated exactly like an MCP server (see Plugins.allow KIND_LSP).
+     */
+    class LspItem(
+        val name: String,
+        val command: String,
+        val args: List<String>,
+        val env: Map<String, String>,
+        /** Lower-case extensions with the dot. */
+        val extensions: Set<String>,
+        /** Extension -> LSP languageId, from `extensionToLanguage`. */
+        val languageIds: Map<String, String>,
+    ) {
+        /** What the user is shown before allowing it. Env values are not shown. */
+        fun summary(): String {
+            val sb = StringBuilder()
+            sb.append(command)
+            for (a in args) sb.append(' ').append(a)
+            if (extensions.isNotEmpty()) sb.append("  [").append(extensions.sorted().joinToString(", ")).append(']')
+            if (env.isNotEmpty()) sb.append("  [env: ").append(env.keys.joinToString(", ")).append(']')
+            return sb.toString()
+        }
+    }
+
     class HookItem(val event: String, val matcher: String, val command: String, val timeoutS: Int) {
         fun summary(): String = "$event [$matcher]: $command"
     }
@@ -106,10 +134,12 @@ object PluginBundle {
         val agents: List<AgentItem>,
         val mcp: List<McpItem>,
         val hooks: List<HookItem>,
+        // [batch3-lsp] Declared language servers; off until allowed, like MCP.
+        val lsp: List<LspItem> = emptyList(),
         /** Things found but not used, in plain words, for the detail screen. */
         val notes: List<String>,
     ) {
-        val isEmpty: Boolean get() = skills.isEmpty() && commands.isEmpty() && agents.isEmpty() && mcp.isEmpty() && hooks.isEmpty()
+        val isEmpty: Boolean get() = skills.isEmpty() && commands.isEmpty() && agents.isEmpty() && mcp.isEmpty() && hooks.isEmpty() && lsp.isEmpty()
 
         /** Fingerprints of the parts that can run something or reach the network: a change needs a new yes from the user. */
         fun mcpFingerprint(): String = PluginArchive.sha256(
@@ -117,6 +147,15 @@ object PluginBundle {
                 m.name + "\u0001" + m.command + "\u0001" + m.args.joinToString("\u0002") + "\u0001" +
                     m.env.entries.joinToString("\u0002") { it.key + "=" + it.value } + "\u0001" + m.url + "\u0001" +
                     m.headers.entries.joinToString("\u0002") { it.key + "=" + it.value }
+            },
+        )
+
+        fun lspFingerprint(): String = PluginArchive.sha256(
+            lsp.joinToString("\n") { l ->
+                l.name + "\u0001" + l.command + "\u0001" + l.args.joinToString("\u0002") + "\u0001" +
+                    l.env.entries.joinToString("\u0002") { it.key + "=" + it.value } + "\u0001" +
+                    l.extensions.sorted().joinToString("\u0002") + "\u0001" +
+                    l.languageIds.entries.sortedBy { it.key }.joinToString("\u0002") { it.key + "=" + it.value }
             },
         )
 
@@ -306,12 +345,12 @@ object PluginBundle {
         val agents = readAgents(root, json, notes)
         val mcp = readMcp(root, json, notes)
         val hooks = readHooks(root, json, notes)
+        val lsp = readLsp(root, json, notes)
 
         if (json != null) {
             if (json.has("instructions")) notes.add("Always-on instruction files are not supported and were ignored.")
             if (json.has("commandHooks")) notes.add("AndroidHarness-style commandHooks are not supported and were ignored.")
             if (json.has("entry")) notes.add("JavaScript hook entry files are not supported and were ignored.")
-            if (json.has("lsp") || json.has("lspServers")) notes.add("Language servers are not supported and were ignored.")
             if (json.has("bin")) notes.add("Plugin bin folders are not supported and were ignored.")
             if (json.has("outputStyles")) notes.add("Output styles are not supported and were ignored.")
         }
@@ -328,7 +367,7 @@ object PluginBundle {
                 notes.add("Its npm install scripts (${pkg.installScripts.joinToString(", ")}) are never run.")
             }
         }
-        return Contents(manifest, skills, commands, agents, mcp, hooks, notes)
+        return Contents(manifest, skills, commands, agents, mcp, hooks, lsp, notes)
     }
 
     private fun readSkills(root: File, manifest: Manifest, json: JSONObject?, notes: MutableList<String>): List<SkillItem> {
@@ -603,6 +642,125 @@ object PluginBundle {
         if (timeout < 1) timeout = HOOK_TIMEOUT_DEFAULT
         if (timeout > HOOK_TIMEOUT_MAX) timeout = HOOK_TIMEOUT_MAX
         return HookItem(event, matcher, command, timeout)
+    }
+
+
+    /**
+     * [batch3-lsp] Language servers from `lspServers` / `lsp` in the manifest
+     * (a map, or a path to a JSON file holding one), or a `.lsp.json` beside
+     * the manifest — the Claude Code plugin layout. Entry shape:
+     * `{command, args, env, extensionToLanguage: {".py": "python"}}`; a plain
+     * `extensions`/`languages` list is accepted too. Reading runs nothing.
+     */
+    private fun readLsp(root: File, json: JSONObject?, notes: MutableList<String>): List<LspItem> {
+        var servers: JSONObject? = null
+        val declared = json?.opt("lspServers") ?: json?.opt("lsp")
+        if (declared is JSONObject) {
+            servers = declared.optJSONObject("lspServers") ?: declared
+        } else {
+            val rel = if (declared is String) declared.trim().removePrefix("./") else ".lsp.json"
+            val file = if (PluginArchive.entryPathError(rel) == null) inside(root, rel) else null
+            if (file != null && file.isFile) {
+                val parsed = parseJson(PluginArchive.readText(file, PluginRules.MAX_MANIFEST_BYTES))
+                if (parsed == null) {
+                    if (declared is String) notes.add("$rel is not valid JSON and was ignored.")
+                } else {
+                    servers = parsed.optJSONObject("lspServers") ?: parsed
+                }
+            } else if (declared is String && declared.isNotBlank()) {
+                notes.add("Language servers file \"$rel\" was not found and was ignored.")
+            }
+        }
+        val out = ArrayList<LspItem>()
+        if (servers == null) return out
+        val names = ArrayList<String>()
+        val keys = servers.keys()
+        while (keys.hasNext()) names.add(keys.next())
+        names.sort()
+        for (name in names) {
+            val entry = servers.optJSONObject(name) ?: continue
+            if (out.size >= MAX_LSP_SERVERS) {
+                notes.add("Only the first $MAX_LSP_SERVERS language servers are used.")
+                break
+            }
+            val item = lspEntry(name, entry, notes)
+            if (item != null) out.add(item)
+        }
+        return out
+    }
+
+    private fun lspEntry(name: String, e: JSONObject, notes: MutableList<String>): LspItem? {
+        if (!MCP_NAME.matches(name)) {
+            notes.add("Skipped language server \"${PluginRules.cleanLine(name, 60)}\": the name is not usable.")
+            return null
+        }
+        var command = ""
+        val args = ArrayList<String>()
+        val c = e.opt("command")
+        if (c is String) {
+            command = c.trim()
+        } else if (c is JSONArray) {
+            for (i in 0 until c.length()) {
+                val item = c.opt(i)
+                if (item is String) {
+                    if (i == 0) command = item.trim() else args.add(item)
+                }
+            }
+        }
+        val a = e.optJSONArray("args")
+        if (a != null) {
+            for (i in 0 until a.length()) {
+                val item = a.opt(i)
+                if (item is String) args.add(item) else if (item is Number || item is Boolean) args.add(item.toString())
+            }
+        }
+        if (command.isEmpty() || command.length > 300 || command.contains('\n')) {
+            notes.add("Skipped language server \"$name\": it has no usable command.")
+            return null
+        }
+        if (args.size > 40) {
+            notes.add("Skipped language server \"$name\": too many arguments.")
+            return null
+        }
+        val languageIds = LinkedHashMap<String, String>()
+        val extToLang = e.optJSONObject("extensionToLanguage")
+        if (extToLang != null) {
+            val keys = extToLang.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ext = normalizeExtension(k) ?: continue
+                val lang = str(extToLang, k).trim()
+                if (lang.isNotEmpty() && lang.length <= 40) languageIds[ext] = lang
+            }
+        }
+        val extensions = LinkedHashSet<String>()
+        extensions.addAll(languageIds.keys)
+        for (key in listOf("extensions", "languages")) {
+            val arr = e.optJSONArray(key) ?: continue
+            for (i in 0 until arr.length()) {
+                val raw = arr.opt(i) as? String ?: continue
+                normalizeExtension(raw)?.let { extensions.add(it) }
+            }
+        }
+        if (extensions.isEmpty()) {
+            notes.add("Skipped language server \"$name\": it declares no file extensions (extensionToLanguage).")
+            return null
+        }
+        return LspItem(
+            name = name,
+            command = command,
+            args = args,
+            env = stringMap(e.optJSONObject("env")),
+            extensions = extensions,
+            languageIds = languageIds,
+        )
+    }
+
+    /** ".py" / "py" -> ".py"; null for anything that is not an extension. */
+    private fun normalizeExtension(raw: String): String? {
+        val t = raw.trim().lowercase().removePrefix(".")
+        if (t.isEmpty() || t.length > 16 || !t.all { it.isLetterOrDigit() || it == '+' || it == '#' || it == '-' }) return null
+        return ".$t"
     }
 
     private fun readHooks(root: File, json: JSONObject?, notes: MutableList<String>): List<HookItem> {

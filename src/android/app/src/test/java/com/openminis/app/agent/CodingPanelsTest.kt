@@ -24,7 +24,7 @@ class CodingPanelsTest {
         assertNull(CodingPanels.normalize(null))
         assertNull(CodingPanels.normalize(""))
         assertNull(CodingPanels.normalize("terminal"))
-        assertEquals(listOf("changes", "git", "todo", "build"), CodingPanels.ALL)
+        assertEquals(listOf("changes", "git", "todo", "build", "prompts"), CodingPanels.ALL)
         for (panel in CodingPanels.ALL) assertEquals(panel, CodingPanels.normalize(panel))
     }
 

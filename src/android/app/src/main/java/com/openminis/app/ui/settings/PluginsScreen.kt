@@ -585,6 +585,24 @@ fun PluginsScreen(onBack: () -> Unit) {
                         onStop = { run("Removing the sub-agents…") { Plugins.allow(appContext, r.id, Plugins.KIND_AGENTS, false) } },
                     )
                 }
+                if (c.lsp.isNotEmpty()) {
+                    // [batch3-lsp] Same gate as MCP: a language server starts
+                    // a program in the sandbox, even though the app only ever
+                    // asks it read-only questions.
+                    GatedSection(
+                        header = "Language servers (${c.lsp.size})",
+                        what = "These start a program in the sandbox when the agent asks for a definition, " +
+                            "references, hover or diagnostics. The app only asks read-only questions, " +
+                            "but the program itself can read the files the sandbox can reach.",
+                        lines = c.lsp.map { it.name + ":  " + it.summary() },
+                        allowedFingerprint = r.lspAllowed,
+                        currentFingerprint = c.lspFingerprint(),
+                        pluginEnabled = r.enabled,
+                        busy = busy != null,
+                        onAllow = { allowKind = Plugins.KIND_LSP },
+                        onStop = { run("Switching the language servers off…") { Plugins.allow(appContext, r.id, Plugins.KIND_LSP, false) } },
+                    )
+                }
                 if (c.notes.isNotEmpty()) {
                     SettingsSection(header = "Not used from this plugin") {
                         SettingsCardBlock {
@@ -1053,6 +1071,14 @@ fun PluginsScreen(onBack: () -> Unit) {
                     "It can read and change the files the sandbox can reach and use the network."
                 lines = c.hooks.map { it.summary() }
             }
+            Plugins.KIND_LSP -> {
+                title = "Allow these language servers?"
+                warning = "Each one below starts a program inside the sandbox when the agent asks for a definition, " +
+                    "references, hover or diagnostics. The app only asks read-only questions and refuses edits, " +
+                    "but the program itself can read and change the files the sandbox can reach and use the network. " +
+                    "Values of environment variables are not shown; only their names."
+                lines = c.lsp.map { it.name + ":\n  " + it.summary() }
+            }
             else -> {
                 title = "Add these sub-agents?"
                 warning = "Each one is added to your sub-agent list with the plugin author's instructions, shown in full below. " +
@@ -1270,6 +1296,7 @@ private fun passiveText(c: PluginBundle.Contents): String {
 private fun gatedText(c: PluginBundle.Contents): String {
     val parts = ArrayList<String>()
     for (m in c.mcp) parts.add("MCP " + m.name + ": " + m.summary())
+    for (l in c.lsp) parts.add("Language server " + l.name + ": " + l.summary())
     for (h in c.hooks) parts.add("Hook " + h.summary())
     for (a in c.agents) parts.add("Sub-agent " + a.name)
     return parts.joinToString("\n")

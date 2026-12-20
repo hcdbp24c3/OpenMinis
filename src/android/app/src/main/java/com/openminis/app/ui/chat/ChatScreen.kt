@@ -1963,6 +1963,35 @@ fun ChatScreen(
         }
     }
 
+    // [batch3-nav] Message navigation sheet (/prompts, show_panel
+    // panel="prompts"): the rail's markers as a numbered, filterable list.
+    var showMessageNav by remember(sessionId) { mutableStateOf(false) }
+    val panelRequest by com.openminis.app.agent.CodingPanels.request.collectAsState()
+    LaunchedEffect(panelRequest, sessionId) {
+        val asked = panelRequest
+        if (asked != null && asked.sessionId == sessionId &&
+            asked.panel == com.openminis.app.agent.CodingPanels.PROMPTS
+        ) {
+            showMessageNav = true
+            com.openminis.app.agent.CodingPanels.consume(asked.seq)
+        }
+    }
+    if (showMessageNav) {
+        MessageNavSheet(
+            markers = railMarkers.value,
+            onJump = { id ->
+                userScrolledAway = true
+                coroutineScope.launch {
+                    if (viewModel.showOlderMessagesThrough(id)) {
+                        awaitChatProgressRailRow(listState, id) { flatRowIndexByKey.value }
+                    }
+                    scrollToUserMessage(id)
+                }
+            },
+            onDismiss = { showMessageNav = false },
+        )
+    }
+
     // [T-android-scroll-fab-reversed] TEMP diagnostic — capture BOTH FABs'
     // gates so we can verify the matrix (bottom=none, middle=both, top=down
     // only) and why the down-FAB is missing at the top. Remove after fix.
@@ -2936,8 +2965,14 @@ fun ChatScreen(
     // shows its newest messages only, so older ones are loaded until the
     // message is there.
     LaunchedEffect(chatSearch) {
-        com.openminis.app.ui.chat.search.ChatSearchJumpRequests.take(sessionId)?.let { terms ->
-            chatSearch.requestJump(terms, canLoadOlder = { viewModel.hasOlderMessages.value }, loadOlder = { viewModel.loadOlderMessages() })
+        com.openminis.app.ui.chat.search.ChatSearchJumpRequests.take(sessionId)?.let { landing ->
+            chatSearch.requestJump(
+                landing.terms,
+                canLoadOlder = { viewModel.hasOlderMessages.value },
+                loadOlder = { viewModel.loadOlderMessages() },
+                // [batch3-search] The exact message the result quoted.
+                messageId = landing.messageId,
+            )
         }
     }
     // [T-android-retry-badge] The retry log sheet, opened from the typing row's

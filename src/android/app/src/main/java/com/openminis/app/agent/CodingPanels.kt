@@ -23,8 +23,10 @@ object CodingPanels {
     const val TODO = "todo"
     // [batch2-build] Build & Test dashboard.
     const val BUILD = "build"
+    // [batch3-nav] Message navigation: the user prompts of this chat.
+    const val PROMPTS = "prompts"
 
-    val ALL: List<String> = listOf(CHANGES, GIT, TODO, BUILD)
+    val ALL: List<String> = listOf(CHANGES, GIT, TODO, BUILD, PROMPTS)
 
     data class Request(val sessionId: String, val panel: String, val seq: Long)
 
@@ -45,6 +47,7 @@ object CodingPanels {
             GIT, "git_panel", "source_control", "scm" -> GIT
             TODO, "todos", "todo_list", "tasks", "task_list", "plan" -> TODO
             BUILD, "build_test", "tests", "test_panel", "dashboard" -> BUILD
+            PROMPTS, "prompt", "messages", "message_nav", "history", "user_prompts" -> PROMPTS
             else -> null
         }
     }
@@ -55,6 +58,7 @@ object CodingPanels {
         GIT -> "Git"
         TODO -> "Todo list"
         BUILD -> "Build & Test"
+        PROMPTS -> "Message navigation"
         else -> panel
     }
 

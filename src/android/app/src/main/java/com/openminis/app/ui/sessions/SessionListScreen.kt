@@ -850,7 +850,12 @@ fun SessionListScreen(
         // that message; a title-only result and every open outside a search
         // leave no request, so the chat opens where it always did.
         if (viewModel.isSearchActive.value && viewModel.searchSnippets.value[id] != null) {
-            com.openminis.app.ui.chat.search.ChatSearchJumpRequests.request(id, SessionSearch.searchTerms(viewModel.searchQuery.value))
+            com.openminis.app.ui.chat.search.ChatSearchJumpRequests.request(
+                id,
+                SessionSearch.searchTerms(viewModel.searchQuery.value),
+                // [batch3-search] Land on the exact message the snippet quoted.
+                messageId = viewModel.searchHitMessageIds.value[id],
+            )
         } else {
             com.openminis.app.ui.chat.search.ChatSearchJumpRequests.clear()
         }

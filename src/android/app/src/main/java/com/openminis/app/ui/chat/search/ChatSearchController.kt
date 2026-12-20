@@ -328,7 +328,12 @@ internal class ChatSearchController(
 
     // ── Landing on a session-list search result ───────────────────────────
 
-    private class Jump(val terms: List<String>, val canLoadOlder: () -> Boolean, val loadOlder: () -> Unit)
+    private class Jump(
+        val terms: List<String>,
+        val canLoadOlder: () -> Boolean,
+        val loadOlder: () -> Unit,
+        val messageId: String? = null,
+    )
 
     private var jump: Jump? = null
     private var jumpJob: Job? = null
@@ -347,10 +352,15 @@ internal class ChatSearchController(
      * older: the request is spent and the chat stays where it opened. The list
      * is scrolled once ([navigations]); nothing follows the reader after that.
      */
-    fun requestJump(terms: List<String>, canLoadOlder: () -> Boolean, loadOlder: () -> Unit) {
+    fun requestJump(
+        terms: List<String>,
+        canLoadOlder: () -> Boolean,
+        loadOlder: () -> Unit,
+        messageId: String? = null,
+    ) {
         cancelJump()
         if (isActive || terms.none { it.isNotEmpty() }) return
-        val j = Jump(terms, canLoadOlder, loadOlder)
+        val j = Jump(terms, canLoadOlder, loadOlder, messageId)
         jump = j
         jumpTimeout = scope.launch {
             delay(ChatSearchJumpRequests.TTL_MS)
@@ -377,7 +387,7 @@ internal class ChatSearchController(
                 val j = jump ?: return@launch
                 val snapshot = rows
                 if (snapshot.isEmpty()) return@launch // onRows pumps again
-                val target = withContext(background) { ChatSearchJump.target(snapshot, j.terms) }
+                val target = withContext(background) { ChatSearchJump.target(snapshot, j.terms, j.messageId) }
                 if (jump !== j) return@launch
                 if (target != null) {
                     jump = null

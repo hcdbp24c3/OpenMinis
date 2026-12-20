@@ -86,6 +86,8 @@ object PluginUpdates {
         val out = ArrayList<String>()
         kind(out, "MCP servers", record.mcpAllowed, old?.mcp?.size ?: 0, old?.mcpFingerprint(), next.mcp.size, next.mcpFingerprint())
         kind(out, "Hooks", record.hooksAllowed, old?.hooks?.size ?: 0, old?.hooksFingerprint(), next.hooks.size, next.hooksFingerprint())
+        // [batch3-lsp]
+        kind(out, "Language servers", record.lspAllowed, old?.lsp?.size ?: 0, old?.lspFingerprint(), next.lsp.size, next.lspFingerprint())
         kind(out, "Sub-agents", record.agentsAllowed, old?.agents?.size ?: 0, old?.agentsFingerprint(), next.agents.size, next.agentsFingerprint())
         return out
     }

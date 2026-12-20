@@ -166,7 +166,11 @@ object PluginActivator {
             if (contents.hooks.isNotEmpty() && record.hooksAllowed == contents.hooksFingerprint()) wantHooks = contents.hooks
             if (contents.agents.isNotEmpty() && record.agentsAllowed == contents.agentsFingerprint()) wantAgents = contents.agents
         }
-        val wantSandbox = wantMcp.isNotEmpty() || wantHooks.isNotEmpty()
+        // [batch3-lsp] Allowed language servers run from the sandbox copy too:
+        // their command may point into the plugin folder (${'$'}{PLUGIN_ROOT}).
+        val wantLsp = active && contents != null && contents.lsp.isNotEmpty() &&
+            record.lspAllowed == contents.lspFingerprint()
+        val wantSandbox = wantMcp.isNotEmpty() || wantHooks.isNotEmpty() || wantLsp
 
         // ---- sandbox copy (before the things that point into it)
         var sandboxApplied = false

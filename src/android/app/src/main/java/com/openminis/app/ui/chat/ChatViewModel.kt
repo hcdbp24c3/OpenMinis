@@ -4576,6 +4576,14 @@ class ChatViewModel(
             title = com.openminis.app.agent.GoalLoop.TITLE,
             subtitle = "Loop until the goal is met or a limit stops it",
         ),
+        // [batch3-github] /fix <issue>: a tap fills the composer; sending
+        // starts the fix turn (see tryExecuteInputAsSlashCommand).
+        SlashCommand(
+            id = com.openminis.app.agent.GitHubLoop.ID,
+            icon = Icons.Outlined.Build,
+            title = com.openminis.app.agent.GitHubLoop.TITLE,
+            subtitle = com.openminis.app.agent.GitHubLoop.SUBTITLE,
+        ),
     ) + com.openminis.app.agent.PanelCommands.ALL.map { c ->
         // [T-coding-m10-panels] /changes, /git, /todo open a coding panel directly.
         SlashCommand(id = c.id, icon = Icons.Outlined.Build, title = c.title, subtitle = c.subtitle)
@@ -4687,6 +4695,14 @@ class ChatViewModel(
         // objective); sending it starts the loop via tryExecuteInputAsSlashCommand.
         if (cmd.id == com.openminis.app.agent.GoalLoop.ID) {
             val filled = if (saved.isNullOrBlank()) "/goal " else "/goal " + saved.trim()
+            _pendingCaret.value = filled.length
+            return filled
+        }
+
+        // [batch3-github] A tap fills "/fix " (plus whatever was typed as
+        // the reference); sending it starts the fix turn.
+        if (cmd.id == com.openminis.app.agent.GitHubLoop.ID) {
+            val filled = if (saved.isNullOrBlank()) "/fix " else "/fix " + saved.trim()
             _pendingCaret.value = filled.length
             return filled
         }
@@ -4844,6 +4860,14 @@ class ChatViewModel(
         // [batch2-goal] "/goal <objective> [--turns N] [--check <cmd>]" carries
         // arguments, so it is parsed here instead of matching a bare title.
         val afterSlash = trimmed.drop(1)
+        // [batch3-github] "/fix <ref>" carries an argument, like /goal.
+        if (afterSlash.equals("fix", ignoreCase = true) ||
+            afterSlash.startsWith("fix ", ignoreCase = true) ||
+            afterSlash.startsWith("fix\t", ignoreCase = true)
+        ) {
+            handleFixCommand(afterSlash.drop(3).trim())
+            return true
+        }
         if (afterSlash.equals("goal", ignoreCase = true) ||
             afterSlash.startsWith("goal ", ignoreCase = true) ||
             afterSlash.startsWith("goal\t", ignoreCase = true)
@@ -4879,6 +4903,32 @@ class ChatViewModel(
             val ended = wasStreaming && !streaming
             wasStreaming = streaming
             if (ended && goalAwaitingTurn) onGoalTurnEnded()
+        }
+    }
+
+    // [batch3-github] /fix: parse the reference and submit the fix turn as
+    // an ordinary user turn. It stops before merging (see GitHubLoop).
+    private fun handleFixCommand(rest: String) {
+        val loop = com.openminis.app.agent.GitHubLoop
+        val ref = loop.parseRef(rest)
+        if (ref == null) {
+            appendSystemInfo(text = loop.USAGE, iconKind = "github")
+            return
+        }
+        if (_isStreaming.value || _isCompacting.value) {
+            appendSystemInfo(
+                text = "Wait for the current turn to finish before starting a fix.",
+                iconKind = "github",
+            )
+            return
+        }
+        com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
+        val outcome = submitPrompt(loop.fixPrompt(ref))
+        if (outcome is SubmitOutcome.Rejected) {
+            appendSystemInfo(
+                text = "Fix turn was not sent (${outcome.reason}).",
+                iconKind = "github",
+            )
         }
     }
 
@@ -16347,6 +16397,17 @@ class ChatViewModel(
                 com.openminis.app.tools.BuildTestTool.execute(
                     argsJson, context, activeSessionId, isSubAgent = helperConfig != null,
                 )
+            // [batch3-lsp] Read-only language-server queries in the sandbox.
+            com.openminis.app.tools.LspTool.NAME ->
+                com.openminis.app.tools.LspTool.execute(
+                    argsJson, context, activeSessionId, fsSessionId,
+                )
+            // [batch3-github] Issue/PR read + PR open/update; no merge.
+            com.openminis.app.tools.GitHubTool.NAME ->
+                com.openminis.app.tools.GitHubTool.execute(
+                    argsJson, context, activeSessionId, fsSessionId,
+                    isSubAgent = helperConfig != null,
+                )
             // [T-coding-m13-subagent-define] The main agent defines its own sub
             // agent; refused for a sub agent and when the switch is off.
             com.openminis.app.tools.SubAgentDefineTool.NAME ->
@@ -21882,6 +21943,8 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         "turn_changes" -> "Review Changes"
         "show_panel" -> "Open Panel" // [T-coding-m10-panels]
         "build_test" -> "Build & Test" // [batch2-build]
+        "lsp" -> "Language Server" // [batch3-lsp]
+        "github" -> "GitHub" // [batch3-github]
         "grep" -> "Search Files"
         "glob" -> "Find Files"
         "browser_use" -> "Browse Web"

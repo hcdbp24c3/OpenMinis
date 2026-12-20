@@ -181,6 +181,9 @@ class SessionListViewModel(
      */
     val searchSnippets = MutableStateFlow<Map<String, String>>(emptyMap())
 
+    /** [batch3-search] Session id -> the message its snippet came from. */
+    val searchHitMessageIds = MutableStateFlow<Map<String, String>>(emptyMap())
+
     /**
      * [T-search-folder-expand] A result set for a real query has arrived (iOS
      * `searchMatchedIds != nil`): the list groups it by folder. Cleared with
@@ -491,6 +494,7 @@ class SessionListViewModel(
                         val folderHits = SearchFolders.matchedFolderIds(folders.value, q)
                         searchResults.value = SearchFolders.withFolderMembers(hits.map { it.session }, _allSessions.value, folderHits)
                         searchSnippets.value = hits.mapNotNull { h -> h.snippet?.let { h.session.id to it } }.toMap()
+                        searchHitMessageIds.value = hits.mapNotNull { h -> h.hitMessageId?.let { h.session.id to it } }.toMap()
                         searchMatchedFolderIds.value = folderHits
                         searchFolderPages.value = emptyMap()
                         searchCollapsedFolderIds.value = emptySet()
@@ -498,6 +502,7 @@ class SessionListViewModel(
                     } else {
                         searchResults.value = emptyList()
                         searchSnippets.value = emptyMap()
+                        searchHitMessageIds.value = emptyMap()
                         searchMatchedFolderIds.value = emptySet()
                         searchFolderPages.value = emptyMap()
                         searchCollapsedFolderIds.value = emptySet()
@@ -526,7 +531,7 @@ class SessionListViewModel(
             "[Search] terms=${com.openminis.app.data.repository.SessionSearch.searchTerms(q).size} " +
                 "results=${hits.size} ms=${(System.nanoTime() - started) / 1_000_000}",
         )
-        return hits.map { SessionQuickFilter.Hit(it.session, it.snippet) }
+        return hits.map { SessionQuickFilter.Hit(it.session, it.snippet, it.hitMessageId) }
     }
 
     fun toggleSelect(id: String) {

@@ -95,6 +95,11 @@ object AgentTools {
         if (!isHelper) add(ShowPanelTool.definition())
         // [batch2-build] Build & Test dashboard: detect / run / status.
         if (!isHelper) add(BuildTestTool.definition())
+        // [batch3-lsp] Read-only language-server queries (also for helpers:
+        // it only reads, like grep).
+        add(LspTool.definition())
+        // [batch3-github] Issue/PR read + PR open/update. No merge action.
+        add(GitHubTool.definition())
         if (supportsImageInput || visionGroupConfigured) {
             add(ReadImageTool.definition())
         }

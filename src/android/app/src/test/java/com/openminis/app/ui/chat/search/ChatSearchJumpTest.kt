@@ -83,7 +83,7 @@ class ChatSearchJumpTest {
     @Test fun `a request is for one chat, taken once, and lapses after 20 s`() {
         ChatSearchJumpRequests.request("s1", listOf("apple"), nowMs = 1_000)
         assertNull(ChatSearchJumpRequests.take("s2", nowMs = 1_100))
-        assertEquals(listOf("apple"), ChatSearchJumpRequests.take("s1", nowMs = 1_100))
+        assertEquals(listOf("apple"), ChatSearchJumpRequests.take("s1", nowMs = 1_100)?.terms)
         assertNull("taken once", ChatSearchJumpRequests.take("s1", nowMs = 1_200))
         ChatSearchJumpRequests.request("s1", listOf("apple"), nowMs = 1_000)
         assertNull(ChatSearchJumpRequests.take("s1", nowMs = 1_000 + ChatSearchJumpRequests.TTL_MS + 1))
@@ -192,10 +192,10 @@ class ChatSearchJumpTest {
     @Test fun `the list asks only for a result that quotes a message, and the chat takes the request`() {
         val list = ProductionSources.read("ui/sessions/SessionListScreen.kt")
         assertTrue(list.contains("if (viewModel.isSearchActive.value && viewModel.searchSnippets.value[id] != null) {"))
-        assertTrue(list.contains("ChatSearchJumpRequests.request(id, SessionSearch.searchTerms(viewModel.searchQuery.value))"))
+        assertTrue(list.contains("messageId = viewModel.searchHitMessageIds.value[id]"))
         assertTrue(list.contains("ChatSearchJumpRequests.clear()"))
         val chat = ProductionSources.read("ui/chat/ChatScreen.kt")
-        assertTrue(chat.contains("ChatSearchJumpRequests.take(sessionId)?.let { terms ->"))
-        assertTrue(chat.contains("chatSearch.requestJump(terms, canLoadOlder = { viewModel.hasOlderMessages.value }, loadOlder = { viewModel.loadOlderMessages() })"))
+        assertTrue(chat.contains("ChatSearchJumpRequests.take(sessionId)?.let { landing ->"))
+        assertTrue(chat.contains("messageId = landing.messageId"))
     }
 }

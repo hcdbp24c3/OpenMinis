@@ -776,11 +776,15 @@ interface ChatDao {
 data class SessionSearchRow(
     @androidx.room.Embedded val session: ChatSessionEntity,
     @ColumnInfo(name = "hit_parts_json") val hitPartsJson: String?,
+    // [batch3-search] The message the snippet came from, so opening the
+    // result lands on that exact message, not a re-derived newest hit.
+    @ColumnInfo(name = "hit_message_id") val hitMessageId: String? = null,
 )
 
 /** [T-android-search-visible-only] One message's parts, for the look-further-back pass. */
 data class PartsJsonRow(
     @ColumnInfo(name = "parts_json") val partsJson: String,
+    @ColumnInfo(name = "message_id") val messageId: String? = null,
 )
 
 /** [T-autogroup-folder-titles] One row of [ChatDao.titledFolderMembers]. */

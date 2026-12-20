@@ -16,6 +16,8 @@ object PanelCommands {
         Command(CodingPanels.TODO, "Todo", "Show the task list"),
         // [batch2-build]
         Command(CodingPanels.BUILD, "Build", "Build & Test dashboard for this project"),
+        // [batch3-nav]
+        Command(CodingPanels.PROMPTS, "Prompts", "Jump to a prompt in this chat"),
     )
 
     val IDS: Set<String> = ALL.map { it.id }.toSet()

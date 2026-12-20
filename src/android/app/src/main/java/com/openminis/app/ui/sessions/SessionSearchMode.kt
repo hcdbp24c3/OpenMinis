@@ -29,7 +29,7 @@ enum class SessionSearchMode(val key: String) {
 
 /** [PAR-261117-01] Quick Filter's rule. Pure. */
 object SessionQuickFilter {
-    data class Hit(val session: ChatSessionEntity, val snippet: String?)
+    data class Hit(val session: ChatSessionEntity, val snippet: String?, val hitMessageId: String? = null)
 
     /**
      * The chats of [sessions] that match [query], in their order. Keywords

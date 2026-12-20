@@ -25,7 +25,7 @@ class SessionSearchSqlTest {
         db = DriverManager.getConnection("jdbc:sqlite::memory:")
         db.createStatement().use {
             it.execute("CREATE TABLE sessions (id TEXT, title TEXT, model_id TEXT, created_at INTEGER, updated_at INTEGER)")
-            it.execute("CREATE TABLE messages (session_id TEXT, sort_order INTEGER, parts_json TEXT)")
+            it.execute("CREATE TABLE messages (id TEXT, session_id TEXT, sort_order INTEGER, parts_json TEXT)")
         }
         session("text", "Plain chat", listOf(listOf(text("hello")), listOf(text("switch to GPT-5 please")), listOf(text("ok"))))
         session("toolid", "iPad split view port", listOf(listOf(toolUse("call_x9GpTq2", """{"command":"ls"}""")), listOf(toolResult("call_x9GpTq2", "done"))))
@@ -55,8 +55,9 @@ class SessionSearchSqlTest {
             it.setString(1, id); it.setString(2, title); it.setLong(3, t0); it.setLong(4, t0); it.execute()
         }
         messages.forEachIndexed { i, parts ->
-            db.prepareStatement("INSERT INTO messages VALUES (?, ?, ?)").use {
-                it.setString(1, id); it.setInt(2, i); it.setString(3, "[" + parts.joinToString(",") + "]"); it.execute()
+            db.prepareStatement("INSERT INTO messages VALUES (?, ?, ?, ?)").use {
+                it.setString(1, "$id-$i"); it.setString(2, id); it.setInt(3, i)
+                it.setString(4, "[" + parts.joinToString(",") + "]"); it.execute()
             }
         }
     }
@@ -147,5 +148,28 @@ class SessionSearchSqlTest {
         assertEquals(1, rows.size)
         assertTrue(rows[0].startsWith(SessionSearch.WINDOW_MARK) && rows[0].contains("GPT"))
         assertTrue(rows[0].length <= SessionSearch.WINDOW_MARK.length + SessionSearch.HIT_WINDOW_CHARS)
+    }
+
+    // [batch3-search] The result names the exact message its snippet came
+    // from, so opening it lands there instead of re-deriving a newest hit.
+    @Test fun `hit message id is the newest matching message`() {
+        for (sql in listOf(VISIBLE, LEGACY)) {
+            val terms = SessionSearch.searchTerms("GPT")
+            val hitId = db.prepareStatement(sql(terms.size)).use { st ->
+                SessionSearch.searchArgs(terms).forEachIndexed { i, a -> st.setString(i + 1, a as String) }
+                st.executeQuery().use { rs ->
+                    var found: String? = null
+                    while (rs.next()) if (rs.getString("id") == "newest") found = rs.getString("hit_message_id")
+                    found
+                }
+            }
+            assertEquals("newest-2", hitId)
+        }
+        // The look-back pass carries ids too, newest first.
+        val ids = db.prepareStatement(SessionSearch.olderMatchesSql(visibleOnly = true, termCount = 1)).use { st ->
+            st.setString(1, "%GPT%"); st.setString(2, "GPT"); st.setString(3, "newest")
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.getString("message_id")) } }
+        }
+        assertEquals(listOf("newest-2", "newest-0"), ids)
     }
 }

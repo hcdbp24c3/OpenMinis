@@ -182,6 +182,8 @@ fun WebPreviewFullscreenScreen(
         }
 
         var toolbarVisible by remember { mutableStateOf(true) }
+        // [batch3-picker]
+        var picking by remember { mutableStateOf(false) }
         var interactionTick by remember { mutableStateOf(0) }
 
         // [FIX-261103-05] The download pane takes the touches the WebView
@@ -268,6 +270,29 @@ fun WebPreviewFullscreenScreen(
                     onFloat = onFloat,
                     // [FEAT-261112-07] A sandbox / cached HTML page is a file.
                     onAddToChatInput = com.openminis.app.ui.chat.AddToChatInput.action(context, holder.currentUrl, close = onDismiss),
+                    // [batch3-picker]
+                    onPickElement = {
+                        toolbarVisible = true
+                        picking = true
+                    },
+                )
+            }
+            if (picking) {
+                ElementPickerOverlay(
+                    holder = holder,
+                    onPicked = { picked ->
+                        picking = false
+                        if (com.openminis.app.ui.chat.ElementPickerAttach.attach(
+                                context, holder.webView, picked,
+                            )
+                        ) {
+                            onDismiss()
+                        }
+                    },
+                    onCancel = { picking = false },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(WindowInsets.statusBars.asPaddingValues()),
                 )
             }
         }
@@ -284,6 +309,7 @@ private fun FloatingMenuButton(
     onCollapse: (() -> Unit)?,
     onFloat: (() -> Unit)? = null,
     onAddToChatInput: (() -> Unit)? = null,
+    onPickElement: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -366,6 +392,18 @@ private fun FloatingMenuButton(
                     onOpenExternal()
                 },
             )
+            if (onPickElement != null) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { androidx.compose.material3.Text(stringResource(R.string.element_picker_menu)) },
+                    leadingIcon = {
+                        MenuItemIcon(MenuSymbols.AttachFileAdd)
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onPickElement()
+                    },
+                )
+            }
             if (onAddToChatInput != null) {
                 androidx.compose.material3.DropdownMenuItem(
                     text = { androidx.compose.material3.Text(stringResource(R.string.add_to_chat_input)) },

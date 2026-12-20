@@ -1,8 +1,8 @@
 # Plugins
 
 A plugin is a folder that bundles things made by someone else for the agent:
-skills, slash commands, sub-agent definitions, MCP server configurations and
-hooks. You manage plugins in **Settings › Plugins**.
+skills, slash commands, sub-agent definitions, MCP server configurations,
+hooks and language servers (LSP). You manage plugins in **Settings › Plugins**.
 
 Installing a plugin only unpacks and reads its files. Nothing in it is run.
 
@@ -15,8 +15,9 @@ Installing a plugin only unpacks and reads its files. Nothing in it is run.
 | MCP servers | Off until you open the plugin's page, read the exact commands and links, and allow them. |
 | Hooks | Off until you read the exact shell commands and allow them. |
 | Sub-agents | Off until you read their instructions and add them. |
+| Language servers | Off until you read the exact commands and allow them. The app only asks them read-only questions (definition, references, hover, diagnostics). |
 
-If an update changes the MCP servers, hooks or sub-agents you allowed, that
+If an update changes the MCP servers, hooks, sub-agents or language servers you allowed, that
 kind is switched off again until you review the new list.
 
 Skills from a plugin are shown to the model as coming from a third-party
@@ -178,6 +179,7 @@ my-plugin/
   agents/
     release-reviewer.md
   .mcp.json                (optional)
+  .lsp.json                (optional)
   hooks/hooks.json         (optional)
 ```
 
@@ -201,7 +203,8 @@ my-plugin/
 - `minAppVersion` – the plugin is refused on an older app.
 - Optional overrides: `skills`, `commands`, `agents` (a folder or a list of
   folders inside the plugin), `mcpServers` (an object, or a path to a JSON
-  file), `hooks` (a list, or a path to a JSON file).
+  file), `hooks` (a list, or a path to a JSON file), `lspServers` (an
+  object, or a path to a JSON file).
 
 ### Skills
 
@@ -268,11 +271,34 @@ then appear under Settings › MCP like any other.
 `event` is one of `pre_tool`, `post_tool`, `user_prompt`, `turn_end`;
 `matcher` is a tool name, a glob or `*`; `timeout_s` is 1–120 (default 20).
 
+### Language servers (LSP)
+
+`.lsp.json`, or `lspServers` in the manifest:
+
+```json
+{
+  "lspServers": {
+    "python": {
+      "command": "pyright-langserver",
+      "args": ["--stdio"],
+      "extensionToLanguage": { ".py": "python" }
+    }
+  }
+}
+```
+
+The agent's `lsp` tool asks an allowed server for definition, references,
+hover and diagnostics — read-only: it never edits files, and edits a server
+requests are refused. `${PLUGIN_ROOT}` works in `command`, `args` and `env`
+values, as for MCP. Well-known servers already installed in the sandbox
+(pyright, typescript-language-server, gopls, rust-analyzer, clangd, …) are
+used even without a plugin; nothing is installed automatically.
+
 ## Other layouts that are accepted
 
 - **Claude Code plugins** (`.claude-plugin/plugin.json` with `skills/`,
-  `commands/`, `agents/`, `.mcp.json`): skills, commands, sub-agents and MCP
-  servers are used. Claude Code hooks are recognised, listed as "not used" and
+  `commands/`, `agents/`, `.mcp.json`): skills, commands, sub-agents, MCP
+  servers and language servers are used. Claude Code hooks are recognised, listed as "not used" and
   never run, because its events and tool names differ.
 - **AndroidHarness plugins** (`plugin.json` with a `skills` list and an `mcp`
   map): skills and MCP servers are used. Instruction files, command hooks and

@@ -150,11 +150,12 @@ object SessionSearch {
      */
     fun visibleSearchSql(termCount: Int): String = """
         WITH newest AS (
-            SELECT m.session_id, m.parts_json, MAX(m.sort_order)
+            SELECT m.session_id, m.id AS hit_message_id, m.parts_json, MAX(m.sort_order)
             FROM messages m
             WHERE ${visibleHitClause(termCount)}
             GROUP BY m.session_id)
-        SELECT s.*, ${cappedParts("n.parts_json", termCount)} AS hit_parts_json
+        SELECT s.*, ${cappedParts("n.parts_json", termCount)} AS hit_parts_json,
+               n.hit_message_id AS hit_message_id
         FROM sessions s
         LEFT JOIN newest n ON n.session_id = s.id
         WHERE ${anyLike("s.title", termCount)} OR n.session_id IS NOT NULL
@@ -167,7 +168,11 @@ object SessionSearch {
                (SELECT ${cappedParts("m2.parts_json", termCount)}
                 FROM messages m2
                 WHERE m2.session_id = s.id AND ${anyLike("m2.parts_json", termCount)}
-                ORDER BY m2.sort_order DESC LIMIT 1) AS hit_parts_json
+                ORDER BY m2.sort_order DESC LIMIT 1) AS hit_parts_json,
+               (SELECT m3.id
+                FROM messages m3
+                WHERE m3.session_id = s.id AND ${anyLike("m3.parts_json", termCount)}
+                ORDER BY m3.sort_order DESC LIMIT 1) AS hit_message_id
         FROM sessions s
         WHERE ${anyLike("s.title", termCount)}
            OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND ${anyLike("m.parts_json", termCount)})
@@ -182,7 +187,7 @@ object SessionSearch {
     fun olderMatchesSql(visibleOnly: Boolean, termCount: Int): String {
         val n = maxOf(1, termCount)
         return """
-        SELECT ${cappedParts("m.parts_json", n)} AS parts_json FROM messages m
+        SELECT m.id AS message_id, ${cappedParts("m.parts_json", n)} AS parts_json FROM messages m
         WHERE m.session_id = ?${2 * n + 1} AND ${if (visibleOnly) visibleHitClause(n) else anyLike("m.parts_json", n)}
         ORDER BY m.sort_order DESC LIMIT $OLDER_LOOKBACK
     """
