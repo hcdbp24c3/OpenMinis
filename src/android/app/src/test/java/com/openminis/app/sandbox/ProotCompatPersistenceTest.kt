@@ -51,10 +51,11 @@ class ProotCompatPersistenceTest {
         // plus this file, a11y_recovery.xml and recent_models.xml
         // ([FEAT-261125-40], the picker's local recent models) — 17 upstream —
         // plus the fork's git_vault_secrets.xml and ssh_hosts_secrets.xml with
-        // their plain fallbacks (4 more per section, unioned in the v1.16 sync).
-        assertEquals(21, excludedPrefs("backup_rules.xml", null).size)
-        assertEquals(21, excludedPrefs("data_extraction_rules.xml", "cloud-backup").size)
-        assertEquals(21, excludedPrefs("data_extraction_rules.xml", "device-transfer").size)
+        // their plain fallbacks (4 more per section, unioned in the v1.16 sync),
+        // plus the secure vault stores ([T-secure-vault], 3 more per section).
+        assertEquals(24, excludedPrefs("backup_rules.xml", null).size)
+        assertEquals(24, excludedPrefs("data_extraction_rules.xml", "cloud-backup").size)
+        assertEquals(24, excludedPrefs("data_extraction_rules.xml", "device-transfer").size)
     }
 
     @Test
