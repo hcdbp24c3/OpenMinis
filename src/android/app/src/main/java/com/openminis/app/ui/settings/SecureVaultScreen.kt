@@ -3,6 +3,8 @@ package com.openminis.app.ui.settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -286,6 +288,7 @@ private fun SecureVaultEditor(
 }
 
 /** The shared entry fields: Settings editor and the agent's request dialog. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VaultEntryFields(
     name: String, onName: (String) -> Unit,
@@ -305,7 +308,10 @@ internal fun VaultEntryFields(
         if (kindEditable) {
             Column {
                 Text(stringResource(R.string.secure_vault_kind), style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     VaultKind.entries.forEach { candidate ->
                         FilterChip(
                             selected = kind == candidate,

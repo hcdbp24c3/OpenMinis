@@ -209,6 +209,11 @@ object ShellApproval {
     ): String? {
         val risky = confirmRisky(context)
         val changes = confirmChanges(context)
+        // [T-full-access-preset] A stored FULL_ACCESS preset turns the shared
+        // prompt decision off for every shell entry point at once. Reads go
+        // through currentPreset() so a raw/tampered SharedPreferences string is
+        // re-validated instead of being trusted.
+        val fullAccess = PermissionRules.currentPreset(context) == PermissionRules.Preset.FULL_ACCESS
         val verdict = CommandRisk.classify(command)
         // [audit-p0a] Judged once, before any covered exit: a network
         // command is never covered by a grant, a category or a session
@@ -245,6 +250,7 @@ object ShellApproval {
             isNetwork = isNetwork,
             hasVaultEnv = hasVaultEnv,
             covered = covered,
+            bypass = fullAccess,
         )
         if (!prompt) return null
         if (isSubAgent) return subAgentRefusal(verdict)

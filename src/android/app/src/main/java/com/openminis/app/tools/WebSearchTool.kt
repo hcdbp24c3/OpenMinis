@@ -56,7 +56,7 @@ object WebSearchTool {
         name = NAME,
         description = "Search the public web and return titles, URLs, and snippets. " +
             "Use this for facts, docs, news, and package versions instead of opening a browser. " +
-            "Follow up with browser_use only when you need to interact with a specific page. " +
+            "Follow up with web_fetch to read the best results; use browser_use only when you need to interact with a specific page. " +
             "Uses Settings → Web search. Default Auto mode picks from the free no-key pool " +
             "(Parallel, Firecrawl, TinyFish, AnySearch, Keenable, Exa, Tavily free tiers, Bing/DuckDuckGo HTML) " +
             "by query language, recency and observed health, merges the first wave, and only spends configured " +

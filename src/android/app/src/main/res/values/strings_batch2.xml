@@ -19,13 +19,19 @@
 
     <string name="perm_cancel">Cancel</string>
     <string name="perm_preset_title">Permission preset</string>
-    <string name="perm_preset_footer">Read-only commands always run without asking. Risky commands, network commands and commands using a vault secret ask in every preset; there is no mode that skips approval.</string>
+    <string name="perm_preset_chip">Permissions: %1$s</string>
+    <string name="perm_preset_footer">Read-only commands always run without asking. Strict, Balanced and Trusted still ask before risky, network and vault-secret commands. Full access skips shell approvals entirely — choose it only for a device and projects you trust.</string>
     <string name="perm_preset_strict">Strict</string>
     <string name="perm_preset_strict_sub">Ask before anything that is not read-only.</string>
     <string name="perm_preset_balanced">Balanced</string>
     <string name="perm_preset_balanced_sub">Ask before risky and network commands; ordinary local changes run.</string>
     <string name="perm_preset_trusted">Trusted project</string>
     <string name="perm_preset_trusted_sub">Ask before changes, except build, test and lint commands, which run without asking.</string>
+    <string name="perm_preset_full_access">Full access</string>
+    <string name="perm_preset_full_access_sub">Skip all shell approvals, including risky, network and vault commands. Pick this only if you trust the device and every project opened here.</string>
+    <string name="perm_preset_full_access_confirm_title">Enable full access?</string>
+    <string name="perm_preset_full_access_confirm_body">The agent will run shell commands without asking you, including risky, network and vault-secret commands. File deletion, credential requests and config changes still have their own confirmations. You can switch back to Balanced any time.</string>
+    <string name="perm_preset_full_access_confirm_ok">Enable full access</string>
     <string name="perm_preset_custom">Custom</string>
     <string name="perm_preset_custom_sub">The switches above no longer match a preset. Pick a preset to reset them.</string>
     <string name="perm_rules_title">Project rules</string>

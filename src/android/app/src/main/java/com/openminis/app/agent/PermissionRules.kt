@@ -10,9 +10,10 @@ import org.json.JSONObject
 /**
  * [batch2-permissions] Permission presets and remembered safe categories.
  *
- * Presets only ever *reduce* prompts for things the user opted into; there is
- * deliberately no approval-skipping / bypass preset. Every preset keeps
- * "ask before risky commands" on. What differs:
+ * Presets only ever *reduce* prompts for things the user opted into — except
+ * [Preset.FULL_ACCESS], which the user must select deliberately and which skips
+ * shell approvals altogether. The three ordinary presets keep "ask before
+ * risky commands" on. What differs:
  *  - [Preset.STRICT]: ask before anything that is not read-only.
  *  - [Preset.BALANCED]: ask before risky and network commands; ordinary
  *    local writes run (the historical default, plus the network prompt).
@@ -20,6 +21,9 @@ import org.json.JSONObject
  *    safe categories below (build / test / lint), which run without asking.
  *    A project can revoke a category (rule editor), and that revocation wins
  *    over the preset default.
+ *  - [Preset.FULL_ACCESS]: an explicit opt-out that skips every shell approval,
+ *    including risky, network and vault-env commands. It is never a default:
+ *    a fresh install has no stored preset and reads as BALANCED / CUSTOM.
  *
  * Guardrails, enforced in [decide] and [categoryCovers] on every command:
  *  - DANGEROUS commands ([CommandRisk]) are never covered by a category, a
@@ -41,7 +45,7 @@ object PermissionRules {
     private const val KEY_PROMPT_NETWORK = "prompt_network"
     private const val KEY_CATEGORIES = "categories_by_project"
 
-    enum class Preset { STRICT, BALANCED, TRUSTED, CUSTOM }
+    enum class Preset { STRICT, BALANCED, TRUSTED, CUSTOM, FULL_ACCESS }
 
     enum class Category { BUILD, TEST, LINT, GIT_LOCAL }
 
@@ -50,7 +54,7 @@ object PermissionRules {
 
     // ------------------------------------------------------------------ pure
 
-    /** What a preset sets. Risky prompts are on in every preset. */
+    /** What a preset sets. FULL_ACCESS is the explicit opt-out from approvals. */
     data class PresetSettings(
         val confirmRisky: Boolean,
         val confirmChanges: Boolean,
@@ -63,6 +67,7 @@ object PermissionRules {
         Preset.BALANCED -> PresetSettings(true, false, true, emptySet())
         Preset.TRUSTED -> PresetSettings(true, true, true, TRUSTED_DEFAULT_CATEGORIES)
         Preset.CUSTOM -> null
+        Preset.FULL_ACCESS -> PresetSettings(false, false, false, TRUSTED_DEFAULT_CATEGORIES)
     }
 
     /**
@@ -512,7 +517,12 @@ object PermissionRules {
         isNetwork: Boolean,
         hasVaultEnv: Boolean,
         covered: Boolean,
+        bypass: Boolean = false,
     ): Boolean {
+        // [T-full-access-preset] Only an explicitly selected FULL_ACCESS preset
+        // reaches here. It is deliberately checked BEFORE the vault guard: a
+        // "full access" that still interrupts for vault_env would not be one.
+        if (bypass) return false
         // A secret is about to enter the process: always ask, whatever else.
         if (hasVaultEnv) return true
         return when (level) {

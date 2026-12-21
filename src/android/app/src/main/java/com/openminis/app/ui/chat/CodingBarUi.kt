@@ -3,6 +3,7 @@ package com.openminis.app.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openminis.app.agent.CodingPanels
+import com.openminis.app.agent.PermissionRules
 import com.openminis.app.agent.PlanMode
 import com.openminis.app.agent.SessionProject
 import com.openminis.app.agent.ShadowGit
@@ -38,6 +44,8 @@ import com.openminis.app.R
 
 internal val PlanAccent = Color(0xFF8E7CF0)
 internal val ChangesAccent = Color(0xFF34C759)
+internal val PresetAccent = Color(0xFF8E8E93)
+internal val FullAccessAccent = Color(0xFFFF9F0A)
 
 /**
  * [T-coding-m3] The coding rows above the composer: the plan-mode chip and the
@@ -75,6 +83,12 @@ internal fun SessionCodingBar(
     // [T-coding-m15-ssh] Where this conversation's tools run. The chip shows
     // once an SSH host exists; before that the bar is exactly as it was.
     val sshEnv = rememberSshEnvState(id)
+    // [T-chat-permission-chip] Quick preset switcher next to the composer.
+    // Reads the same StateFlow the Settings screen uses, so a change made
+    // here (or there) is reflected on both immediately.
+    val permissionVersion by PermissionRules.version.collectAsState()
+    val preset = remember(permissionVersion) { PermissionRules.currentPreset(context) }
+    var confirmFullAccess by remember(id) { mutableStateOf(false) }
 
     var showChanges by remember(id) { mutableStateOf(false) }
     var showGit by remember(id) { mutableStateOf(false) }
@@ -118,62 +132,93 @@ internal fun SessionCodingBar(
     // [T-coding-m15-ssh] The Git sheet works on the local sandbox, so a local
     // project alone does not offer it while the conversation runs on a host.
     val showGitChip = (projectDir != null && !sshEnv.isRemote) || touched
-    if (planOn || showChangesChip || showGitChip || showBuildChip || goalActive || sshEnv.showChip) {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (sshEnv.showChip) {
-                SshEnvChip(sessionId = id, state = sshEnv)
-            }
-            if (planOn) {
-                CodingChip(
-                    text = "Plan mode · read-only · tap to exit",
-                    accent = PlanAccent,
-                    onClick = { PlanMode.set(context, id, false) },
-                )
-            }
-            if (showChangesChip) {
-                CodingChip(
-                    text = "Review changes",
-                    accent = ChangesAccent,
-                    onClick = { showChanges = true },
-                )
-            }
-            if (showGitChip) {
-                CodingChip(
-                    text = "Git",
-                    accent = GitAccent,
-                    onClick = { showGit = true },
-                )
-            }
-            if (showBuildChip) {
-                CodingChip(
-                    text = when {
-                        buildResult == null -> stringResource(R.string.build_test_chip)
-                        buildResult.passed -> stringResource(R.string.build_test_chip_passed)
-                        else -> stringResource(R.string.build_test_chip_failed)
-                    },
-                    accent = BuildAccent,
-                    onClick = { showBuild = true },
-                )
-            }
-            if (goalActive && goal != null) {
-                CodingChip(
-                    text = stringResource(
-                        R.string.goal_chip,
-                        goal.turnsUsed,
-                        goal.spec.maxTurns,
-                    ),
-                    accent = GoalAccent,
-                    onClick = { GoalLoop.requestCancel(context, id) },
-                )
-            }
+    // The permission chip is always available, so this row is always drawn;
+    // every other chip keeps its own condition.
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PermissionPresetChip(
+            preset = preset,
+            onSelect = { candidate ->
+                if (candidate == PermissionRules.Preset.FULL_ACCESS) {
+                    // Same guard as Settings: full access is never a one-tap
+                    // accident, even from a chip in the middle of a chat.
+                    confirmFullAccess = true
+                } else {
+                    PermissionRules.applyPreset(context, candidate)
+                }
+            },
+        )
+        if (sshEnv.showChip) {
+            SshEnvChip(sessionId = id, state = sshEnv)
         }
+        if (planOn) {
+            CodingChip(
+                text = "Plan mode · read-only · tap to exit",
+                accent = PlanAccent,
+                onClick = { PlanMode.set(context, id, false) },
+            )
+        }
+        if (showChangesChip) {
+            CodingChip(
+                text = "Review changes",
+                accent = ChangesAccent,
+                onClick = { showChanges = true },
+            )
+        }
+        if (showGitChip) {
+            CodingChip(
+                text = "Git",
+                accent = GitAccent,
+                onClick = { showGit = true },
+            )
+        }
+        if (showBuildChip) {
+            CodingChip(
+                text = when {
+                    buildResult == null -> stringResource(R.string.build_test_chip)
+                    buildResult.passed -> stringResource(R.string.build_test_chip_passed)
+                    else -> stringResource(R.string.build_test_chip_failed)
+                },
+                accent = BuildAccent,
+                onClick = { showBuild = true },
+            )
+        }
+        if (goalActive && goal != null) {
+            CodingChip(
+                text = stringResource(
+                    R.string.goal_chip,
+                    goal.turnsUsed,
+                    goal.spec.maxTurns,
+                ),
+                accent = GoalAccent,
+                onClick = { GoalLoop.requestCancel(context, id) },
+            )
+        }
+    }
+
+    if (confirmFullAccess) {
+        AlertDialog(
+            onDismissRequest = { confirmFullAccess = false },
+            title = { Text(stringResource(R.string.perm_preset_full_access_confirm_title)) },
+            text = { Text(stringResource(R.string.perm_preset_full_access_confirm_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    PermissionRules.applyPreset(context, PermissionRules.Preset.FULL_ACCESS)
+                    confirmFullAccess = false
+                }) { Text(stringResource(R.string.perm_preset_full_access_confirm_ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmFullAccess = false }) {
+                    Text(stringResource(R.string.perm_cancel))
+                }
+            },
+        )
     }
 
     // The sheets do not depend on a chip having been visible. Without a project
@@ -214,4 +259,45 @@ private fun CodingChip(text: String, accent: Color, onClick: () -> Unit) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
+}
+
+private fun presetLabelRes(preset: PermissionRules.Preset): Int = when (preset) {
+    PermissionRules.Preset.STRICT -> R.string.perm_preset_strict
+    PermissionRules.Preset.BALANCED -> R.string.perm_preset_balanced
+    PermissionRules.Preset.TRUSTED -> R.string.perm_preset_trusted
+    PermissionRules.Preset.FULL_ACCESS -> R.string.perm_preset_full_access
+    PermissionRules.Preset.CUSTOM -> R.string.perm_preset_custom
+}
+
+/** A chip showing the live preset; tap opens the four selectable presets. */
+@Composable
+private fun PermissionPresetChip(
+    preset: PermissionRules.Preset,
+    onSelect: (PermissionRules.Preset) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        CodingChip(
+            text = stringResource(R.string.perm_preset_chip, stringResource(presetLabelRes(preset))),
+            accent = if (preset == PermissionRules.Preset.FULL_ACCESS) FullAccessAccent else PresetAccent,
+            onClick = { expanded = true },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            for (candidate in listOf(
+                PermissionRules.Preset.STRICT,
+                PermissionRules.Preset.BALANCED,
+                PermissionRules.Preset.TRUSTED,
+                PermissionRules.Preset.FULL_ACCESS,
+            )) {
+                val label = stringResource(presetLabelRes(candidate))
+                DropdownMenuItem(
+                    text = { Text(if (candidate == preset) "✓ $label" else label) },
+                    onClick = {
+                        expanded = false
+                        onSelect(candidate)
+                    },
+                )
+            }
+        }
+    }
 }

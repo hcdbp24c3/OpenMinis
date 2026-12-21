@@ -35,7 +35,7 @@ enum WebSearchTool {
             name: name,
             description: "Search the public web and return titles, URLs, and snippets. " +
                 "Use this for facts, docs, news, and package versions instead of opening a browser. " +
-                "Follow up with browser_use only when you need to interact with a specific page. " +
+                "Follow up with web_fetch to read the best results; use browser_use only when you need to interact with a specific page. " +
                 "Uses Settings → Web search. First-class backends: Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG. " +
                 "Falls back to DuckDuckGo, then suggest browser_use for a specific URL.",
             parameters: [

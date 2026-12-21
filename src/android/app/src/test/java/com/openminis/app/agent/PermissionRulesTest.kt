@@ -91,9 +91,33 @@ class PermissionRulesTest {
         isNetwork: Boolean = false,
         hasVaultEnv: Boolean = false,
         covered: Boolean = false,
+        bypass: Boolean = false,
     ) = PermissionRules.needsPrompt(
-        level, confirmRisky, confirmChanges, promptNetwork, isNetwork, hasVaultEnv, covered,
+        level, confirmRisky, confirmChanges, promptNetwork, isNetwork, hasVaultEnv, covered, bypass,
     )
+
+    @Test
+    fun `full access skips every shell approval but is never a default`() {
+        val settings = PermissionRules.settingsFor(Preset.FULL_ACCESS)!!
+        assertFalse(settings.confirmRisky)
+        assertFalse(settings.confirmChanges)
+        assertFalse(settings.promptNetwork)
+        assertEquals(
+            Preset.FULL_ACCESS,
+            PermissionRules.effectivePreset(Preset.FULL_ACCESS, false, false, false),
+        )
+        // Only a stored FULL_ACCESS value reaches it; fresh installs and manual
+        // switch changes do not.
+        assertTrue(PermissionRules.effectivePreset(null, true, false, true) != Preset.FULL_ACCESS)
+        assertEquals(
+            Preset.CUSTOM,
+            PermissionRules.effectivePreset(Preset.FULL_ACCESS, true, false, false),
+        )
+        // The opt-in wins even over the vault and dangerous-command guards.
+        assertFalse(prompt(level = Level.DANGEROUS, hasVaultEnv = true, isNetwork = true, bypass = true))
+        // Without it, those guards still hold.
+        assertTrue(prompt(level = Level.DANGEROUS, hasVaultEnv = true, isNetwork = true))
+    }
 
     @Test
     fun `vault env always prompts, even read-only and covered`() {

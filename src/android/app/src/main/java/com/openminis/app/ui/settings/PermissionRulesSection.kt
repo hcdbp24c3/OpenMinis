@@ -26,8 +26,9 @@ import com.openminis.app.agent.ShellGrants
 /**
  * [batch2-permissions] Settings › Agent Tools: permission presets, the safe
  * categories each project allows, a rule editor for remembered prefixes, and
- * session remembers with revoke. There is no bypass preset: risky, network
- * and vault-env commands keep asking in every preset.
+ * session remembers with revoke. The three ordinary presets keep asking before
+ * risky, network and vault-env commands; FULL_ACCESS is an explicit, confirmed
+ * opt-out that skips shell approvals.
  */
 @Composable
 internal fun PermissionRulesSection() {
@@ -43,6 +44,7 @@ internal fun PermissionRulesSection() {
         (grantProjects.map { it.first } + categoryChoices.keys).distinct().sorted()
     }
     var addRuleFor by remember { mutableStateOf<String?>(null) }
+    var confirmFullAccess by remember { mutableStateOf(false) }
 
     SettingsSection(
         header = stringResource(R.string.perm_preset_title),
@@ -52,6 +54,7 @@ internal fun PermissionRulesSection() {
             PermissionRules.Preset.STRICT to R.string.perm_preset_strict,
             PermissionRules.Preset.BALANCED to R.string.perm_preset_balanced,
             PermissionRules.Preset.TRUSTED to R.string.perm_preset_trusted,
+            PermissionRules.Preset.FULL_ACCESS to R.string.perm_preset_full_access,
         )
         rows.forEachIndexed { index, (value, labelRes) ->
             SettingsChoiceRow(
@@ -60,11 +63,18 @@ internal fun PermissionRulesSection() {
                     when (value) {
                         PermissionRules.Preset.STRICT -> R.string.perm_preset_strict_sub
                         PermissionRules.Preset.BALANCED -> R.string.perm_preset_balanced_sub
+                        PermissionRules.Preset.FULL_ACCESS -> R.string.perm_preset_full_access_sub
                         else -> R.string.perm_preset_trusted_sub
                     },
                 ),
                 selected = preset == value,
-                onSelect = { PermissionRules.applyPreset(context, value) },
+                onSelect = {
+                    if (value == PermissionRules.Preset.FULL_ACCESS) {
+                        confirmFullAccess = true
+                    } else {
+                        PermissionRules.applyPreset(context, value)
+                    }
+                },
                 showDivider = index < rows.size - 1 || preset == PermissionRules.Preset.CUSTOM,
             )
         }
@@ -74,6 +84,24 @@ internal fun PermissionRulesSection() {
                 subtitle = stringResource(R.string.perm_preset_custom_sub),
                 showChevron = false,
                 showDivider = false,
+            )
+        }
+        if (confirmFullAccess) {
+            AlertDialog(
+                onDismissRequest = { confirmFullAccess = false },
+                title = { Text(stringResource(R.string.perm_preset_full_access_confirm_title)) },
+                text = { Text(stringResource(R.string.perm_preset_full_access_confirm_body)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        PermissionRules.applyPreset(context, PermissionRules.Preset.FULL_ACCESS)
+                        confirmFullAccess = false
+                    }) { Text(stringResource(R.string.perm_preset_full_access_confirm_ok)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmFullAccess = false }) {
+                        Text(stringResource(R.string.perm_cancel))
+                    }
+                },
             )
         }
     }

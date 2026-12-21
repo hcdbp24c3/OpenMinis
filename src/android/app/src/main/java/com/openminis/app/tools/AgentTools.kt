@@ -103,7 +103,7 @@ object AgentTools {
         if (supportsImageInput || visionGroupConfigured) {
             add(ReadImageTool.definition())
         }
-        if (browserEnabled) add(browserUseDefinition())
+        if (browserEnabled) add(browserUseDefinition(preferWebFetch = webFetchEnabled))
         // [T-android-web-search] One HTTP request instead of driving a real
         // browser for a fact; the description tells the model to prefer this and
         // to reach for browser_use only when it must interact with a page.
@@ -213,13 +213,16 @@ object AgentTools {
     )
 
     // Aligned with iOS AIChatViewModel.swift browser_use definition
-    private fun browserUseDefinition(): AgentToolDefinition = AgentToolDefinition(
+    private fun browserUseDefinition(preferWebFetch: Boolean): AgentToolDefinition = AgentToolDefinition(
         name = "browser_use",
         // [T-android-browser-tab-ownership] "up to 3" stopped being true once
         // the ceiling became dynamic (3 alone, +2 per active agent, capped at
         // 6), and an agent sees only its own tabs anyway — so the honest thing
         // to tell it is which tabs it may use, not a number that is now wrong.
-        description = "Control a web browser with a few tabs (list_tabs shows the ones you may use). " +
+        description = (if (preferWebFetch) {
+            "For read-only pages prefer web_fetch (one request, clean markdown); use this tool when you must interact with the page or need a logged-in session. "
+        } else "") +
+            "Control a web browser with a few tabs (list_tabs shows the ones you may use). " +
             "Do NOT use this tool for minis:// action URLs (open_terminal, views, settings) — those are app deep links, use Markdown links in chat instead. " +
             "The browser supports both web URLs and minis:// resource URLs. Use minis:// URLs to preview session files (e.g. navigate to minis://workspace/index.html). " +
             "Sub-resources (JS, CSS, images, fonts) referenced via minis:// absolute paths or relative paths within HTML pages resolve correctly. " +

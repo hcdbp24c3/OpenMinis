@@ -1,5 +1,6 @@
 # Gradle files
 .gradle/
+.kotlin/
 build/
 
 # Local configuration file (sdk path, etc)
@@ -79,6 +80,9 @@ fastlane/appstore-keys/
 
 # Claude Code
 .claude/
+
+# meow-memory (local memory DB — never commit or clean)
+.dsh-meow/
 
 # Temporary patches
 deps/*.patch

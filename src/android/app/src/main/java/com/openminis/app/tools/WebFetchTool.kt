@@ -95,8 +95,9 @@ object WebFetchTool {
     fun definition(): AgentToolDefinition = AgentToolDefinition(
         name = NAME,
         description = "Fetch a public http(s) URL and return its content as readable text " +
-            "(or markdown, raw HTML, or pretty JSON). Use web_search first to find URLs, then this " +
-            "instead of shelling out to curl or opening the page in the browser. Supports custom " +
+            "(or markdown, raw HTML, or pretty JSON). PREFERRED tool for reading a known URL: " +
+            "use web_search first to find URLs, then this instead of shelling out to curl via " +
+            "shell_execute or opening the page in browser_use. Supports custom " +
             "request headers, POST bodies, and `render: true` to run the page's JavaScript in the " +
             "real browser engine — use that only when the plain fetch returns an app shell or empty " +
             "content, since it is much slower. Private/loopback/metadata hosts are blocked. " +

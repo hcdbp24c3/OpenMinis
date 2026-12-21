@@ -20041,6 +20041,26 @@ Memory system (currently DISABLED):
         } else ""
         val browserPromptBullet = if (browserToolEnabled) """- browser_use: Web browsing (navigate, screenshot, click, type, get_text, scroll, scroll_and_collect, get_readable, get_backbone, fetch, etc.). Starts with a desktop Chrome user agent. Use screenshot to see the page.${com.openminis.app.browser.devtools.DevtoolsSchema.PROMPT_HINT}
   当 browser_use 触达 Google 登录 / OAuth 页（accounts.google.com、signin.google.com、myaccount.google.com、oauth2.googleapis.com 等）或网页返回 "disallowed_useragent" / 403 包含 "browser is not secure" 字样时，**不要重试或尝试登录** — Google 永久禁止 in-app WebView 完成登录，重试只会浪费 turn。改为告诉用户："此页面需要在系统 Chrome 完成登录" 并给出可点击的 Markdown link [在 Chrome 中打开](https://accounts.google.com/...)。点该 link 时 app 会跳出 Custom Tab；用户在 Chrome 完成操作后，请他**把所需结果（邮件正文 / 文档摘要 / 表格数据）粘贴回 chat**，你再继续帮他处理。这是 Android 平台限制，不是 bug。${toolListMemoryBullets}""" else ""
+        // [T-web-fetch-priority] The web tools are advertised here, not only in
+        // their schemas: shell_execute above says "Prefer this for most tasks",
+        // which otherwise pulls a URL read to curl or to browser_use. Keep every
+        // bullet switch-gated so the prompt never names a tool absent from the
+        // schema (the prompt/schema parity rule browser_use already follows).
+        val webSearchPromptBullet =
+            if (com.openminis.app.tools.AgentToolSwitch.WEB_SEARCH.isEnabled(context)) {
+                "- web_search: Search the public web for facts, docs and news in one HTTP request instead of loading a page in a browser.\n"
+            } else ""
+        val webFetchPromptBullet =
+            if (com.openminis.app.tools.AgentToolSwitch.WEB_FETCH.isEnabled(context)) {
+                "- web_fetch: Read one known http(s) URL as clean text or markdown (headers, POST and `render: true` for JavaScript pages are supported). For reading a URL prefer this over curl via shell_execute and over opening the page in browser_use.\n"
+            } else ""
+        val webContentRule = if (webSearchPromptBullet.isEmpty() || webFetchPromptBullet.isEmpty()) {
+            ""
+        } else if (browserToolEnabled) {
+            "Web content rule: use web_search to find URLs and web_fetch to read them. Use browser_use only when you must interact with the page (click, type, scroll, screenshot, a logged-in session) or the user explicitly asked to browse — not merely to read text.\n"
+        } else {
+            "Web content rule: use web_search to find URLs and web_fetch to read them — not curl via shell_execute.\n"
+        }
         // [T-port-user-ask] The only user_ask text in the system prompt, and
         // only when the tool is in this run (iOS 92e19f6ae). Everything else
         // travels with the tool definition itself.
@@ -20061,7 +20081,7 @@ Available tools:
 - file_read: Read file contents (faster than cat).
 - file_write: Create new files or overwrite existing files (faster than echo/tee).
 - file_edit: Edit existing files with exact string replacement (old_string → new_string). Preferred over file_write for modifications — always file_read first.
-${browserPromptBullet}${userAskPromptLine}
+${webSearchPromptBullet}${webFetchPromptBullet}${webContentRule}${browserPromptBullet}${userAskPromptLine}
 
 Shared directory /var/minis/ (bidirectional read/write between shell and app):
   /var/minis/attachments/ — Media files (images, audio, video). Display inline with ![desc](minis://attachments/filename).

@@ -19,13 +19,19 @@
 
     <string name="perm_cancel">Huỷ</string>
     <string name="perm_preset_title">Preset quyền</string>
-    <string name="perm_preset_footer">Lệnh chỉ đọc luôn chạy không cần hỏi. Lệnh nguy hiểm, lệnh mạng và lệnh dùng secret trong vault hỏi ở mọi preset; không có chế độ bỏ qua phê duyệt.</string>
+    <string name="perm_preset_chip">Quyền: %1$s</string>
+    <string name="perm_preset_footer">Lệnh chỉ đọc luôn chạy không cần hỏi. Chặt, Cân bằng và Project tin cậy vẫn hỏi trước lệnh nguy hiểm, lệnh mạng và lệnh dùng secret vault. Full access bỏ qua hoàn toàn phê duyệt shell — chỉ chọn khi bạn tin tưởng thiết bị và các project mở ở đây.</string>
     <string name="perm_preset_strict">Chặt</string>
     <string name="perm_preset_strict_sub">Hỏi trước mọi lệnh không phải chỉ đọc.</string>
     <string name="perm_preset_balanced">Cân bằng</string>
     <string name="perm_preset_balanced_sub">Hỏi trước lệnh nguy hiểm và lệnh mạng; thay đổi local thông thường vẫn chạy.</string>
     <string name="perm_preset_trusted">Project tin cậy</string>
     <string name="perm_preset_trusted_sub">Hỏi trước thay đổi, trừ lệnh build, test và lint chạy không cần hỏi.</string>
+    <string name="perm_preset_full_access">Toàn quyền</string>
+    <string name="perm_preset_full_access_sub">Bỏ qua mọi phê duyệt shell, kể cả lệnh nguy hiểm, mạng và vault. Chỉ chọn khi bạn tin tưởng thiết bị và mọi project mở ở đây.</string>
+    <string name="perm_preset_full_access_confirm_title">Bật full access?</string>
+    <string name="perm_preset_full_access_confirm_body">Agent sẽ chạy lệnh shell mà không hỏi bạn, kể cả lệnh nguy hiểm, mạng và dùng secret vault. Xoá tệp, yêu cầu thông tin xác thực và thay đổi cấu hình vẫn có xác nhận riêng. Bạn có thể đổi lại sang Cân bằng bất kỳ lúc nào.</string>
+    <string name="perm_preset_full_access_confirm_ok">Bật toàn quyền</string>
     <string name="perm_preset_custom">Tuỳ chỉnh</string>
     <string name="perm_preset_custom_sub">Các công tắc phía trên không còn khớp preset nào. Chọn một preset để đặt lại.</string>
     <string name="perm_rules_title">Quy tắc theo project</string>

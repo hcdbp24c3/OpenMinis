@@ -67,6 +67,19 @@ extension AIChatViewModel {
             + "- file_read: Read file contents (faster than cat).\n"
             + "- file_write: Create new files or overwrite existing files (faster than echo/tee).\n"
             + "- file_edit: Edit existing files with exact string replacement (old_string → new_string). Preferred over file_write for modifications — always file_read first.\n"
+            // [T-web-fetch-priority] Advertise the web tools here, not just in
+            // their schemas: shell_execute above says "Prefer this for most
+            // tasks", which otherwise pulls a URL read to curl or browser_use.
+            // Every fragment is switch-gated so the prompt never names a tool
+            // the schema does not carry (T-tools-master-switch).
+            + (!Self.toolEnabled(.webSearch) ? "" :
+               "- web_search: Search the public web for facts, docs and news in one HTTP request instead of loading a page in a browser.\n")
+            + (!Self.toolEnabled(.webFetch) ? "" :
+               "- web_fetch: Read one known http(s) URL as clean text or markdown (headers, POST and `render: true` for JavaScript pages are supported). For reading a URL prefer this over curl via shell_execute and over opening the page in browser_use.\n")
+            + (Self.toolEnabled(.webSearch) && Self.toolEnabled(.webFetch) ?
+               (Self.toolEnabled(.browser) ?
+                "Web content rule: use web_search to find URLs and web_fetch to read them. Use browser_use only when you must interact with the page (click, type, scroll, screenshot, a logged-in session) or the user explicitly asked to browse — not merely to read text.\n" :
+                "Web content rule: use web_search to find URLs and web_fetch to read them — not curl via shell_execute.\n") : "")
             // [T-tools-master-switch] Settings › Tools off ⇒ neither bullet:
             // the tool is not in the schema, so the prompt must not claim it.
             + (!Self.toolEnabled(.browser) ? "" :
