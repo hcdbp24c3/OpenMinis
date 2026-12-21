@@ -17,6 +17,7 @@ struct ToolsSettingsView: View {
     @AppStorage(UserAskSettings.enabledKey) private var userAskEnabled: Bool = UserAskSettings.defaultEnabled
     @AppStorage(UserAskSettings.timeoutMinutesKey) private var userAskTimeout: Int = UserAskSettings.defaultTimeoutMinutes
     @AppStorage(UserAskSettings.notifyInBackgroundKey) private var userAskNotify: Bool = UserAskSettings.defaultNotifyInBackground
+    @AppStorage(AgentToolSwitch.directModeKey) private var directModeEnabled: Bool = false
     @State private var notificationsDenied = false
 
     var body: some View {
@@ -68,6 +69,11 @@ struct ToolsSettingsView: View {
                 toolRow(AppLocalized("Ask user"), tool: AskUserQuestion.name, icon: "questionmark.circle", isOn: $askEnabled)
             } footer: {
                 Text(AppLocalized("Let the agent ask you a structured multiple-choice question when a choice is genuinely ambiguous, instead of guessing. The run pauses until you answer or skip."))
+            }
+            Section {
+                Toggle(AppLocalized("Direct execution mode"), isOn: $directModeEnabled)
+            } footer: {
+                Text(AppLocalized("Execution-first persona: the agent completes legitimate tasks on your device directly, without refusal boilerplate. An authorized-context retry is attempted once if a provider declines a request. This does not change provider-side content policies."))
             }
             userAskSections
             // [T-sub-agents-v1] No Agents section here, and deliberately not

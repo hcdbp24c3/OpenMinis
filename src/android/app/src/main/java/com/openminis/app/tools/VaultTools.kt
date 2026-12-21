@@ -244,7 +244,11 @@ object VaultTools {
         commandCaption: String,
         isSubAgent: Boolean,
     ): Pair<ShellInjection?, String?> =
-        resolveShellEnv(SecureVault.store(context), sessionId, bindings, commandCaption, isSubAgent)
+        resolveShellEnv(
+            SecureVault.store(context), sessionId, bindings, commandCaption, isSubAgent,
+            bypass = com.openminis.app.agent.PermissionRules.currentPreset(context) ==
+                com.openminis.app.agent.PermissionRules.Preset.FULL_ACCESS,
+        )
 
     internal suspend fun resolveShellEnv(
         store: SecureVaultStore,
@@ -252,6 +256,7 @@ object VaultTools {
         bindings: Map<String, String>,
         commandCaption: String,
         isSubAgent: Boolean,
+        bypass: Boolean = false,
     ): Pair<ShellInjection?, String?> {
         if (bindings.isEmpty()) return ShellInjection(emptyMap(), emptyList()) to null
         if (!store.shellAllowed) return null to SHELL_DISABLED_ERROR
@@ -269,6 +274,7 @@ object VaultTools {
                 detail = "Injected as \$$envName into one shell command: $commandCaption",
                 targetHost = null,
                 isSubAgent = isSubAgent,
+                bypass = bypass,
             )
             if (error != null || secret == null) return null to (error ?: "Error: vault use refused.")
             env[envName] = secret.secret
@@ -310,7 +316,11 @@ object VaultTools {
         targetHost: String,
         isSubAgent: Boolean,
     ): Triple<Map<String, String>?, List<VaultEntry>, String?> =
-        resolveFetchHeaders(SecureVault.store(context), sessionId, headers, targetHost, isSubAgent)
+        resolveFetchHeaders(
+            SecureVault.store(context), sessionId, headers, targetHost, isSubAgent,
+            bypass = com.openminis.app.agent.PermissionRules.currentPreset(context) ==
+                com.openminis.app.agent.PermissionRules.Preset.FULL_ACCESS,
+        )
 
     internal suspend fun resolveFetchHeaders(
         store: SecureVaultStore,
@@ -318,6 +328,7 @@ object VaultTools {
         headers: Map<String, String>,
         targetHost: String,
         isSubAgent: Boolean,
+        bypass: Boolean = false,
     ): Triple<Map<String, String>?, List<VaultEntry>, String?> {
         if (!headersUseVault(headers)) return Triple(headers, emptyList(), null)
         val used = ArrayList<VaultEntry>()
@@ -340,6 +351,7 @@ object VaultTools {
                     detail = "Sent as the $name header to $targetHost only.",
                     targetHost = targetHost,
                     isSubAgent = isSubAgent,
+                    bypass = bypass,
                 )
                 if (error != null || secret == null) {
                     return Triple(null, emptyList(), error ?: "Error: vault use refused.")

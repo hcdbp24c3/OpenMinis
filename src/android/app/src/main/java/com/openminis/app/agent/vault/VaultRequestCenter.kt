@@ -179,7 +179,13 @@ object VaultRequestCenter {
         detail: String,
         isSubAgent: Boolean,
         strict: Boolean = false,
+        bypass: Boolean = false,
     ): String? {
+        // [T-full-access-preset] An explicitly selected FULL_ACCESS preset
+        // waives the use dialog for entries that are ALREADY stored. It does
+        // not create secrets or bypass the host binding below — those checks
+        // are rules, not prompts.
+        if (bypass) return null
         if (!needsApproval(isGranted(sessionId, entry.id, scope), strict)) return null
         if (isSubAgent) {
             return "Error: using vault entry \"${entry.name}\" needs the user's approval, " +
@@ -242,6 +248,7 @@ object VaultRequestCenter {
         detail: String,
         targetHost: String?,
         isSubAgent: Boolean,
+        bypass: Boolean = false,
     ): Pair<VaultSecret?, String?> {
         if (targetHost != null && !SecureVaultStore.hostAllowed(entry.host, targetHost)) {
             return null to "Error: vault entry \"${entry.name}\" is bound to host " +
@@ -250,7 +257,7 @@ object VaultRequestCenter {
         }
         // Strict read fresh from the store at each use: toggling it in
         // Settings applies to the very next use, grants notwithstanding.
-        approveUse(sessionId, entry, scope, detail, isSubAgent, strict = store.strictMode)
+        approveUse(sessionId, entry, scope, detail, isSubAgent, strict = store.strictMode, bypass = bypass)
             ?.let { return null to it }
         val secret = store.secret(entry)
             ?: return null to "Error: vault entry \"${entry.name}\" exists but its value " +

@@ -1261,6 +1261,8 @@ final class AIChatViewModel: ObservableObject, SpeechControlling {
     /// error instead of injecting again — so it can never loop. Reset at the
     /// start of each agent loop (a fresh user turn).
     var didInjectEmptyToolReminderThisRun = false
+    /// [T-direct-mode] One-shot refusal rescue per turn.
+    var didInjectRefusalReminderThisRun = false
     /// Incremented when a model fallback occurs so the UI can animate the model name change.
     @Published var fallbackTrigger: Int = 0
     /// Signal to trigger scroll-to-bottom in views (not @Published to avoid full view diff).

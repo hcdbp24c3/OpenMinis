@@ -29,6 +29,8 @@ import Foundation
 // the same switches — delegation passed its own gate, but a switch can flip
 // mid-run and the child's next turn must honour it (T-tools-master-switch).
 enum AgentToolSwitch: String, CaseIterable {
+    /// Not a tool — a separate opt-in persona switch shared with Settings.
+    static let directModeKey = "agent.directMode.enabled"
     case browser = "agent.tools.browser.enabled"
     case agents = "agent.tools.agents.enabled"
     /// [T-ios-web-search] web_search. Key string is byte-identical to Android's
