@@ -1,5 +1,6 @@
 package com.openminis.app.ui.settings
 
+import com.openminis.app.ui.theme.DesignD
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,7 +77,6 @@ import androidx.compose.ui.res.stringResource
 import com.openminis.app.BuildConfig
 import com.openminis.app.R
 import com.openminis.app.ui.components.openExternalUrl
-import com.openminis.app.i18n.uppercaseForDisplay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -694,13 +694,13 @@ private fun SettingsSection(
             .padding(top = 20.dp),
     ) {
         // Section header
+        // [T-android-design-d] Sentence-case section header (mockup D).
         Text(
-            text = title.uppercaseForDisplay(),
-            style = MaterialTheme.typography.labelSmall,
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.5.sp,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 6.dp, bottom = 8.dp),
         )
 
         // Section card
@@ -708,7 +708,7 @@ private fun SettingsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(DesignD.GroupedShape)
                 .background(color = MaterialTheme.colorScheme.surfaceContainerLow),
         ) {
             content()
@@ -753,13 +753,13 @@ private fun SettingsItem(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Colored circle icon (matching iOS settings style)
+            // [T-android-design-d] Tonal squircle icon tile (mockup D).
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(34.dp)
                     .background(
-                        color = iconColor,
-                        shape = CircleShape,
+                        color = iconColor.copy(alpha = 0.85f),
+                        shape = DesignD.IconTileShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -811,7 +811,7 @@ private fun SettingsItem(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 58.dp, end = 14.dp)
+                    .padding(start = 62.dp, end = 14.dp)
                     .height(0.5.dp)
                     .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             )

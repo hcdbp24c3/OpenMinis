@@ -315,6 +315,7 @@ import com.openminis.app.data.repository.MemoryRepository
 import com.openminis.app.data.repository.ProviderRepository
 import com.openminis.app.ui.browser.BrowserSheet
 import com.openminis.app.ui.theme.ChatColors
+import com.openminis.app.ui.theme.DesignD
 import com.openminis.app.ui.components.MinisTextButton
 import com.openminis.app.ui.components.safeLaunchPicker
 import com.openminis.app.ui.components.MenuSymbols
@@ -3613,13 +3614,19 @@ fun ChatScreen(
                                             },
                                             fontSize = CHAT_MODEL_SIZE,
                                             lineHeight = titleRows.model,
-                                            color = ChatColors.primaryText.copy(alpha = CHAT_BAR_MODEL_TEXT_ALPHA),
+                                            color = DesignD.modelChipContent,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             style = noFontPad,
                                             // Yield first when space is tight; the
                                             // badge to the right stays intrinsic.
-                                            modifier = Modifier.weight(1f, fill = false),
+                                            // [T-android-design-d] Model chip: tonal pill
+                                            // (the control stays in the navbar; only its
+                                            // presentation joins design D).
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .background(DesignD.modelChipContainer, DesignD.PillShape)
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
                                         )
                                         // Show the badge whenever thinking is on,
                                         // and ALSO when it's Off but the active
@@ -7132,7 +7139,9 @@ fun ChatScreen(
                         )
                         // [UI-261101-14] Glass, as iOS's ComposerSurface: no hand-drawn
                         // shadows, the rim lifts it.
-                        .chatGlass(chatBackdrop, RoundedCornerShape(20.dp), GLASS_COMPOSER)
+                        .chatGlass(chatBackdrop, DesignD.ComposerShape, GLASS_COMPOSER)
+                        // [T-android-design-d] Thin cyan edge on the frosted composer.
+                        .border(1.dp, DesignD.composerOutline, DesignD.ComposerShape)
                         .padding(top = if (attachments.isNotEmpty()) 8.dp else 4.dp),
                 ) {
                     // T185: Move-to capsule lives INSIDE the composer card,
@@ -9263,14 +9272,20 @@ private fun ThinkingLevelBadge(
 ) {
     val context = LocalContext.current
     // Secondary grey for icon + label (iOS secondaryText parity) — no accent.
-    val badgeColor = MaterialTheme.colorScheme.onSurfaceVariant
+    // [T-android-design-d] Warm tonal chip while thinking is on (mockup D);
+    // Off keeps the quiet grey capsule.
+    val badgeColor = if (level.isEnabled) DesignD.thinkingChipContent
+    else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             // Faint translucent-grey capsule (iOS Color.secondary.opacity(0.10)).
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            .background(
+                if (level.isEnabled) DesignD.thinkingChipContainer
+                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+            )
             // Own clickable → consumes the tap, opens the thinking sheet.
             .clickable(onClick = onClick)
             .padding(horizontal = 5.dp, vertical = 1.dp),

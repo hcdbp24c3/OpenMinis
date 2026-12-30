@@ -41,11 +41,12 @@ import com.openminis.app.agent.BuildTest
 import com.openminis.app.agent.GoalLoop
 import androidx.compose.ui.res.stringResource
 import com.openminis.app.R
+import com.openminis.app.ui.theme.DesignD
 
 internal val PlanAccent = Color(0xFF8E7CF0)
 internal val ChangesAccent = Color(0xFF34C759)
 internal val PresetAccent = Color(0xFF8E8E93)
-internal val FullAccessAccent = Color(0xFFFF9F0A)
+internal val FullAccessAccent = Color(0xFF2E9E4F) // [T-android-design-d] green tonal, as in mockup D
 
 /**
  * [T-coding-m3] The coding rows above the composer: the plan-mode chip and the
@@ -244,15 +245,15 @@ internal fun SessionCodingBar(
 
 @Composable
 private fun CodingChip(text: String, accent: Color, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    // [T-android-design-d] Tonal pill chip: filled container, no outline.
+    val shape = DesignD.PillShape
     Text(
         text = text,
         modifier = Modifier
             .clip(shape)
-            .background(accent.copy(alpha = 0.08f))
-            .border(0.8.dp, accent.copy(alpha = 0.4f), shape)
+            .background(accent.copy(alpha = 0.22f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         color = accent,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
