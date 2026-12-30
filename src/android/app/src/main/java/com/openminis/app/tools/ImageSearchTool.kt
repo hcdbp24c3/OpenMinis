@@ -150,10 +150,10 @@ object ImageSearchTool {
         perSource: Int,
         context: Context?,
     ): List<Triple<String, List<ImageResult>, String?>> {
-        if (sources.size == 1) {
-            val id = sources.first()
-            return listOf(fetchSource(id, query, perSource, context))
-        }
+        // Even a single forced source goes through the deadline executor:
+        // connect/read timeouts are per-operation (read is idle-per-read),
+        // so a host drip-feeding bytes on a weak network could otherwise
+        // hold the turn far past DEADLINE_SECONDS with no total cap.
         val pool = Executors.newFixedThreadPool(sources.size)
         try {
             val tasks = sources.map { id ->
@@ -336,10 +336,17 @@ object ImageSearchTool {
     // ── http ───────────────────────────────────────────────────────────────
 
     private fun fetch(urlString: String, extraHeaders: Map<String, String>, context: Context?): String {
+        // Total deadline, not just per-operation timeouts: readTimeout is
+        // idle-per-read, so a drip-feeding host resets it with every byte.
+        // The read loop below re-checks elapsed time per chunk and the
+        // socket timeouts are capped at whatever budget remains.
+        val startedMs = System.currentTimeMillis()
+        val deadlineMs = DEADLINE_SECONDS * 1000
+        fun remainingMs(): Long = deadlineMs - (System.currentTimeMillis() - startedMs)
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
-            connectTimeout = TIMEOUT_MS
-            readTimeout = TIMEOUT_MS
+            connectTimeout = minOf(TIMEOUT_MS.toLong(), remainingMs().coerceAtLeast(1)).toInt()
+            readTimeout = minOf(TIMEOUT_MS.toLong(), remainingMs().coerceAtLeast(1)).toInt()
             requestMethod = "GET"
             setRequestProperty(
                 "User-Agent",
@@ -358,6 +365,11 @@ object ImageSearchTool {
                 val sb = StringBuilder()
                 val buffer = CharArray(8192)
                 while (sb.length < MAX_RESPONSE_CHARS) {
+                    if (remainingMs() <= 0) {
+                        throw IllegalStateException(
+                            "timed out after ${DEADLINE_SECONDS}s from ${hostOf(urlString)}",
+                        )
+                    }
                     val n = reader.read(buffer)
                     if (n < 0) break
                     sb.append(buffer, 0, n)

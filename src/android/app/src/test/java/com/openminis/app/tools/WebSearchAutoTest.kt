@@ -437,6 +437,19 @@ class WebSearchAutoTest {
     }
 
     @Test
+    fun `deep defaults to more results, explicit max wins`() {
+        // Omitted max_results: deep must not silently return the usual five.
+        assertEquals(12, WebSearchTool.resolveMaxResults(null, "deep"))
+        assertEquals(5, WebSearchTool.resolveMaxResults(null, "balanced"))
+        assertEquals(5, WebSearchTool.resolveMaxResults(null, "fast"))
+        // Explicit values win, capped by depth.
+        assertEquals(3, WebSearchTool.resolveMaxResults(3, "deep"))
+        assertEquals(20, WebSearchTool.resolveMaxResults(50, "deep"))
+        assertEquals(8, WebSearchTool.resolveMaxResults(50, "balanced"))
+        assertEquals(1, WebSearchTool.resolveMaxResults(0, "deep"))
+    }
+
+    @Test
     fun `pdf detection by type or name`() {
         assertTrue(WebFetchTool.isPdf("https://x.example/doc", "application/pdf"))
         assertTrue(WebFetchTool.isPdf("https://x.example/doc.PDF?dl=1", "application/octet-stream"))

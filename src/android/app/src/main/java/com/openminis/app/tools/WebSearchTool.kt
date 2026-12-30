@@ -39,6 +39,20 @@ object WebSearchTool {
 
     /** Result cap when the model asks for depth=deep. */
     private const val DEEP_MAX_RESULTS = 20
+
+    /** Default result count for depth=deep when max_results is omitted. */
+    private const val DEEP_DEFAULT_RESULTS = 12
+
+    /**
+     * How many results a call returns: an explicit max_results wins (capped
+     * by depth); omitted, deep defaults to more rows than balanced — asking
+     * for deep and silently getting the usual five was the audit finding.
+     */
+    internal fun resolveMaxResults(requested: Int?, depth: String): Int {
+        val cap = if (depth == "deep") DEEP_MAX_RESULTS else MAX_RESULTS
+        val fallback = if (depth == "deep") DEEP_DEFAULT_RESULTS else 5
+        return (requested ?: fallback).coerceIn(1, cap)
+    }
     private const val TIMEOUT_MS = 15_000
 
     // [T-web-m5] fetch_top bounds: pages, characters shared between them, and time.
@@ -77,13 +91,16 @@ object WebSearchTool {
                 "A concise 5-10 word summary shown to the user (e.g. 'Search Android 15 release notes'). Use the same language as the user.",
             ),
             "query" to AgentToolParam("string", "Search query. Be specific; include version numbers or site: filters when useful."),
-            "max_results" to AgentToolParam("integer", "How many results to return (default 5, max 8; max 20 with depth=deep)."),
+            "max_results" to AgentToolParam(
+                "integer",
+                "How many results to return (default 5, max 8; with depth=deep default 12, max 20).",
+            ),
             "depth" to AgentToolParam(
                 "string",
                 "How hard to search in Auto mode. fast: 2 providers, quick fact check. " +
                     "balanced (default): the usual free-pool wave. deep: 6 providers in parallel, " +
-                    "longer budget, up to 20 results — use for important, contested or research " +
-                    "questions where cross-checking sources matters.",
+                    "longer budget, 12 results by default (up to 20) — use for important, contested " +
+                    "or research questions where cross-checking sources matters.",
                 enumValues = listOf("fast", "balanced", "deep"),
             ),
             "include_domains" to AgentToolParam(
@@ -267,6 +284,13 @@ object WebSearchTool {
         if (context != null) {
             freeCapable = WebSearchSettings.Engine.entries
                 .filter { WebSearchSettings.isFreeCapable(context, it) }
+                // You.com was keyed-only (opt-in) before its keyless tier;
+                // a user who turned it off in their saved provider list
+                // must not find it back in the Auto pool unasked.
+                .filter {
+                    it != WebSearchSettings.Engine.YOU ||
+                        !WebSearchSettings.explicitlyDisabled(context, it)
+                }
                 .map { it.id }
             keyedOnly = WebSearchSettings.Engine.entries
                 .filter {
@@ -327,8 +351,10 @@ object WebSearchTool {
                 "deep" -> "deep"
                 else -> "balanced"
             }
-            val maxCap = if (depth == "deep") DEEP_MAX_RESULTS else MAX_RESULTS
-            val max = args.optInt("max_results", 5).coerceIn(1, maxCap)
+            val max = resolveMaxResults(
+                if (args.has("max_results")) args.optInt("max_results", 5) else null,
+                depth,
+            )
             if (query.isEmpty()) {
                 return ToolExecutionResult("query is required", success = false, toolTitle = toolTitle)
             }
@@ -420,19 +446,23 @@ object WebSearchTool {
                         "deep" -> 6
                         else -> WebSearchAuto.WAVE_ONE_SIZE
                     }
+                    // fast must actually be fast: its wave deadline and total
+                    // budget are tighter than balanced, not just fewer providers
+                    // (two hung providers otherwise held it ~15s).
+                    val waveDeadlineMs = if (depth == "fast") 6_000L else WebSearchAuto.WAVE_ONE_DEADLINE_MS
                     val waveOne = candidates.take(waveSize)
                     val rest = candidates.drop(waveSize) +
                         pool.keyed.filter { it !in candidates }
                     val autoStarted = System.currentTimeMillis()
                     tried.addAll(waveOne)
                     val outcomes = ArrayList<WebSearchMulti.ProviderOutcome>()
-                    outcomes += WebSearchMulti.runParallel(waveOne, WebSearchAuto.WAVE_ONE_DEADLINE_MS) { id ->
+                    outcomes += WebSearchMulti.runParallel(waveOne, waveDeadlineMs) { id ->
                         val engine = WebSearchSettings.Engine.entries.firstOrNull { it.id == id }
                         if (engine == null) {
                             Pair(emptyList<Result>(), "unknown provider")
                         } else {
                             try {
-                                requestTimeoutMs.set(WebSearchAuto.WAVE_ONE_DEADLINE_MS.toInt())
+                                requestTimeoutMs.set(waveDeadlineMs.toInt())
                                 val attempt = ask(engine, WebSearchAuto.Access.FREE_FIRST)
                                 Pair(attempt.results, attempt.error)
                             } finally {
@@ -445,7 +475,7 @@ object WebSearchTool {
                     fun absorb(id: String, rows: List<Result>, error: String?, latencyMs: Long, timedOut: Boolean) {
                         if (rows.isEmpty()) {
                             val reason = if (timedOut) {
-                                "timed out after ${WebSearchAuto.WAVE_ONE_DEADLINE_MS / 1000}s"
+                                "timed out after ${waveDeadlineMs / 1000}s"
                             } else {
                                 error ?: "no results"
                             }
@@ -472,7 +502,7 @@ object WebSearchTool {
                         else -> WebSearchAuto.minWaveResults(max)
                     }
                     val totalBudgetMs = when (depth) {
-                        "fast" -> 15_000L
+                        "fast" -> 8_000L
                         "deep" -> 35_000L
                         else -> WebSearchAuto.TOTAL_BUDGET_MS
                     }
@@ -510,7 +540,7 @@ object WebSearchTool {
                         tags = results.map { tagByUrl[it.url].orEmpty() }
                         usedLabel = WebSearchMulti.MODE_AUTO
                         notes += "providers: " + WebSearchMulti.outcomeSummary(
-                            outcomes, (WebSearchAuto.WAVE_ONE_DEADLINE_MS / 1000L).toInt(),
+                            outcomes, (waveDeadlineMs / 1000L).toInt(),
                         ) + "."
                         if (unfiltered.isNotEmpty()) {
                             notes += "recency=$recency is not supported by ${unfiltered.joinToString(", ")}; " +
