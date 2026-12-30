@@ -1,7 +1,5 @@
 package com.openminis.app.ui.navigation
 
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
@@ -652,16 +650,21 @@ fun ChatSplitScaffold(
     NavigableListDetailPaneScaffold(
         navigator = navigator,
         listPane = {
-            // [audit-p1] No pane fade: AnimatedPane's default transition
-            // fades both panes, and the opaque background sits inside the
-            // fading pane, so the leaving pane's text ghosts through the
-            // entering one (the status-overlap report). The NavHost fade
-            // was already removed for the same reason; this was the root.
+            // [fix-pane-transition] AnimatedPane's DEFAULT transition is
+            // slide-only (EnterFromLeft/Right, ExitToLeft/Right; fade is
+            // only for levitated/modal panes) — verified against the
+            // adaptive-layout 1.2.0 sources. The audit-p1 round pinned
+            // both transitions to None here believing the default faded
+            // both panes, which killed the slide entirely: list<->chat
+            // snapped in one frame, predictive back had nothing to scrub,
+            // and ChatOpenHold's seek-to-0 held a transition that no
+            // longer existed. The ghost-overlap report that round chased
+            // is covered by the opaque background on each pane (and the
+            // opaque floor on the wrapping Box), so the default slide
+            // cannot blend the two panes' text. Do not re-pin None.
             AnimatedPane(
                 modifier = (if (twoPane) Modifier.width(effectiveListWidth) else Modifier)
                     .background(MaterialTheme.colorScheme.background),
-                enterTransition = EnterTransition.None,
-                exitTransition = ExitTransition.None,
             ) {
                 listPane(
                     // Only reflect a selection when both panes are visible.
@@ -716,10 +719,9 @@ fun ChatSplitScaffold(
             }
         },
         detailPane = {
+            // Default slide transition, as on the list pane above.
             AnimatedPane(
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
-                enterTransition = EnterTransition.None,
-                exitTransition = ExitTransition.None,
             ) {
                 // [T-android-tablet-split-gutters] Divider on the detail pane's
                 // leading edge. The two panes differ only by background colour
