@@ -243,7 +243,11 @@ object ImageSearchTool {
 
     // ── parsers (pure; fixture-tested) ─────────────────────────────────────
 
-    private val BING_META = Regex("""\bm="(\{&quot;.*?})"""")
+    // The closing brace MUST stay escaped: JVM regex accepts a bare `}`
+    // (so unit tests pass) but Android's ICU regex rejects it with
+    // PatternSyntaxException, which killed this class's <clinit> on device
+    // (build 49158 crash on every message send, 31/12/2026).
+    private val BING_META = Regex("""\bm="(\{&quot;.*?\})"""")
 
     /**
      * Bing Images embeds one JSON blob per result in the `m` attribute of

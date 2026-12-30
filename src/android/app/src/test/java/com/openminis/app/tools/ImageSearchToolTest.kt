@@ -1,6 +1,8 @@
 package com.openminis.app.tools
 
+import com.openminis.app.ProductionSources
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,5 +101,15 @@ class ImageSearchToolTest {
         assertEquals(1, rows.size)
         assertEquals("https://kotlinlang.org/docs/coroutines-overview.html", rows[0].url)
         assertTrue(rows[0].snippet.contains("asynchronous"))
+    }
+
+    @Test
+    fun `bing meta regex escapes the closing brace for android icu`() {
+        // JVM regex accepts a bare `}`; Android ICU rejects it and the
+        // class <clinit> dies on device (build 49158 send crash). The JVM
+        // test runtime cannot reproduce ICU, so pin the source shape.
+        val src = ProductionSources.read("tools/ImageSearchTool.kt")
+        assertTrue(src.contains("""\{&quot;.*?\}"""))
+        assertFalse(src.contains("""\{&quot;.*?}"""))
     }
 }
