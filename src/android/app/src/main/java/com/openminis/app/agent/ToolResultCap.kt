@@ -33,7 +33,7 @@ object ToolResultCap {
     const val TIGHT_INLINE_TOKENS = 8_000
 
     private val TIGHT = setOf(
-        "shell_execute", "grep", "glob", "web_fetch", "web_search",
+        "shell_execute", "grep", "glob", "web_fetch", "web_search", "image_search",
         "turn_changes", "browser_use",
     )
 

@@ -66,7 +66,7 @@ enum class AgentToolSwitch(val key: String, val defaultValue: Boolean) {
         /** The switch governing a tool name; null = always available. */
         fun governing(toolName: String): AgentToolSwitch? = when (toolName) {
             "browser_use" -> BROWSER
-            "web_search" -> WEB_SEARCH
+            "web_search", "image_search" -> WEB_SEARCH
             "web_fetch" -> WEB_FETCH
             // [T-ask-merge] The removed ask tool's two names: a replayed call
             // from an older transcript is governed by the surviving switch.

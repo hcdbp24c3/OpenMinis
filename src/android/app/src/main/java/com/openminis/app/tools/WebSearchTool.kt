@@ -36,6 +36,9 @@ import java.nio.charset.StandardCharsets
 object WebSearchTool {
     const val NAME = "web_search"
     private const val MAX_RESULTS = 8
+
+    /** Result cap when the model asks for depth=deep. */
+    private const val DEEP_MAX_RESULTS = 20
     private const val TIMEOUT_MS = 15_000
 
     // [T-web-m5] fetch_top bounds: pages, characters shared between them, and time.
@@ -58,7 +61,7 @@ object WebSearchTool {
             "Use this for facts, docs, news, and package versions instead of opening a browser. " +
             "Follow up with web_fetch to read the best results; use browser_use only when you need to interact with a specific page. " +
             "Uses Settings → Web search. Default Auto mode picks from the free no-key pool " +
-            "(Parallel, Firecrawl, TinyFish, AnySearch, Keenable, Exa, Tavily free tiers, Bing/DuckDuckGo HTML) " +
+            "(Parallel, Firecrawl, TinyFish, AnySearch, Keenable, You.com, Exa, Tavily free tiers, Bing/DuckDuckGo HTML) " +
             "by query language, recency and observed health, merges the first wave, and only spends configured " +
             "API keys when the free results are thin. Fallback/parallel modes use the enabled provider list " +
             "(Tavily, Bocha, Exa, Brave, Jina, Zhipu, Bing, SearXNG and more) in order or merged. " +
@@ -74,7 +77,15 @@ object WebSearchTool {
                 "A concise 5-10 word summary shown to the user (e.g. 'Search Android 15 release notes'). Use the same language as the user.",
             ),
             "query" to AgentToolParam("string", "Search query. Be specific; include version numbers or site: filters when useful."),
-            "max_results" to AgentToolParam("integer", "How many results to return (default 5, max 8)."),
+            "max_results" to AgentToolParam("integer", "How many results to return (default 5, max 8; max 20 with depth=deep)."),
+            "depth" to AgentToolParam(
+                "string",
+                "How hard to search in Auto mode. fast: 2 providers, quick fact check. " +
+                    "balanced (default): the usual free-pool wave. deep: 6 providers in parallel, " +
+                    "longer budget, up to 20 results — use for important, contested or research " +
+                    "questions where cross-checking sources matters.",
+                enumValues = listOf("fast", "balanced", "deep"),
+            ),
             "include_domains" to AgentToolParam(
                 "string",
                 "Only return results from these domains (comma-separated, subdomains included), e.g. 'developer.android.com, kotlinlang.org'.",
@@ -306,7 +317,18 @@ object WebSearchTool {
             val args = JSONObject(argsJson)
             val query = args.optString("query", "").trim()
             val toolTitle = args.optString("tool_title", NAME)
-            val max = args.optInt("max_results", 5).coerceIn(1, MAX_RESULTS)
+            // [T-android-image-search] Per-call depth (dsh-free-search's
+            // multi_search idea, folded into this tool): the model, not a
+            // global setting, decides when a question is worth six providers
+            // and twenty rows. Only Auto's wave/budget and the result cap
+            // change; fallback/parallel keep the user's provider list.
+            val depth = when (args.optString("depth", "").trim().lowercase()) {
+                "fast" -> "fast"
+                "deep" -> "deep"
+                else -> "balanced"
+            }
+            val maxCap = if (depth == "deep") DEEP_MAX_RESULTS else MAX_RESULTS
+            val max = args.optInt("max_results", 5).coerceIn(1, maxCap)
             if (query.isEmpty()) {
                 return ToolExecutionResult("query is required", success = false, toolTitle = toolTitle)
             }
@@ -362,7 +384,7 @@ object WebSearchTool {
             val cacheScopeIds = if (auto) setup.autoPool.all + enabled else enabled
             val cacheKey = searchCacheKey(
                 WebSearchMulti.cacheScope(mode, cacheScopeIds), lastResort, max, maxPerDomain, options, query,
-            )
+            ) + "|depth=" + depth
 
             var results: List<Result> = emptyList()
             var tags: List<String> = emptyList()
@@ -393,8 +415,13 @@ object WebSearchTool {
                         pool.free + pool.promoted, query, recency,
                         enabled.toSet(), cooldown.cooling(), health,
                     )
-                    val waveOne = candidates.take(WebSearchAuto.WAVE_ONE_SIZE)
-                    val rest = candidates.drop(WebSearchAuto.WAVE_ONE_SIZE) +
+                    val waveSize = when (depth) {
+                        "fast" -> 2
+                        "deep" -> 6
+                        else -> WebSearchAuto.WAVE_ONE_SIZE
+                    }
+                    val waveOne = candidates.take(waveSize)
+                    val rest = candidates.drop(waveSize) +
                         pool.keyed.filter { it !in candidates }
                     val autoStarted = System.currentTimeMillis()
                     tried.addAll(waveOne)
@@ -439,8 +466,18 @@ object WebSearchTool {
                     for (o in outcomes) absorb(o.id, o.results, o.error, o.latencyMs, o.timedOut)
                     var fused = WebSearchMulti.fuse(lists)
                     var restIndex = 0
-                    while (fused.size < WebSearchAuto.minWaveResults(max) && restIndex < rest.size) {
-                        val remainingMs = WebSearchAuto.TOTAL_BUDGET_MS -
+                    val minResults = when (depth) {
+                        "fast" -> minOf(max, 2).coerceAtLeast(1)
+                        "deep" -> minOf(max, 8).coerceAtLeast(1)
+                        else -> WebSearchAuto.minWaveResults(max)
+                    }
+                    val totalBudgetMs = when (depth) {
+                        "fast" -> 15_000L
+                        "deep" -> 35_000L
+                        else -> WebSearchAuto.TOTAL_BUDGET_MS
+                    }
+                    while (fused.size < minResults && restIndex < rest.size) {
+                        val remainingMs = totalBudgetMs -
                             (System.currentTimeMillis() - autoStarted)
                         if (remainingMs < 1_500L) break
                         val id = rest[restIndex++]
@@ -884,7 +921,10 @@ object WebSearchTool {
                     free = {
                         mcpSearch(
                             engine, context,
-                            url = "https://mcp.exa.ai/mcp",
+                            // dynamicHighlights: the free MCP tier returns
+                            // query-relevant excerpts instead of page heads
+                            // (dsh-free-search adopted the same flag).
+                            url = "https://mcp.exa.ai/mcp?dynamicHighlights=true",
                             tool = "web_search_exa",
                             arguments = JSONObject().put("query", query).put("numResults", max),
                             max = max,
@@ -1051,12 +1091,34 @@ object WebSearchTool {
                     },
                 )
 
-                WebSearchSettings.Engine.YOU -> keyedPost(
-                    engine, context,
-                    url = engine.resolvedUrl(context),
-                    body = JSONObject().put("query", query).put("count", max),
-                    headerName = "X-API-Key",
-                    max = max,
+                WebSearchSettings.Engine.YOU -> dual(
+                    engine, context, access,
+                    keyed = {
+                        keyedPost(
+                            engine, context,
+                            url = engine.resolvedUrl(context),
+                            body = JSONObject().put("query", query).put("count", max),
+                            headerName = "X-API-Key",
+                            max = max,
+                        )
+                    },
+                    free = {
+                        // You.com's agents search answers keyless on a metered
+                        // anonymous tier (~100/day/IP, live-probed); the shape
+                        // is the same results.web the keyed API returns, so
+                        // the generic parser reads both.
+                        val raw = fetchUrl(
+                            "https://api.you.com/v1/agents/search?query=${enc(query)}&count=$max",
+                            mapOf("Accept" to "application/json"),
+                            context,
+                        )
+                        if (raw == null) {
+                            Attempt(emptyList(), "empty response from you")
+                        } else {
+                            val parsed = parseGenericSearchJson(raw, max)
+                            Attempt(parsed, if (parsed.isEmpty()) "you returned no results" else null)
+                        }
+                    },
                 )
 
                 WebSearchSettings.Engine.FIRECRAWL -> dual(

@@ -16812,6 +16812,13 @@ class ChatViewModel(
                 } else {
                     toolDisabledResult("web_search")
                 }
+            // [T-android-image-search] Same switch as web_search.
+            "image_search" ->
+                if (com.openminis.app.tools.AgentToolSwitch.WEB_SEARCH.isEnabled(context)) {
+                    com.openminis.app.tools.ImageSearchTool.execute(argsJson, context)
+                } else {
+                    toolDisabledResult("image_search")
+                }
             // [T-android-web-fetch] One URL in, readable content out — with headers,
             // POST bodies, and an optional real-browser render for client-rendered
             // pages. Previously the model had to curl this through the shell or open
@@ -22683,6 +22690,7 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         "memory_get" -> "Read Memory"
         com.openminis.app.agent.userask.UserAskPromptText.TOOL_NAME -> "Question for you"
         "web_search" -> "Search Web"
+        "image_search" -> "Search Images"
         else -> toolName
             .split('_')
             .filter { it.isNotEmpty() }

@@ -65,6 +65,7 @@ internal fun toolAccentColor(toolName: String): Color = when (toolName) {
     "read_image" -> Color(0xFFAF52DE)
     "memory_write", "memory_get" -> Color(0xFFFF2D55)
     "web_search" -> Color(0xFF32ADE6)    // iOS: .cyan for search
+    "image_search" -> Color(0xFFAF52DE)  // purple: images, like read_image
     "web_fetch" -> Color(0xFF5E5CE6)     // indigo: the reader, distinct from search
     "ask_user_question", "AskUserQuestion" -> Color(0xFFFF9500)  // orange: waiting on the user
     "repo_digest" -> Color(0xFF34C759)        // green: reading a codebase
@@ -83,6 +84,7 @@ internal fun toolIconFor(toolName: String) = when (toolName) {
     "read_image" -> Icons.Default.Image                // iOS: photo
     "memory_write", "memory_get" -> Icons.Default.Psychology // iOS: brain.head.profile
     "web_search" -> Icons.Default.Search               // iOS: magnifyingglass
+    "image_search" -> Icons.Default.Image              // iOS: photo
     "web_fetch" -> Icons.Default.Download              // iOS: arrow.down.doc
     "ask_user_question", "AskUserQuestion" -> Icons.Default.Help               // iOS: questionmark.circle
     "repo_digest" -> Icons.Default.Code                     // iOS: chevron.left.forwardslash.chevron.right
@@ -106,6 +108,7 @@ internal fun toolIconResFor(toolName: String?): Int = when (toolName) {
     "read_image" -> R.drawable.ic_tool_image
     "memory_write", "memory_get" -> R.drawable.ic_tool_psychology
     "web_search" -> R.drawable.ic_tool_search
+    "image_search" -> R.drawable.ic_tool_image
     "web_fetch" -> R.drawable.ic_tool_search
     "ask_user_question", "AskUserQuestion" -> R.drawable.ic_tool_search
     "repo_digest" -> R.drawable.ic_tool_search
@@ -125,6 +128,7 @@ internal fun toolAccentColorInt(toolName: String?): Int = when (toolName) {
     "read_image" -> 0xFFAF52DE.toInt()
     "memory_write", "memory_get" -> 0xFFFF2D55.toInt()
     "web_search" -> 0xFF32ADE6.toInt()
+    "image_search" -> 0xFFAF52DE.toInt()
     "web_fetch" -> 0xFF5E5CE6.toInt()
     "ask_user_question", "AskUserQuestion" -> 0xFFFF9500.toInt()
     "repo_digest" -> 0xFF34C759.toInt()
@@ -160,6 +164,7 @@ internal fun friendlyToolTitleFor(toolName: String?): String = when (toolName) {
     "memory_write" -> "Write Memory"
     "memory_get" -> "Read Memory"
     "web_search" -> "Search Web"
+    "image_search" -> "Search Images"
     "web_fetch" -> "Fetch URL"
     "ask_user_question", "AskUserQuestion" -> "Ask You"
     "repo_digest" -> "Read Repository"
@@ -180,6 +185,7 @@ internal fun toolDisplayName(toolName: String): String = when (toolName) {
     "memory_write" -> "memory"
     "memory_get" -> "memory"
     "web_search" -> "search"
+    "image_search" -> "image search"
     "web_fetch" -> "fetcher"
     "ask_user_question", "AskUserQuestion" -> "question"
     "repo_digest" -> "repository"
@@ -200,6 +206,7 @@ internal fun toolTitleLabel(toolName: String): String = when (toolName) {
     "read_image" -> "Minis is reading Image"
     "memory_write", "memory_get" -> "Minis is using Memory"
     "web_search" -> "Minis is using Search"
+    "image_search" -> "Minis is searching Images"
     "web_fetch" -> "Minis is fetching a URL"
     "ask_user_question", "AskUserQuestion" -> "Minis is asking you a question"
     "repo_digest" -> "Minis is reading a repository"
