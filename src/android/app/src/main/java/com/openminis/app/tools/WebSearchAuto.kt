@@ -39,7 +39,7 @@ object WebSearchAuto {
      * the web. Health reorders within this; it does not replace it.
      */
     val KEYLESS_PRIORITY: List<String> = listOf(
-        "parallel", "firecrawl", "tinyfish", "anysearch", "keenable",
+        "parallel", "firecrawl", "tinyfish", "anysearch", "keenable", "you",
         "bing_local", "exa", "tavily", "ddg", "mojeek", "wikipedia", "searxng",
     )
 

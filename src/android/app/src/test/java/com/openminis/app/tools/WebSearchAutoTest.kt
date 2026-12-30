@@ -170,7 +170,7 @@ class WebSearchAutoTest {
     @Test
     fun `every dual engine is flagged and keenable mojeek wikipedia exist`() {
         val byId = WebSearchSettings.Engine.entries.associateBy { it.id }
-        for (id in listOf("exa", "parallel", "firecrawl", "tinyfish", "tavily", "anysearch", "keenable")) {
+        for (id in listOf("exa", "parallel", "firecrawl", "tinyfish", "tavily", "anysearch", "keenable", "you")) {
             assertTrue(id, byId.getValue(id).keylessTier)
         }
         for (id in listOf("mojeek", "wikipedia", "keenable")) {

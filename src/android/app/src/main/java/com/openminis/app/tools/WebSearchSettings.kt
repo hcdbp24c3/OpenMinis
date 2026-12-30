@@ -78,7 +78,7 @@ object WebSearchSettings {
         SERPER("serper", "Serper (Google)", needsKey = true, defaultUrl = "https://google.serper.dev/search"),
         STEPFUN("stepfun", "StepFun", needsKey = true, defaultUrl = "https://api.stepfun.com/v1/search", urlKey = "stepfun_url"),
         TINYFISH("tinyfish", "TinyFish", needsKey = true, defaultUrl = "https://api.search.tinyfish.ai", urlKey = "tinyfish_url", keylessTier = true),
-        YOU("you", "You.com", needsKey = true, defaultUrl = "https://ydc-index.io/v1/search"),
+        YOU("you", "You.com", needsKey = true, defaultUrl = "https://ydc-index.io/v1/search", keylessTier = true),
         FIRECRAWL("firecrawl", "Firecrawl", needsKey = true, defaultUrl = "https://api.firecrawl.dev/v2/search", urlKey = "firecrawl_url", keylessTier = true),
         ANYSEARCH("anysearch", "AnySearch", needsKey = true, defaultUrl = "https://api.anysearch.com/v1/search", urlKey = "anysearch_url", keylessTier = true),
         DOUBAO("doubao", "Doubao", needsKey = true, defaultUrl = "https://open.feedcoopapi.com/search_api/web_search"),

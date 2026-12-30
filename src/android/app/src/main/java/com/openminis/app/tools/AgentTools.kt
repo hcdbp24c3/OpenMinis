@@ -108,6 +108,9 @@ object AgentTools {
         // browser for a fact; the description tells the model to prefer this and
         // to reach for browser_use only when it must interact with a page.
         if (webSearchEnabled) add(WebSearchTool.definition())
+        // [T-android-image-search] Text-to-image over the same free pool idea:
+        // gated by the web-search switch, it is the same capability family.
+        if (webSearchEnabled) add(ImageSearchTool.definition())
         // [T-android-web-fetch] The one-URL reader. The description tells the model
         // to reach for this before the shell or the browser, which is the whole
         // point: those two were the previous ways to read a page.

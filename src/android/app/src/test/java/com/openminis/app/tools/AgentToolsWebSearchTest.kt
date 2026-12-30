@@ -8,5 +8,6 @@ class AgentToolsWebSearchTest {
     fun `makeAgentTools exposes web_search`() {
         val names = AgentTools.makeAgentTools().map { it.name }
         assertTrue(names.contains(WebSearchTool.NAME))
+        assertTrue(names.contains(ImageSearchTool.NAME))
     }
 }
