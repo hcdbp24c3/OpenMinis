@@ -223,12 +223,27 @@ class AuditP1Test {
     // ── 17 AnimatedPane ─────────────────────────────────────────────────
 
     @Test
-    fun `17 both panes have no fade transition`() {
+    fun `17 both panes keep the default slide transition and never fade`() {
+        // AnimatedPane's default transition is slide-only (fade is only
+        // for levitated/modal panes). Pinning Enter/ExitTransition.None
+        // here made list<->chat snap in one frame and left predictive
+        // back nothing to scrub, so the panes must NOT override the
+        // transition at all; ghosting is prevented by the opaque pane
+        // backgrounds, not by removing the motion.
         val scaffold = ProductionSources.read("ui/navigation/ChatSplitScaffold.kt")
-        assertEquals(2, scaffold.split("enterTransition = EnterTransition.None").size - 1)
-        assertEquals(2, scaffold.split("exitTransition = ExitTransition.None").size - 1)
+        assertFalse(scaffold.contains("EnterTransition.None"))
+        assertFalse(scaffold.contains("ExitTransition.None"))
+        assertFalse(scaffold.contains("enterTransition ="))
+        assertFalse(scaffold.contains("exitTransition ="))
         assertFalse(scaffold.contains("fadeIn("))
         assertFalse(scaffold.contains("fadeOut("))
+        // Both panes (plus the wrapping Box floor) still carry the
+        // opaque background that stops the leaving pane's text
+        // ghosting through during the slide.
+        assertEquals(
+            3,
+            scaffold.split(".background(MaterialTheme.colorScheme.background)").size - 1,
+        )
     }
 
     // ── 18 smaller items ────────────────────────────────────────────────
