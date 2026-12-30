@@ -216,6 +216,9 @@ class NetworkCoverageTest {
             // (fork) Clients of fork-only features, written before Settings > Network
             // existed. They still connect directly; routing them is a follow-up.
             "agent/GitPullRequest.kt", "tools/RepoDigestTool.kt", "tools/WebFetchTool.kt", "tools/WebSearchTool.kt",
+            // [T-android-image-search] Same decision as WebSearchTool: free
+            // image indexes asked directly, like the web search pool.
+            "tools/ImageSearchTool.kt",
             // [batch3-github] Same decision as GitPullRequest: api.github.com
             // only, Git Vault token sent only there.
             "tools/GitHubTool.kt",

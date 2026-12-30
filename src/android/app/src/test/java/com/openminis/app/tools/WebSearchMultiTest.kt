@@ -481,7 +481,7 @@ class WebSearchMultiTest {
         assertEquals(listOf("tool_title", "query"), def.required)
         assertEquals(
             setOf(
-                "tool_title", "query", "max_results", "include_domains", "exclude_domains",
+                "tool_title", "query", "max_results", "depth", "include_domains", "exclude_domains",
                 "recency", "max_per_domain", "fetch_top",
             ),
             def.parameters.keys,
