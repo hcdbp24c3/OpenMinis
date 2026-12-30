@@ -355,6 +355,20 @@ object WebSearchSettings {
         else -> !engine.needsKey
     }
 
+    /**
+     * Whether the user explicitly turned [engine] off in a provider list
+     * they actually saved. A derived (never-arranged) list marks most
+     * engines off by construction, so only a stored list counts as a
+     * toggle — otherwise Auto's free pool would empty on fresh installs.
+     */
+    fun explicitlyDisabled(context: Context, engine: Engine): Boolean {
+        val stored = prefs(context).getString(KEY_PROVIDERS, null)
+        if (stored.isNullOrBlank()) return false
+        return WebSearchMulti.decode(stored)
+            .firstOrNull { it.id == engine.id }
+            ?.enabled == false
+    }
+
     // ── web_fetch reader fallback ───────────────────────────────────────────
 
     const val KEY_READER_FALLBACK = "reader_fallback"
