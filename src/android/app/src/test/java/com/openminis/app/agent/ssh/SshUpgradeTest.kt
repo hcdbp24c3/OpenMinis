@@ -51,7 +51,9 @@ class SshUpgradeTest {
         assertEquals(us, found("107.175.127.199"))
         assertEquals(us, found("us 6-8"))
         assertEquals(us, found("  US   6-8  "))
-        assertEquals(eu, found("EU"))
+        // Fragments need at least three characters (audit S-T1).
+        assertNull(found("EU"))
+        assertEquals(eu, found("EU b"))
         assertEquals(eu, found("box"))
     }
 
@@ -104,8 +106,10 @@ class SshUpgradeTest {
         val aliases = SshHostResolver.aliases(eu)
         assertEquals(listOf("EU box", "id-eu"), aliases)
         assertFalse(aliases.any { it.contains("eu.example.com") || it.contains("2222") })
-        // The parenthetical content is part of the name the user chose, so it stays.
+        // Address material in the name is redacted for the model (S-T2).
         assertTrue(SshHostResolver.aliases(us).contains("US 6-8"))
+        assertFalse(SshHostResolver.aliases(us).any { it.contains("107.175.127.199") })
+        assertEquals("US 6-8", SshHostResolver.displayName(us))
         val text = SshAgentTools.renderHosts(
             hosts, trustedIds = setOf("id-us"),
             fingerprints = mapOf("id-us" to "ED25519 SHA256:abc"),
@@ -113,6 +117,7 @@ class SshUpgradeTest {
         )
         assertFalse(text.contains("eu.example.com"))
         assertFalse(text.contains("2222"))
+        assertFalse(text.contains("107.175.127.199"))
         assertTrue(text.contains("host key trusted"))
         assertTrue(text.contains("NOT trusted yet"))
     }
@@ -289,8 +294,9 @@ class SshUpgradeTest {
         assertTrue(script.contains("setsid nohup"))
         assertTrue(script.contains(".minis-ssh/jobs/$id"))
         assertFalse(script.contains("SECRET_MARKER_TARGET"))
-        assertEquals(4242, SshJobs.parsePid("noise\n4242\n"))
+        assertEquals(4242, SshJobs.parsePid("banner state=started pid=1\nstate=started pid=4242\n"))
         assertEquals(0, SshJobs.parsePid("unknown"))
+        assertEquals(0, SshJobs.parsePid("state=start-failed pid=0"))
     }
 
     @Test
@@ -348,12 +354,17 @@ class SshUpgradeTest {
         for (name in SshAgentTools.NAMES) {
             assertEquals(name, AgentToolSwitch.SSH, AgentToolSwitch.governing(name))
         }
-        // Off by default for other callers; on with the flag, helpers included.
+        // Off by default for other callers; on with the flag for the main
+        // agent only — sub agents get none of them (audit S-C1).
         assertFalse(AgentTools.makeAgentTools().any { it.name in SshAgentTools.NAMES })
         val on = AgentTools.makeAgentTools(sshEnabled = true).map { it.name }
         assertTrue(on.containsAll(SshAgentTools.NAMES))
         val helper = AgentTools.makeAgentTools(isHelper = true, sshEnabled = true).map { it.name }
-        assertTrue(helper.containsAll(SshAgentTools.NAMES))
+        assertFalse(helper.any { it in SshAgentTools.NAMES })
+        val list = defs.first { it.name == "ssh_job_list" }
+        assertEquals(setOf("tool_title", "host", "all"), list.parameters.keys)
+        val clear = defs.first { it.name == "ssh_job_clear" }
+        assertEquals(setOf("tool_title", "force"), clear.parameters.keys)
     }
 
     @Test
@@ -375,7 +386,10 @@ class SshUpgradeTest {
         assertEquals("/srv" to null, SshAgentTools.resolveCwd("/srv/", eu))
         assertNotNull(SshAgentTools.resolveCwd("relative/dir", eu).second)
         assertNotNull(SshAgentTools.resolveCwd("/srv/../etc", eu).second)
-        assertEquals(SshAgentTools.DEFAULT_TIMEOUT_S, SshAgentTools.clampTimeout(0))
+        assertNotNull(SshAgentTools.timeoutError(0))
+        assertNotNull(SshAgentTools.timeoutError(-5))
+        assertNull(SshAgentTools.timeoutError(30))
+        assertEquals(1, SshAgentTools.clampTimeout(0))
         assertEquals(SshAgentTools.MAX_TIMEOUT_S, SshAgentTools.clampTimeout(99999))
         val capped = SshAgentTools.capOutput("x".repeat(1000), cap = 100)
         assertTrue(capped.contains("truncated"))

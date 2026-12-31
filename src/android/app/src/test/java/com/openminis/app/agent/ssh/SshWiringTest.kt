@@ -65,7 +65,7 @@ class SshWiringTest {
         assertTrue(vm.contains("in com.openminis.app.agent.ssh.SshAgentTools.NAMES ->"))
         assertTrue(vm.contains("com.openminis.app.agent.ssh.SshAgentTools.execute("))
         val tools = ProductionSources.read("tools/AgentTools.kt")
-        assertTrue(tools.contains("if (sshEnabled) addAll(com.openminis.app.agent.ssh.SshAgentTools.definitions())"))
+        assertTrue(tools.contains("if (sshEnabled && !isHelper) addAll(com.openminis.app.agent.ssh.SshAgentTools.definitions())"))
         // The tools refuse an unpinned host instead of prompting or accepting.
         val agentTools = ProductionSources.read("agent/ssh/SshAgentTools.kt")
         assertTrue(agentTools.contains("never accept a first key silently"))

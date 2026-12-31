@@ -13,6 +13,10 @@ import com.openminis.app.sandbox.RootfsManager
 import com.openminis.app.sandbox.ShellExecutor
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * [T-coding-m15-ssh] The part that touches the device: writes what ssh needs
@@ -127,8 +131,28 @@ object SshRunner {
         stdoutGuest: String? = null,
         knownHostsGuest: String = SshCommand.KNOWN_HOSTS_FILE,
     ): Pair<Prepared?, String?> {
-        if (!SshProfileRules.isValid(profile)) return null to "Error: the SSH host \"${profile.name}\" is not configured correctly. Fix it in Settings > Agent Tools > SSH hosts."
+        if (!SshProfileRules.isValid(profile)) return null to "Error: the SSH host \"${SshHostResolver.displayName(profile)}\" is not configured correctly. Fix it in Settings > Agent Tools > SSH hosts."
         jumpRefusal(context, profile)?.let { return null to it }
+        // Re-check against the store at connect time (audit S-T6): a host
+        // deleted or re-pointed while an approval/Test dialog was open
+        // must not be connected to from the stale snapshot. The probe is
+        // exempt from the pin check (it is how a pin is earned); a real
+        // connection requires the pin to still be there.
+        val stored = SshHostStore.profile(context, profile.id)
+        if (stored == null || stored.host != profile.host || stored.port != profile.port ||
+            stored.user != profile.user || stored.auth != profile.auth ||
+            stored.vaultKeyId != profile.vaultKeyId || stored.jumpHostId != profile.jumpHostId
+        ) {
+            return null to "Error: this call was NOT run. The SSH host \"${SshHostResolver.displayName(profile)}\" was " +
+                "deleted or changed while approval was pending. Check ssh_hosts and issue the call again."
+        }
+        if (mode != SshCommand.Mode.PROBE &&
+            !SshKnownHosts.isPinned(context, profile.host, profile.port)
+        ) {
+            return null to "Error: this call was NOT run. The host key of \"${SshHostResolver.displayName(profile)}\" is " +
+                "not trusted (any more). Tell the user to Test it in Settings > Agent Tools > " +
+                "SSH hosts and confirm the fingerprint."
+        }
         val dir = sandboxDir(context) ?: return null to NOT_READY
         return try {
             ensureDir(dir)
@@ -146,7 +170,7 @@ object SshRunner {
                 if (profile.auth == SshHostProfile.AUTH_KEY) {
                     val key = GitVault.secretFor(context, profile.vaultKeyId)
                     if (key.isEmpty()) {
-                        return null to "Error: the SSH key chosen for \"${profile.name}\" is no longer in the Git vault. Choose a key in Settings > Agent Tools > SSH hosts."
+                        return null to "Error: the SSH key chosen for \"${SshHostResolver.displayName(profile)}\" is no longer in the Git vault. Choose a key in Settings > Agent Tools > SSH hosts."
                     }
                     val unix = key.replace("\r\n", "\n").replace('\r', '\n')
                     val body = if (unix.endsWith("\n")) unix else unix + "\n"
@@ -163,7 +187,7 @@ object SshRunner {
                 } else {
                     secretText = SshHostStore.passwordFor(context, profile.id)
                     if (secretText.isEmpty()) {
-                        return null to "Error: no password is saved for the SSH host \"${profile.name}\". Enter it in Settings > Agent Tools > SSH hosts."
+                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(profile)}\". Enter it in Settings > Agent Tools > SSH hosts."
                     }
                 }
             }
@@ -211,8 +235,8 @@ object SshRunner {
         val chain = SshHostResolver.jumpChain(hosts, profile)
         if (chain is SshHostResolver.Chain.Bad) return "Error: " + chain.message
         val via = (chain as SshHostResolver.Chain.Ok).hops.dropLast(1)
-            .joinToString(" then ") { "\"${it.name}\"" }
-        return "Error: \"${profile.name}\" is configured to connect through the jump host $via, " +
+            .joinToString(" then ") { "\"${SshHostResolver.displayName(it)}\"" }
+        return "Error: \"${SshHostResolver.displayName(profile)}\" is configured to connect through the jump host $via, " +
             "which this app cannot do yet, so nothing was sent — it will not connect directly instead. " +
             "Clear the jump host in Settings > Agent Tools > SSH hosts if the host is reachable directly."
     }
@@ -222,6 +246,65 @@ object SshRunner {
         try {
             val dir = sandboxDir(context) ?: return
             File(dir, "key_" + profileId).delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    private val invalidateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Terminate pooled ControlMaster connections for [profiles] and drop
+     * every control socket, so no later command can reuse a connection
+     * authenticated under an old endpoint/user/key (audit S-C5). Called on
+     * endpoint edit, delete, forget-key, fresh trust and reuse-off. The
+     * socket files go synchronously (reuse is impossible without them);
+     * `ssh -O exit` runs in the background to end the master processes.
+     * Returns true when a socket directory existed to clear.
+     */
+    fun invalidateControlMasters(context: Context, profiles: List<SshHostProfile>): Boolean {
+        var cleared = false
+        try {
+            val dir = sandboxDir(context)
+            if (dir != null) {
+                val cm = File(dir, "cm")
+                if (cm.isDirectory) {
+                    cm.listFiles()?.forEach { f ->
+                        if (f.delete()) cleared = true
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (profiles.isNotEmpty()) {
+            val appContext = context.applicationContext
+            val commands = profiles.distinctBy { it.host + "|" + it.port + "|" + it.user }
+                .map { SshCommand.controlExitCommand(it) }
+            invalidateScope.launch {
+                try {
+                    PRootKernel.boot(appContext)
+                    for (command in commands) {
+                        try {
+                            ShellExecutor.execute(appContext, command, 15_000L)
+                        } catch (_: Exception) {
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return cleared
+    }
+
+    /** Rewrite the sandbox known_hosts projection from the current pins. */
+    fun refreshKnownHostsProjection(context: Context) {
+        try {
+            val dir = sandboxDir(context) ?: return
+            ensureDir(dir)
+            writeIfChanged(
+                File(dir, "known_hosts"),
+                SshKnownHosts.render(SshKnownHosts.all(context)),
+                executable = false,
+            )
         } catch (_: Exception) {
         }
     }
@@ -379,7 +462,7 @@ object SshRunner {
         jumpRefusal(context, profile)?.let { return it }
         if (SshKnownHosts.isPinned(context, profile.host, profile.port)) return null
         if (isSubAgent) {
-            return "Error: this call was NOT run. " + SshCommand.describe(SshCommand.Failure.HOST_KEY_UNKNOWN, profile.name)
+            return "Error: this call was NOT run. " + SshCommand.describe(SshCommand.Failure.HOST_KEY_UNKNOWN, SshHostResolver.displayName(profile))
                 .replaceFirstChar { it.uppercase() } + " A sub agent cannot ask the user; report this to the parent agent."
         }
         val key = when (val p = probe(context, session, profile)) {
@@ -389,13 +472,17 @@ object SshRunner {
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(trustChange(profile, key))) {
             is ConfirmOutcome.Approved -> if (outcome.items.isNotEmpty() && outcome.items.all { it.isApproved }) {
                 SshKnownHosts.pin(context, profile.host, profile.port, key)
+                // A pooled connection from before this trust decision must
+                // not be reused for the newly trusted key (S-C5).
+                invalidateControlMasters(context, listOf(profile))
+                refreshKnownHostsProjection(context)
                 null
             } else {
                 DECLINED_TRUST
             }
             ConfirmOutcome.Rejected -> DECLINED_TRUST
             ConfirmOutcome.TimedOut ->
-                "Error: this call was NOT run. The host key of \"${profile.name}\" needs the user's approval and they did not answer in time. " +
+                "Error: this call was NOT run. The host key of \"${SshHostResolver.displayName(profile)}\" needs the user's approval and they did not answer in time. " +
                     "Do not retry in a loop; tell the user what is waiting on them."
         }
     }
@@ -406,7 +493,7 @@ object SshRunner {
 
     /** The tool-result text for a connection [failure]. */
     fun failureText(failure: SshCommand.Failure, profile: SshHostProfile): String =
-        "Error: the command did NOT run on the host: " + SshCommand.describe(failure, profile.name) +
+        "Error: the command did NOT run on the host: " + SshCommand.describe(failure, SshHostResolver.displayName(profile)) +
             if (SshCommand.needsUser(failure)) " Do not retry; tell the user." else ""
 
     // ----------------------------------------------------------------- test
@@ -445,7 +532,7 @@ object SshRunner {
                 is Probe.Failed -> TestOutcome.Failed(sentence(p.failure, profile))
             }
         }
-        val r = runScript(context, null, profile, "uname -sm 2>/dev/null || echo unknown", 45_000L)
+        val r = runScript(context, null, profile, "uname -sm 2>/dev/null || echo unknown", 30_000L)
         SshCommand.classify(r.exitCode, r.output)?.let { return TestOutcome.Failed(sentence(it, profile)) }
         if (r.exitCode == -1 && r.output.startsWith("Error: ")) return TestOutcome.Failed(r.output.removePrefix("Error: "))
         if (r.exitCode == 124) return TestOutcome.Failed("The test timed out.")
@@ -455,5 +542,5 @@ object SshRunner {
     }
 
     private fun sentence(failure: SshCommand.Failure, profile: SshHostProfile): String =
-        SshCommand.describe(failure, profile.name).replaceFirstChar { it.uppercase() }
+        SshCommand.describe(failure, SshHostResolver.displayName(profile)).replaceFirstChar { it.uppercase() }
 }

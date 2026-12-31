@@ -3317,4 +3317,10 @@
     <string name="empty_chat_hint_per_chat">Each chat gets its own **workspace**, **attachments**, **offloads**, and **browser** folders — wiped when the session ends.</string>
     <string name="empty_chat_hint_shared">All chats share **shared**, **skills**, **memory**, and **mounts** — persistent across sessions.</string>
     <string name="chat_link_session_missing">This chat no longer exists</string>
+    <!-- [audit-49171 SSH] Settings > SSH hosts warnings. -->
+    <string name="ssh_forget_affected">This also removes trust for every profile using the same endpoint: %1$s. Their approval grants and last test are reset, and pooled connections are closed.</string>
+    <string name="ssh_editor_endpoint_changed">The endpoint or user changed: the saved credential is kept and will be sent to the new endpoint. The trusted host key for the old endpoint, approval grants and the last test are reset — Test the host and confirm the new fingerprint before use.</string>
+    <string name="ssh_export_orphan_warning">Warning: %1$s jump through a host that no longer exists. They are exported as missing their jump host, not as direct connections, and will be skipped on import until the jump host exists.</string>
+    <string name="ssh_import_changes_header">Changes:</string>
+    <string name="ssh_notice_title">SSH hosts</string>
 </resources>
