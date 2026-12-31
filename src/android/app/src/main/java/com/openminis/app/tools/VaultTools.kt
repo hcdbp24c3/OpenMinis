@@ -49,7 +49,8 @@ object VaultTools {
             "To USE the reference: pass shell_execute `vault_env` as a JSON object mapping an " +
             "environment variable name to the reference, e.g. {\"API_KEY\":\"vault:<id>\"}, then read " +
             "\$API_KEY in that one command; or set a web_fetch header value to the reference (or " +
-            "\"Bearer vault:<id>\") and the app substitutes it for that origin. web_fetch only " +
+            "\"Bearer vault:<id>\") and the app substitutes it for that origin; a login entry " +
+            "in Authorization (reference alone or \"Basic vault:<id>\") is sent as HTTP Basic. web_fetch only " +
             "sends an entry to its bound origin, and an entry with no binding cannot be sent " +
             "by web_fetch at all — always pass `host` when the credential belongs to one " +
             "service. An existing entry " +
@@ -293,7 +294,7 @@ object VaultTools {
             }
             envNameRefusal(envName)?.let { return emptyMap<String, String>() to it }
             val ref = node.optString(envName, "").trim()
-            if (!ref.startsWith(VaultEntry.REF_PREFIX)) {
+            if (!ref.startsWith(VaultEntry.REF_PREFIX, ignoreCase = true)) {
                 return emptyMap<String, String>() to
                     "Error: `vault_env` value for $envName must be a vault reference " +
                     "(\"vault:<id>\" from vault_request/vault_list), never a literal secret."
@@ -478,15 +479,74 @@ object VaultTools {
 
     // ── web_fetch header binding ────────────────────────────────────────────
 
-    private val HEADER_REF = Regex("vault:([A-Za-z0-9\\-]{8,}|[^\\s]+)")
+    /**
+     * A vault reference inside a header value: the `vault:` prefix in any
+     * case ("Vault:<id>" is the same ref), then an id or a spaceless
+     * entry name. The character set is bounded so trailing punctuation
+     * ("vault:<id>,") is not swallowed into the ref. A name containing
+     * spaces is referenced by id (vault_list shows both).
+     */
+    private val HEADER_REF = Regex("(?i:vault:)([A-Za-z0-9][A-Za-z0-9._\\-]*)")
 
-    /** True when any header value carries a vault reference. */
+    /** Any `vault:`-looking text, well-formed or not. */
+    private val VAULT_LIKE = Regex("(?i)vault:")
+
+    /**
+     * True when any header value carries vault-looking text. Deliberately
+     * wider than [HEADER_REF]: a malformed reference ("vault:" with
+     * nothing after it, "Vault: <id>") must take the vault path and fail
+     * with a clear error, never be sent literally as a header value or
+     * ride the page cache as an ordinary header.
+     */
     internal fun headersUseVault(headers: Map<String, String>): Boolean =
-        headers.values.any { HEADER_REF.containsMatchIn(it) }
+        headers.values.any { VAULT_LIKE.containsMatchIn(it) }
 
     /** [audit-p0a] Names of headers carrying a vault reference (bound to one host). */
     internal fun vaultHeaderNames(headers: Map<String, String>): Set<String> =
-        headers.filterValues { HEADER_REF.containsMatchIn(it) }.keys
+        headers.filterValues { VAULT_LIKE.containsMatchIn(it) }.keys
+
+    /** References in one header value, in order, exactly as written. */
+    internal fun headerRefs(value: String): List<String> =
+        HEADER_REF.findAll(value).map { it.value }.toList()
+
+    /**
+     * Non-null when [value] contains vault-looking text that is not a
+     * well-formed reference — the caller refuses instead of sending it.
+     */
+    internal fun malformedRefError(headerName: String, value: String): String? {
+        val wellFormed = HEADER_REF.findAll(value).map { it.range }.toList()
+        for (match in VAULT_LIKE.findAll(value)) {
+            if (wellFormed.none { match.range.first in it }) {
+                return "Error: malformed vault reference in header $headerName. " +
+                    "Use \"vault:<id>\" (from vault_list/vault_request), " +
+                    "optionally after a scheme like \"Bearer \". Nothing was sent."
+            }
+        }
+        return null
+    }
+
+    /**
+     * A header value after substitution must be sendable: visible ASCII
+     * plus tab only. A secret containing CR/LF (header splitting) or
+     * non-ASCII is refused with a clear error here instead of an opaque
+     * OkHttp rejection — and never silently mangled.
+     */
+    internal fun headerValueError(headerName: String, value: String): String? {
+        val bad = value.firstOrNull { it != '\t' && (it.code < 0x20 || it.code > 0x7e) }
+            ?: return null
+        val what = when (bad) {
+            '\r', '\n' -> "a line break"
+            else -> "a non-ASCII/control character"
+        }
+        return "Error: the value for header $headerName contains $what after " +
+            "vault substitution, so it cannot be sent as an HTTP header. " +
+            "Nothing was sent. Use vault_env in shell_execute for such a value."
+    }
+
+    /** base64(username:password) for HTTP Basic, UTF-8 (RFC 7617). */
+    internal fun basicAuthValue(username: String, password: String): String =
+        "Basic " + java.util.Base64.getEncoder()
+            .encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
 
     /**
      * Resolved fetch headers plus the uses to settle. [allowedOrigin] is
@@ -554,15 +614,36 @@ object VaultTools {
             uses.forEach { VaultRequestCenter.releaseUndispatched(store, it) }
             return FetchResolution(null, emptyList(), error)
         }
+        fun failAudited(error: String): FetchResolution {
+            store.recordAudit(
+                event = "use_denied", entry = null, scope = "fetch",
+                result = "denied", target = target.toString(),
+            )
+            return fail(error)
+        }
         try {
             for ((name, value) in headers) {
-                var resolved = value
-                for (match in HEADER_REF.findAll(value)) {
+                // Malformed vault-looking text is refused, never sent
+                // literally and never cached as an ordinary header.
+                malformedRefError(name, value)?.let { return failAudited(it) }
+                val matches = HEADER_REF.findAll(value).toList()
+                if (matches.isEmpty()) {
+                    headerValueError(name, value)?.let { return failAudited(it) }
+                    out[name] = value
+                    continue
+                }
+                // Resolve every reference first (one use per entry),
+                // then build the value by scanning the ORIGINAL text
+                // once: substituted secret text is never re-scanned, so
+                // a secret that happens to contain another entry's ref
+                // cannot trigger a second, chained substitution.
+                val resolvedMatches = ArrayList<Pair<MatchResult, VaultRequestCenter.ResolvedUse>>()
+                for (match in matches) {
                     val ref = match.value
                     val entry = store.entry(ref)
-                        ?: return fail(
+                        ?: return failAudited(
                             "Error: no vault entry for reference \"$ref\" in header $name. " +
-                                "Call vault_list or vault_request first.",
+                                "Call vault_list or vault_request first. Nothing was sent.",
                         )
                     val use = resolvedUses[entry.id] ?: run {
                         val where = buildString {
@@ -589,8 +670,57 @@ object VaultTools {
                         uses += fresh
                         fresh
                     }
-                    resolved = resolved.replace(ref, use.secret.secret)
+                    resolvedMatches += match to use
                 }
+                val isAuthorization = name.equals("Authorization", ignoreCase = true)
+                val loginUse = resolvedMatches.firstOrNull {
+                    it.second.entry.kind == VaultKind.LOGIN
+                }?.second
+                val resolved: String = if (isAuthorization && loginUse != null) {
+                    // A login entry in Authorization means HTTP Basic:
+                    // the whole value is the ref, or "Basic <ref>", and
+                    // the app builds base64(username:password) bound to
+                    // this origin. "Bearer <login ref>" would send the
+                    // bare password as a token — refused with the fix.
+                    val trimmed = value.trim()
+                    val onlyRef = resolvedMatches.size == 1 &&
+                        trimmed.equals(resolvedMatches[0].first.value, ignoreCase = true)
+                    val basicRef = resolvedMatches.size == 1 &&
+                        Regex("(?i)Basic\\s+" + Regex.escape(resolvedMatches[0].first.value))
+                            .matches(trimmed)
+                    when {
+                        loginUse.secret.username.isEmpty() -> return failAudited(
+                            "Error: vault entry \"${loginUse.entry.name}\" is a login " +
+                                "with no username, so HTTP Basic cannot be built. " +
+                                "Nothing was sent.",
+                        )
+                        onlyRef || basicRef -> basicAuthValue(
+                            loginUse.secret.username, loginUse.secret.secret,
+                        )
+                        else -> return failAudited(
+                            "Error: vault entry \"${loginUse.entry.name}\" is a login " +
+                                "(username + password). In an Authorization header use " +
+                                "the reference alone or \"Basic <reference>\" and the app " +
+                                "builds HTTP Basic for the bound origin; a login cannot " +
+                                "be sent as a Bearer token or embedded in other text. " +
+                                "Nothing was sent.",
+                        )
+                    }
+                } else {
+                    // Ordinary substitution (a login entry in a
+                    // non-Authorization header contributes its password,
+                    // as before). Single scan over the original value.
+                    val builder = StringBuilder()
+                    var cursor = 0
+                    for ((match, use) in resolvedMatches) {
+                        builder.append(value, cursor, match.range.first)
+                        builder.append(use.secret.secret)
+                        cursor = match.range.last + 1
+                    }
+                    builder.append(value, cursor, value.length)
+                    builder.toString()
+                }
+                headerValueError(name, resolved)?.let { return failAudited(it) }
                 out[name] = resolved
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
