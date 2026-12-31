@@ -377,8 +377,17 @@ object VaultScrubber {
      * at an arbitrary width or hex grouped with spaces still masks.
      * Compiled patterns; no literal braces, safe for Android's ICU regex.
      */
-    fun flexiblePatterns(value: String): List<Regex> =
-        flexiblePatternsWithForms(value).map { it.second }
+    fun flexiblePatterns(value: String): List<Regex> {
+        val forms = flexiblePatternsWithForms(value)
+        if (forms.isEmpty()) return emptyList()
+        val cacheKey = sha256Hex(value.toByteArray(Charsets.UTF_8))
+        synchronized(patternCache) {
+            patternListCache[cacheKey]?.let { return it }
+            val list = forms.map { it.second }
+            patternListCache[cacheKey] = list
+            return list
+        }
+    }
 
     /**
      * [flexiblePatterns] paired with the canonical form each pattern
@@ -443,7 +452,10 @@ object VaultScrubber {
             )
         }
         synchronized(patternCache) {
-            if (patternCache.size >= MAX_CACHED_PATTERN_SETS) patternCache.clear()
+            if (patternCache.size >= MAX_CACHED_PATTERN_SETS) {
+                patternCache.clear()
+                patternListCache.clear()
+            }
             patternCache[cacheKey] = patterns
         }
         return patterns
@@ -463,6 +475,7 @@ object VaultScrubber {
     const val MAX_WRAPPED_FORM_CHARS = 8192
     private const val MAX_CACHED_PATTERN_SETS = 64
     private val patternCache = HashMap<String, List<Pair<String, Regex>>>()
+    private val patternListCache = HashMap<String, List<Regex>>()
 
     internal fun sha256Hex(bytes: ByteArray): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
