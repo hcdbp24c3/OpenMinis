@@ -247,7 +247,7 @@ object SshRunner {
                     secretText = SshHostStore.passwordFor(context, profile.id)
                     if (secretText.isEmpty()) {
                         run.deleteRecursively()
-                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(profile)}". Enter it in Settings > Agent Tools > SSH hosts."
+                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(profile)}\". Enter it in Settings > Agent Tools > SSH hosts."
                     }
                 }
             }

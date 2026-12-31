@@ -595,7 +595,6 @@ internal class FreshProcessShell(
          */
         const val OUTPUT_OVERFLOW_EXIT = -2
 
-        /** What the model reads when [OUTPUT_OVERFLOW_EXIT] happened. */
         /**
          * [S-T12] The command was stopped for printing past the caller's
          * output limit. Distinct from [OUTPUT_OVERFLOW_EXIT] (OOM) and
@@ -609,6 +608,7 @@ internal class FreshProcessShell(
                 "Run it again with less output, e.g. pipe it through head, tail or grep, " +
                 "or redirect it to a file and read parts of that file.]"
 
+        /** What the model reads when [OUTPUT_OVERFLOW_EXIT] happened. */
         fun outputOverflowNotice(chars: Long): String =
             "[Output too large: the app ran out of memory after $chars characters of output and stopped the command. " +
                 "Run it again with less output, e.g. pipe it through head, tail or grep -c, " +
