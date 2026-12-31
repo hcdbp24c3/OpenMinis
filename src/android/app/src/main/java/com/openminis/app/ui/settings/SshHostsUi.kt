@@ -46,6 +46,7 @@ import com.openminis.app.agent.ssh.SshJobs
 import com.openminis.app.agent.ssh.SshKnownHosts
 import com.openminis.app.agent.ssh.SshProfileRules
 import com.openminis.app.agent.ssh.SshRunner
+import com.openminis.app.agent.ssh.SshTestAll
 import com.openminis.app.tools.AgentToolSwitch
 import com.openminis.app.ui.components.DialogTextField
 import java.util.UUID
@@ -95,7 +96,9 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
 
     // null = the list; otherwise the profile being added or edited.
     var editing by remember { mutableStateOf<SshHostProfile?>(null) }
-    var testing by remember { mutableStateOf<String?>(null) }
+    var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // (done, total) while Test all runs; null otherwise.
+    var testAllProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var results by remember { mutableStateOf<Map<String, TestLine>>(emptyMap()) }
     var trust by remember { mutableStateOf<Pair<SshHostProfile, SshKnownHosts.HostKey>?>(null) }
     var confirmDelete by remember { mutableStateOf<SshHostProfile?>(null) }
@@ -107,8 +110,8 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
     var sshTools by remember { mutableStateOf(AgentToolSwitch.SSH.isEnabled(context)) }
 
     fun runTest(profile: SshHostProfile) {
-        if (testing != null) return
-        testing = profile.id
+        if (testingIds.isNotEmpty()) return
+        testingIds = setOf(profile.id)
         results = results - profile.id
         scope.launch {
             val outcome = try {
@@ -118,7 +121,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
             } catch (_: Exception) {
                 SshRunner.TestOutcome.Failed("The test could not be run.")
             }
-            testing = null
+            testingIds = emptySet()
             when (outcome) {
                 is SshRunner.TestOutcome.Ok ->
                     results = results + (profile.id to TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true))
@@ -128,33 +131,52 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         }
     }
 
-    // Test every host in turn. An untrusted host is reported, never silently
-    // trusted: trusting stays the one-host Test + fingerprint dialog.
+    // Test every host, a few at a time with a total budget (S-T12). An
+    // untrusted host is reported, never silently trusted: trusting stays
+    // the one-host Test + fingerprint dialog.
     fun runTestAll() {
-        if (testing != null) return
+        if (testingIds.isNotEmpty()) return
         val queue = profiles
         if (queue.isEmpty()) return
-        testing = queue.first().id
+        results = results - queue.map { it.id }.toSet()
+        testAllProgress = 0 to queue.size
         scope.launch {
-            for (profile in queue) {
-                testing = profile.id
-                results = results - profile.id
-                val outcome = try {
-                    withContext(Dispatchers.IO) { SshRunner.test(context, profile) }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    SshRunner.TestOutcome.Failed("The test could not be run.")
+            var done = 0
+            try {
+                SshTestAll.run(
+                    items = queue,
+                    onDone = { profile, outcome ->
+                        testingIds = testingIds - profile.id
+                        done++
+                        testAllProgress = done to queue.size
+                        results = results + (profile.id to when (outcome) {
+                            null -> TestLine(
+                                "Not tested: Test all reached its " +
+                                    "${SshTestAll.DEADLINE_MS / 60_000}-minute budget before this host started. " +
+                                    "Test it on its own.",
+                                false,
+                            )
+                            is SshRunner.TestOutcome.Ok ->
+                                TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true)
+                            is SshRunner.TestOutcome.NeedsTrust ->
+                                TestLine("Host key not trusted yet. Use Test connection on this host to see and trust its fingerprint.", false)
+                            is SshRunner.TestOutcome.Failed -> TestLine(outcome.message, false)
+                        })
+                    },
+                ) { profile ->
+                    testingIds = testingIds + profile.id
+                    try {
+                        withContext(Dispatchers.IO) { SshRunner.test(context, profile) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        SshRunner.TestOutcome.Failed("The test could not be run.")
+                    }
                 }
-                results = results + (profile.id to when (outcome) {
-                    is SshRunner.TestOutcome.Ok ->
-                        TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true)
-                    is SshRunner.TestOutcome.NeedsTrust ->
-                        TestLine("Host key not trusted yet. Use Test connection on this host to see and trust its fingerprint.", false)
-                    is SshRunner.TestOutcome.Failed -> TestLine(outcome.message, false)
-                })
+            } finally {
+                testingIds = emptySet()
+                testAllProgress = null
             }
-            testing = null
         }
     }
 
@@ -182,7 +204,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             onClick = {
                                 editing = SshHostProfile(id = UUID.randomUUID().toString(), name = "", host = "", user = "")
                             },
-                            enabled = testing == null && deleting == null,
+                            enabled = testingIds.isEmpty() && deleting == null,
                         ) { Text("Add") }
                         TextButton(onClick = onDismiss) { Text("Done") }
                     }
@@ -215,7 +237,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             SettingsSection(
                                 header = profile.name,
                                 footer = when {
-                                    testing == profile.id -> "Testing…"
+                                    profile.id in testingIds -> "Testing…"
                                     line != null -> line.text
                                     pinned.isEmpty() -> "Host key not trusted yet. Test the connection to see and trust its fingerprint."
                                     else -> "Host key: " + pinned.joinToString(", ") {
@@ -238,7 +260,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                     // Locked while a Test runs: editing or
                                     // deleting from a stale snapshot is how
                                     // trust lands on the wrong endpoint.
-                                    onClick = if (testing == null && deleting == null) {
+                                    onClick = if (testingIds.isEmpty() && deleting == null) {
                                         ({ editing = profile })
                                     } else {
                                         null
@@ -246,14 +268,14 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 )
                                 SettingsRow(
                                     title = "Test connection",
-                                    onClick = if (testing == null) ({ runTest(profile) }) else null,
+                                    onClick = if (testingIds.isEmpty()) ({ runTest(profile) }) else null,
                                     showChevron = false,
                                     titleColor = MaterialTheme.colorScheme.primary,
                                 )
                                 if (pinned.isNotEmpty()) {
                                     SettingsRow(
                                         title = "Forget host key",
-                                        onClick = if (testing == null && deleting == null) {
+                                        onClick = if (testingIds.isEmpty() && deleting == null) {
                                             ({ confirmForget = profile })
                                         } else {
                                             null
@@ -263,7 +285,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 }
                                 SettingsRow(
                                     title = if (deleting == profile.id) "Deleting…" else "Delete",
-                                    onClick = if (testing == null && deleting == null) {
+                                    onClick = if (testingIds.isEmpty() && deleting == null) {
                                         ({ confirmDelete = profile })
                                     } else {
                                         null
@@ -281,15 +303,22 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                         ) {
                             if (profiles.isNotEmpty()) {
                                 SettingsRow(
-                                    title = if (testing == null) "Test all hosts" else "Testing…",
-                                    onClick = if (testing == null) ({ runTestAll() }) else null,
+                                    title = testAllProgress?.let { "Testing… ${it.first}/${it.second}" }
+                                        ?: if (testingIds.isEmpty()) "Test all hosts" else "Testing…",
+                                    subtitle = if (testAllProgress != null) {
+                                        "Up to ${SshTestAll.CONCURRENCY} hosts at a time; no new test starts after " +
+                                            "${SshTestAll.DEADLINE_MS / 60_000} minutes."
+                                    } else {
+                                        null
+                                    },
+                                    onClick = if (testingIds.isEmpty()) ({ runTestAll() }) else null,
                                     showChevron = false,
                                     titleColor = MaterialTheme.colorScheme.primary,
                                 )
                             }
                             SettingsRow(
                                 title = "Import hosts…",
-                                onClick = if (testing == null && deleting == null) {
+                                onClick = if (testingIds.isEmpty() && deleting == null) {
                                     ({ showImport = true })
                                 } else {
                                     null
@@ -298,7 +327,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             )
                             SettingsRow(
                                 title = "Export hosts JSON…",
-                                onClick = if (profiles.isEmpty() || testing != null || deleting != null) null else ({ showExport = true }),
+                                onClick = if (profiles.isEmpty() || testingIds.isNotEmpty() || deleting != null) null else ({ showExport = true }),
                                 showChevron = false,
                                 showDivider = false,
                             )
@@ -314,6 +343,9 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 onCheckedChange = {
                                     sshTools = it
                                     AgentToolSwitch.SSH.setEnabled(context, it)
+                                    // Off means off: no key material or pooled
+                                    // connection stays reachable (S-T10).
+                                    if (!it) SshRunner.purgeAllPrivate(context)
                                 },
                                 showDivider = false,
                             )
@@ -374,7 +406,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                     } else {
                         SshKnownHosts.pin(context, fresh.host, fresh.port, key)
                         SshRunner.invalidateControlMasters(context, listOf(fresh))
-                        SshRunner.refreshKnownHostsProjection(context)
+                        SshRunner.purgeLegacySandboxFiles(context)
                         runTest(fresh)
                     }
                 }) { Text("Trust") }
@@ -570,8 +602,10 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         var text by remember { mutableStateOf("") }
         var plan by remember { mutableStateOf<SshConfigImport.Plan?>(null) }
         var applied by remember { mutableStateOf<String?>(null) }
+        var importBusy by remember { mutableStateOf(false) }
+        val sizeError = SshConfigImport.importSizeError(text)
         AlertDialog(
-            onDismissRequest = { showImport = false },
+            onDismissRequest = { if (!importBusy) showImport = false },
             title = { Text("Import hosts") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -590,6 +624,10 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                         maxLines = 10,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     )
+                    sizeError?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                    }
                     plan?.let { p ->
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -604,12 +642,28 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            p.changes.forEach { change ->
+                            val (shownChanges, moreChanges) = SshConfigImport.previewLines(p.changes)
+                            shownChanges.forEach { change ->
                                 Text("• $change", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                             }
+                            if (moreChanges > 0) {
+                                Text(
+                                    stringResource(R.string.ssh_import_and_more, moreChanges),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
                         }
-                        p.warnings.forEach { warning ->
+                        val (shownWarnings, moreWarnings) = SshConfigImport.previewLines(p.warnings)
+                        shownWarnings.forEach { warning ->
                             Text("• $warning", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        if (moreWarnings > 0) {
+                            Text(
+                                stringResource(R.string.ssh_import_and_more, moreWarnings),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
                         }
                         // A new endpoint that another profile already
                         // pinned stays trusted: say so before Import.
@@ -642,44 +696,68 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                 if (current == null) {
                     TextButton(
                         onClick = {
-                            val parsed = SshConfigImport.parseAnyDetailed(text)
-                            plan = SshConfigImport.planImport(
-                                existing = SshHostStore.profiles(context),
-                                entries = parsed.entries,
-                                vaultKeyIds = SshHostStore.vaultKeys(context).map { it.id }.toSet(),
-                                newId = { UUID.randomUUID().toString() },
-                                parseWarnings = parsed.warnings,
-                            )
+                            // Parse and plan off the UI thread (S-N5): a
+                            // large paste must not freeze the dialog.
+                            importBusy = true
+                            val pasted = text
+                            scope.launch {
+                                plan = withContext(Dispatchers.IO) {
+                                    val parsed = SshConfigImport.parseAnyDetailed(pasted)
+                                    SshConfigImport.planImport(
+                                        existing = SshHostStore.profiles(context),
+                                        entries = parsed.entries,
+                                        vaultKeyIds = SshHostStore.vaultKeys(context).map { it.id }.toSet(),
+                                        newId = { UUID.randomUUID().toString() },
+                                        parseWarnings = parsed.warnings,
+                                    )
+                                }
+                                importBusy = false
+                            }
                         },
-                        enabled = text.isNotBlank(),
-                    ) { Text("Preview") }
+                        enabled = text.isNotBlank() && sizeError == null && !importBusy,
+                    ) { Text(if (importBusy) "Checking…" else "Preview") }
                 } else {
                     TextButton(
                         onClick = {
-                            var saved = 0
-                            val failed = ArrayList<String>()
-                            for (profile in current.saves) {
-                                if (SshHostStore.save(context, profile)) {
-                                    saved++
-                                } else {
-                                    failed.add(profile.name)
+                            importBusy = true
+                            scope.launch {
+                                val (saved, failed) = withContext(Dispatchers.IO) {
+                                    var savedCount = 0
+                                    val failures = ArrayList<String>()
+                                    for (profile in current.saves) {
+                                        // Name and reason per failure (S-N6),
+                                        // never a bare count.
+                                        val error = SshHostStore.saveError(context, profile)
+                                        when {
+                                            error != null ->
+                                                failures.add("\"${profile.name}\": $error")
+                                            SshHostStore.save(context, profile) -> savedCount++
+                                            else ->
+                                                failures.add("\"${profile.name}\": could not be saved")
+                                        }
+                                    }
+                                    savedCount to failures
                                 }
+                                applied = "Imported $saved host(s). Test each one to trust its host key before use." +
+                                    if (failed.isEmpty()) {
+                                        ""
+                                    } else {
+                                        val (shown, more) = SshConfigImport.previewLines(failed, cap = 10)
+                                        " Could not save: " + shown.joinToString("; ") +
+                                            if (more > 0) "; and $more more." else "."
+                                    }
+                                plan = null
+                                text = ""
+                                importBusy = false
                             }
-                            applied = "Imported $saved host(s). Test each one to trust its host key before use." +
-                                if (failed.isEmpty()) {
-                                    ""
-                                } else {
-                                    " Could not save: " + failed.joinToString(", ") { "\"" + it + "\"" } +
-                                        " (name conflict or the host limit)."
-                                }
-                            plan = null
-                            text = ""
                         },
-                        enabled = current.saves.isNotEmpty(),
-                    ) { Text("Import") }
+                        enabled = current.saves.isNotEmpty() && !importBusy,
+                    ) { Text(if (importBusy) "Importing…" else "Import") }
                 }
             },
-            dismissButton = { TextButton(onClick = { showImport = false }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = { showImport = false }, enabled = !importBusy) { Text("Cancel") }
+            },
         )
     }
 }
@@ -790,7 +868,7 @@ private fun SshHostEditor(
                     "No SSH key in the Git vault yet. Add or generate one in Settings › Git vault, put its public key in " +
                         "the server's ~/.ssh/authorized_keys, then come back."
                 } else {
-                    "The private key stays in the vault and is copied into the sandbox (owner-only) for connections, like the vault's git keys."
+                    "The private key stays in the vault. For a connection it is copied to a private folder only that SSH process can see, and deleted when the connection ends."
                 },
             ) {
                 if (keys.isEmpty()) SettingsRow(title = "No keys", showDivider = false)

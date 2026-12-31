@@ -73,9 +73,12 @@ object ExecutionCoordinator {
         stopEpoch: Long,
         spawned: java.util.concurrent.atomic.AtomicBoolean,
         extraEnv: Map<String, String> = emptyMap(),
+        extraBindMounts: Map<String, String> = emptyMap(),
+        outputLimitChars: Long = 0,
     ): CommandResult {
         val startTime = System.currentTimeMillis()
-        val bindMounts = buildSessionBindMounts(fsSessionId ?: sessionId)
+        // Per-invocation binds win over the session table on a shared target.
+        val bindMounts = buildSessionBindMounts(fsSessionId ?: sessionId) + extraBindMounts
         // [T-secure-vault] Per-command injected variables (vault values)
         // ride over the user's standing environment for this process only.
         val envVars = (envVarRepository?.allAsDict() ?: emptyMap()) + extraEnv
@@ -88,6 +91,7 @@ object ExecutionCoordinator {
                 sessionId = sessionId,
                 sessionBindMounts = bindMounts,
                 useNoSeccomp = noSeccomp,
+                outputLimitChars = outputLimitChars,
             )
             // [T-android-shell-fresh-process] Step 5. Register before running so
             // stopCurrentCommand() can reach this command. A fresh shell is owned
@@ -301,6 +305,17 @@ object ExecutionCoordinator {
          * beyond the command, and cleared from a warm shell right after.
          */
         extraEnv: Map<String, String> = emptyMap(),
+        /**
+         * Per-invocation PRoot binds (linux -> host) for THIS command only.
+         * A pooled warm shell cannot gain a mount after spawn, so a command
+         * carrying binds always runs as a fresh process, whatever the
+         * strategy switch says. The SSH launcher uses this so its private
+         * directory (key/secret) is visible to the ssh process alone and
+         * never to a local shell (audit S-T10).
+         */
+        extraBindMounts: Map<String, String> = emptyMap(),
+        /** Stop the command after this many output characters (0 = no limit, S-T12). */
+        outputLimitChars: Long = 0,
     ): CommandResult {
         // [FEAT-261121-06] The delete guard files this command's deletes under
         // one id (one question per command and folder) and, when the user
@@ -310,11 +325,12 @@ object ExecutionCoordinator {
         // when the command returns is withdrawn.
         val guardCommand = com.openminis.app.fileguard.FileGuardWiring.commandWillStart(
             sessionId,
-            ownProcess = executionStrategy == ShellExecutionStrategy.FRESH_PROCESS,
+            ownProcess = executionStrategy == ShellExecutionStrategy.FRESH_PROCESS ||
+                extraBindMounts.isNotEmpty() || outputLimitChars > 0,
         )
         var guardNote: String? = null
         val result = try {
-            executeGuarded(sessionId, command, timeout, lineCallback, fsSessionId, stopEpoch, extraEnv)
+            executeGuarded(sessionId, command, timeout, lineCallback, fsSessionId, stopEpoch, extraEnv, extraBindMounts, outputLimitChars)
         } finally {
             guardNote = com.openminis.app.fileguard.FileGuardWiring.commandDidEnd(guardCommand)
         }
@@ -330,6 +346,8 @@ object ExecutionCoordinator {
         fsSessionId: String?,
         stopEpoch: Long?,
         extraEnv: Map<String, String> = emptyMap(),
+        extraBindMounts: Map<String, String> = emptyMap(),
+        outputLimitChars: Long = 0,
     ): CommandResult {
         val epoch = stopEpoch ?: stopEpoch(sessionId)
         if (stoppedSince(sessionId, epoch)) return notStarted(sessionId, "before it was queued")
@@ -422,8 +440,10 @@ object ExecutionCoordinator {
                     ) {
                         if (stoppedSince(sessionId, epoch)) {
                             CommandResult(output = NOT_STARTED_OUTPUT, exitCode = FreshProcessShell.CANCELLED_EXIT, durationMs = 0L)
-                        } else if (executionStrategy == ShellExecutionStrategy.FRESH_PROCESS) {
-                            executeFresh(sessionId, command, timeout, lineCallback, fsSessionId, epoch, spawned, extraEnv)
+                        } else if (executionStrategy == ShellExecutionStrategy.FRESH_PROCESS ||
+                            extraBindMounts.isNotEmpty() || outputLimitChars > 0
+                        ) {
+                            executeFresh(sessionId, command, timeout, lineCallback, fsSessionId, epoch, spawned, extraEnv, extraBindMounts, outputLimitChars)
                         } else {
                             spawned.set(true)
                             executeWarm(sessionId, command, timeout, lineCallback, fsSessionId, extraEnv)

@@ -19186,6 +19186,10 @@ class ChatViewModel(
                 command = command,
                 timeout = timeoutSec * 1000L,
                 extraEnv = vaultInjection.env,
+                // [S-T10] The SSH launcher lives in a per-run private
+                // directory bound in for this invocation only.
+                extraBindMounts = m15Ssh?.bindMounts ?: emptyMap(),
+                outputLimitChars = if (m15Ssh != null) com.openminis.app.agent.ssh.SshRunner.OUTPUT_LIMIT_CHARS else 0,
                 lineCallback = lc@{ rawLine ->
                     // [FIX-261129-04] A shell line is real progress: a long
                     // command that prints keeps the wake lock (throttled inside).
@@ -19263,7 +19267,9 @@ class ChatViewModel(
                 command = if (healed is OnDemandBash.Outcome.Available) wrapForBash(bashScript!!) else bashScript!!
                 result = ExecutionCoordinator.execute(
                     sessionId = dispatchSessionId, command = command, timeout = timeoutSec * 1000L, fsSessionId = fsSessionId,
-                    stopEpoch = stopEpoch, extraEnv = vaultInjection.env)
+                    stopEpoch = stopEpoch, extraEnv = vaultInjection.env,
+                    extraBindMounts = m15Ssh?.bindMounts ?: emptyMap(),
+                    outputLimitChars = if (m15Ssh != null) com.openminis.app.agent.ssh.SshRunner.OUTPUT_LIMIT_CHARS else 0)
             }
             // [T-coding-m15-ssh] Remove the launcher, remember the remote
             // directory, and put a plain explanation in place of ssh's own text

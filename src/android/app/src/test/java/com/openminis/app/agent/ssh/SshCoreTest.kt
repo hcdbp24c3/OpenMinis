@@ -244,7 +244,7 @@ class SshCoreTest {
         val text = SshCommand.launcher(
             SshCommand.Launch(profile(auth = SshHostProfile.AUTH_PASSWORD, key = ""), SshCommand.Mode.TTY, "true", secretFile = "/root/.minis-ssh/s_abc"),
         )
-        assertTrue(text.contains("SSH_ASKPASS='/root/.minis-ssh/askpass'"))
+        assertTrue(text.contains("SSH_ASKPASS='/root/.minis-ssh-private/askpass'"))
         assertTrue(text.contains("SSH_ASKPASS_REQUIRE=force"))
         assertTrue(text.contains("MINIS_SSH_SECRET_FILE='/root/.minis-ssh/s_abc'"))
         assertFalse(text.contains("'BatchMode=yes'"))

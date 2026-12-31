@@ -63,6 +63,22 @@ object SshHostStore {
      * Insert or replace by id. Returns false (and stores nothing) when [p] is
      * not valid, when another host already uses its name, or past the cap.
      */
+    /**
+     * Why [save] would refuse [p], in words for the import report
+     * (S-N6), or null when it would store. Mirrors [save]'s checks.
+     */
+    fun saveError(context: Context, p: SshHostProfile): String? {
+        SshProfileRules.errors(p).firstOrNull()?.let { return it }
+        val current = profiles(context)
+        SshProfileRules.nameConflict(current, p)?.let {
+            return "another host already uses the name \"${it.name}\""
+        }
+        if (current.none { it.id == p.id } && current.size >= SshProfileRules.MAX_PROFILES) {
+            return "at most ${SshProfileRules.MAX_PROFILES} hosts"
+        }
+        return null
+    }
+
     fun save(context: Context, p: SshHostProfile): Boolean {
         if (!SshProfileRules.isValid(p)) return false
         val current = profiles(context)
@@ -89,7 +105,7 @@ object SshHostStore {
                 ) {
                     SshKnownHosts.forget(context, prior.host, prior.port)
                 }
-                SshRunner.refreshKnownHostsProjection(context)
+                SshRunner.purgeLegacySandboxFiles(context)
             }
         }
         bump()
@@ -118,7 +134,7 @@ object SshHostStore {
             clearLastTest(context, p.id)
         }
         SshRunner.invalidateControlMasters(context, affected.ifEmpty { listOf(profile) })
-        SshRunner.refreshKnownHostsProjection(context)
+        SshRunner.purgeLegacySandboxFiles(context)
         bump()
         return affected.map { it.name }
     }
@@ -180,7 +196,7 @@ object SshHostStore {
         PermissionRules.clearSessionGrantsForScopePrefix("ssh:$id:")
         SshRunner.invalidateControlMasters(context, listOf(target))
         SshRunner.deleteKeyFile(context, id)
-        SshRunner.refreshKnownHostsProjection(context)
+        SshRunner.purgeLegacySandboxFiles(context)
         deleteJournals(context, id)
         bump()
         return DeleteResult.Deleted(jobsRemoved, jobIds, grantsRemoved)

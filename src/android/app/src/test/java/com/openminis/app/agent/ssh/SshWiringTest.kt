@@ -87,6 +87,27 @@ class SshWiringTest {
     }
 
     @Test
+    fun `key material is bound in per invocation and never written to the rootfs`() {
+        // Audit S-T10: the private directory is outside the rootfs and the
+        // bind rides with the execution; the rootfs only holds an empty
+        // placeholder, so a local shell cannot read the key.
+        assertTrue(SshCommand.PRIVATE_DIR.startsWith("/root/"))
+        assertTrue(SshCommand.KNOWN_HOSTS_FILE.startsWith(SshCommand.PRIVATE_DIR + "/"))
+        assertTrue(SshCommand.ASKPASS_FILE.startsWith(SshCommand.PRIVATE_DIR + "/"))
+        val runner = ProductionSources.read("agent/ssh/SshRunner.kt")
+        assertTrue(runner.contains("minis-ssh-private"))
+        assertTrue(runner.contains("mapOf(SshCommand.PRIVATE_DIR to run.absolutePath)"))
+        assertTrue(runner.contains("prepared.runDir.deleteRecursively()"))
+        assertFalse(runner.contains("\"key_\" + profile.id"))
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        assertTrue(vm.contains("extraBindMounts = m15Ssh?.bindMounts ?: emptyMap()"))
+        val coordinator = ProductionSources.read("sandbox/ExecutionCoordinator.kt")
+        assertTrue(coordinator.contains("extraBindMounts.isNotEmpty()"))
+        val ui = ProductionSources.read("ui/settings/SshHostsUi.kt")
+        assertTrue(ui.contains("SshRunner.purgeAllPrivate(context)"))
+    }
+
+    @Test
     fun `remote undo relies on the journal's backup naming and states`() {
         val journal = ProductionSources.read("tools/FileJournal.kt")
         assertTrue(journal.contains("File(root, \"\$seq.bak\")"))

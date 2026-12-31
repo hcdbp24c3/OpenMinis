@@ -3323,5 +3323,6 @@
     <string name="ssh_editor_endpoint_changed">The endpoint or user changed: the saved credential is kept and will be sent to the new endpoint. The trusted host key for the old endpoint, approval grants and the last test are reset — Test the host and confirm the new fingerprint before use.</string>
     <string name="ssh_export_orphan_warning">Warning: %1$s jump through a host that no longer exists. They are exported as missing their jump host, not as direct connections, and will be skipped on import until the jump host exists.</string>
     <string name="ssh_import_changes_header">Changes:</string>
+    <string name="ssh_import_and_more">…and %1$d more.</string>
     <string name="ssh_notice_title">SSH hosts</string>
 </resources>

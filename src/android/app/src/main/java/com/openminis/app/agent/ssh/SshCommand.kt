@@ -25,10 +25,24 @@ import java.util.Base64
  */
 object SshCommand {
 
-    /** The app's directory inside the sandbox (guest path). Mode 0700. */
+    /**
+     * The app's directory inside the sandbox (guest path). Mode 0700. Holds
+     * only what may be visible to any guest process: upload/download scratch
+     * files and the ControlMaster sockets.
+     */
     const val SANDBOX_DIR = "/root/.minis-ssh"
-    const val KNOWN_HOSTS_FILE = "$SANDBOX_DIR/known_hosts"
-    const val ASKPASS_FILE = "$SANDBOX_DIR/askpass"
+
+    /**
+     * Guest path of the per-run private directory (audit S-T10). In the
+     * rootfs this is an EMPTY placeholder; the real directory lives outside
+     * the rootfs on the host and is bind-mounted over this path for the ssh
+     * invocation alone, so a local shell (same guest, same fake root) sees
+     * an empty directory and cannot read the key, the one-shot secret, the
+     * launcher or the known_hosts copy, during or after the connection.
+     */
+    const val PRIVATE_DIR = "/root/.minis-ssh-private"
+    const val KNOWN_HOSTS_FILE = "$PRIVATE_DIR/known_hosts"
+    const val ASKPASS_FILE = "$PRIVATE_DIR/askpass"
     const val CONTROL_DIR = "$SANDBOX_DIR/cm"
 
     /** The launcher could not find `ssh` in the sandbox. */

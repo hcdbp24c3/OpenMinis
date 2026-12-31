@@ -38,6 +38,29 @@ import org.json.JSONObject
  */
 object SshConfigImport {
 
+    /** Largest paste accepted (S-N5): a real ~/.ssh/config is far smaller. */
+    const val MAX_IMPORT_CHARS = 256 * 1024
+
+    /** Most host entries read from one paste (the profile cap is 30). */
+    const val MAX_IMPORT_ENTRIES = 128
+
+    /** Lines of changes/warnings the preview renders before "and N more". */
+    const val MAX_PREVIEW_LINES = 20
+
+    /** Why [text] cannot be imported at all, or null when it fits. */
+    fun importSizeError(text: String): String? =
+        if (text.length > MAX_IMPORT_CHARS) {
+            "The pasted text is ${text.length / 1024} KB, over the " +
+                "${MAX_IMPORT_CHARS / 1024} KB import limit. Paste only the Host " +
+                "entries you need."
+        } else {
+            null
+        }
+
+    /** [lines] capped for rendering, plus how many were left out. */
+    fun previewLines(lines: List<String>, cap: Int = MAX_PREVIEW_LINES): Pair<List<String>, Int> =
+        if (lines.size <= cap) lines to 0 else lines.take(cap) to (lines.size - cap)
+
     /** One importable host definition, from either source. */
     data class Entry(
         val name: String,
@@ -176,6 +199,13 @@ object SshConfigImport {
                         if (existing.user != null) seen.add("user")
                         if (existing.identityFileName != null) seen.add("identityfile")
                         if (existing.jumpRef != null) seen.add("proxyjump")
+                    } else if (builders.size >= MAX_IMPORT_ENTRIES) {
+                        warnOnce(
+                            "More than $MAX_IMPORT_ENTRIES hosts in the paste: only the first " +
+                                "$MAX_IMPORT_ENTRIES are read. Import the rest in a second paste.",
+                        )
+                        // Swallow this block's options without registering it.
+                        current = Builder(usable[0])
                     } else {
                         val builder = Builder(usable[0])
                         builders[key] = builder
@@ -321,7 +351,13 @@ object SshConfigImport {
         }
         val out = ArrayList<Entry>()
         val warnings = ArrayList<String>()
-        for (i in 0 until arr.length()) {
+        if (arr.length() > MAX_IMPORT_ENTRIES) {
+            warnings.add(
+                "More than $MAX_IMPORT_ENTRIES hosts in the paste: only the first " +
+                    "$MAX_IMPORT_ENTRIES are read. Import the rest in a second paste.",
+            )
+        }
+        for (i in 0 until minOf(arr.length(), MAX_IMPORT_ENTRIES)) {
             val o = arr.optJSONObject(i) ?: continue
             val name = o.optString("name", "")
             val jumpMissing = o.optBoolean("jumpMissing", false)
@@ -444,6 +480,15 @@ object SshConfigImport {
             }
             val jumpNote = entry.jumpNote.ifEmpty {
                 if (entry.jumpSpecified) "" else prior?.jumpNote ?: ""
+            }
+            if (prior != null && !entry.jumpSpecified && prior.jumpHostId.isNotEmpty()) {
+                val keptName = existing.firstOrNull { it.id == prior.jumpHostId }?.name
+                warnings.add(
+                    "\"$name\": the import does not mention ProxyJump, so its saved jump host " +
+                        (keptName?.let { "\"$it\" " } ?: "") +
+                        "is kept — it will not connect directly. Add \"ProxyJump none\" to the " +
+                        "import, or clear the jump host in Settings, to remove it.",
+                )
             }
             val profile = SshHostProfile(
                 id = prior?.id ?: newId(),
