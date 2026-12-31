@@ -231,7 +231,6 @@ import com.openminis.app.ui.chat.chatGlass
 import com.openminis.app.ui.chat.rememberChatBackdrop
 import com.openminis.app.ui.theme.ChatColors
 import com.openminis.app.ui.theme.DesignD
-import com.openminis.app.ui.theme.minisFabColor
 import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.data.repository.ProviderRepository
 import kotlin.math.roundToInt
@@ -2447,7 +2446,7 @@ private fun DualFabRow(
                     // group menu and drag-to-swap are unchanged.
                     .height(56.dp)
                     .then(if (isSearchActive) Modifier.size(56.dp) else Modifier)
-                    .background(minisFabColor(), DesignD.PillShape)
+                    .background(MaterialTheme.colorScheme.primary, DesignD.PillShape)
                     // Clip BEFORE combinedClickable so the ripple takes the
                     // pill shape (see the old circular FAB note).
                     .clip(DesignD.PillShape)
@@ -2470,7 +2469,7 @@ private fun DualFabRow(
                     Icon(
                         Icons.Outlined.AddComment,
                         contentDescription = newChatLabel,
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(22.dp),
                     )
                     if (!isSearchActive) {
@@ -2478,7 +2477,7 @@ private fun DualFabRow(
                             text = newChatLabel,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onPrimary,
                             maxLines = 1,
                         )
                     }
@@ -3280,7 +3279,7 @@ private fun Modifier.folderSurface(
 ): Modifier = drawWithContent {
     // [T-android-design-d] Grouped radius 28 (was 16): folder containers
     // and date buckets share the one connected-group outline.
-    val r = DesignD.GroupedRadius.toPx()
+    val r = minOf(DesignD.GroupedRadius.toPx(), size.height / 2f) // clamp: short BOTTOM rows (show-more) are 40-44dp, under 2x28
     val w = size.width
     val h = size.height
     val cr = CornerRadius(r, r)
@@ -4112,12 +4111,12 @@ private fun SessionRow(
             modifier = Modifier.size(44.dp),
         ) {
             // [T-android-design-d] Squircle tonal avatar with the title's
-            // initial (mockup D), colour deterministic from the title so a
-            // chat keeps its identity colour; falls back to the session id
-            // while untitled. The category icon still drives the spinning
-            // ring colour below.
-            val (avatarContainer, avatarContent) = remember(session.title, session.id) {
-                DesignD.avatarColors(session.title?.takeIf { it.isNotBlank() } ?: session.id)
+            // initial (mockup D). Colour seeds from the session id, not
+            // the title: auto-titles and renames must not repaint the
+            // avatar, and same-title chats still differ. The category
+            // icon still drives the spinning ring colour below.
+            val (avatarContainer, avatarContent) = remember(session.id) {
+                DesignD.avatarColors(session.id)
             }
             Box(
                 modifier = Modifier

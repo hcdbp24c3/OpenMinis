@@ -41,12 +41,14 @@ import com.openminis.app.agent.BuildTest
 import com.openminis.app.agent.GoalLoop
 import androidx.compose.ui.res.stringResource
 import com.openminis.app.R
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.luminance
 import com.openminis.app.ui.theme.DesignD
 
 internal val PlanAccent = Color(0xFF8E7CF0)
 internal val ChangesAccent = Color(0xFF34C759)
 internal val PresetAccent = Color(0xFF8E8E93)
-internal val FullAccessAccent = Color(0xFF2E9E4F) // [T-android-design-d] green tonal, as in mockup D
+internal val FullAccessAccent = Color(0xFFFF9F0A) // orange: the most dangerous preset must not read as safe/running green
 
 /**
  * [T-coding-m3] The coding rows above the composer: the plan-mode chip and the
@@ -246,7 +248,11 @@ internal fun SessionCodingBar(
 @Composable
 private fun CodingChip(text: String, accent: Color, onClick: () -> Unit) {
     // [T-android-design-d] Tonal pill chip: filled container, no outline.
+    // Light theme: accent text on its own 22% tint was 1.86-2.69:1, so
+    // darken the text toward black there; dark theme keeps the accent.
     val shape = DesignD.PillShape
+    val textColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) accent
+        else androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.45f)
     Text(
         text = text,
         modifier = Modifier
@@ -254,7 +260,7 @@ private fun CodingChip(text: String, accent: Color, onClick: () -> Unit) {
             .background(accent.copy(alpha = 0.22f))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
-        color = accent,
+        color = textColor,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         maxLines = 1,

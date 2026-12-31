@@ -41,7 +41,7 @@ private val CHAT_GROUP_LINE = 14.sp
 private val CHAT_MODEL_LINE = 13.sp
 
 /** What the bar holds besides the three rows: the title column's padding and the bar's own room. */
-internal val CHAT_TITLE_BAR_EXTRA = 14.dp
+internal val CHAT_TITLE_BAR_EXTRA = 18.dp // +4: model chip had ~1dp slack, large font scale clipped its pill
 
 /**
  * An ascender and a descender in the system's primary font (MiSans on HyperOS,
