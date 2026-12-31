@@ -619,6 +619,18 @@ object PermissionRules {
         }
     }
 
+    /**
+     * Drop every session remember whose scope starts with [scopePrefix]
+     * (SSH scopes are `ssh:<profileId>:<dir>`), across all conversations.
+     * Used when a host's endpoint changes or it is deleted (audit S-C3).
+     */
+    fun clearSessionGrantsForScopePrefix(scopePrefix: String) {
+        _sessionGrants.value = _sessionGrants.value.filterKeys { key ->
+            val scope = key.substringAfter("\u0000", "")
+            !scope.startsWith(scopePrefix)
+        }
+    }
+
     fun clearSessionGrants(sessionId: String) {
         _sessionGrants.value = _sessionGrants.value.filterKeys {
             it != sessionId && !it.startsWith(sessionId + "\u0000")

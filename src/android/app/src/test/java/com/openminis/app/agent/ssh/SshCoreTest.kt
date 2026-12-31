@@ -175,11 +175,15 @@ class SshCoreTest {
     @Test
     fun `a shell script sets up the terminal then changes directory then runs the command untouched`() {
         val s = SshCommand.shellScript("/srv/it's here", "make test")
-        val cd = s.indexOf("cd '/srv/it'\\''s here' || exit 97\n")
+        val cd = s.indexOf("cd -- '/srv/it'\\''s here' || exit 97\n")
         assertTrue(cd > 0)
         assertTrue(s.indexOf("TERM=dumb") in 0 until cd)
         assertTrue(s.endsWith("\nmake test"))
         assertFalse(SshCommand.shellScript(null, "make test").contains("cd "))
+        // ~/… expands against the remote home, never quoted literally.
+        assertTrue(SshCommand.shellScript("~/work", "pwd").contains("cd -- \"\$HOME\"/'work' || exit 97"))
+        assertTrue(SshCommand.shellScript("~", "pwd").contains("cd -- \"\$HOME\" || exit 97"))
+        assertFalse(SshCommand.shellScript("~/work", "pwd").contains("'~/work'"))
     }
 
     @Test

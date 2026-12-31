@@ -1,6 +1,8 @@
 package com.openminis.app.agent.ssh
 
 import android.content.Context
+import com.openminis.app.agent.PermissionRules
+import com.openminis.app.agent.ShellGrants
 import com.openminis.app.data.gitvault.GitVault
 import com.openminis.app.data.gitvault.GitVaultEntry
 import com.openminis.app.data.gitvault.GitVaultKind
@@ -65,11 +67,60 @@ object SshHostStore {
         if (!SshProfileRules.isValid(p)) return false
         val current = profiles(context)
         if (SshProfileRules.nameConflict(current, p) != null) return false
-        val next = if (current.any { it.id == p.id }) current.map { if (it.id == p.id) p else it } else current + p
+        val prior = current.firstOrNull { it.id == p.id }
+        val next = if (prior != null) current.map { if (it.id == p.id) p else it } else current + p
         if (next.size > SshProfileRules.MAX_PROFILES) return false
         prefs(context).edit().putString(KEY_PROFILES, SshProfileRules.encode(next)).apply()
+        if (prior != null) {
+            val endpointChanged = prior.host != p.host || prior.port != p.port || prior.user != p.user
+            val loginChanged = prior.auth != p.auth || prior.vaultKeyId != p.vaultKeyId
+            if (endpointChanged || loginChanged || prior.jumpHostId != p.jumpHostId) {
+                // Trust and approvals were given for the OLD endpoint/login:
+                // they do not carry to the new one (audit S-C3/S-C5). The
+                // saved credential itself is kept — the import preview /
+                // editor warns that it will be sent to the new endpoint.
+                ShellGrants.clearForKeyPrefix(context, "ssh:" + p.id + ":")
+                PermissionRules.clearSessionGrantsForScopePrefix("ssh:" + p.id + ":")
+                clearLastTest(context, p.id)
+                SshRunner.invalidateControlMasters(context, listOf(prior, p))
+                if (endpointChanged && next.none {
+                        it.id != p.id && it.host.equals(prior.host, ignoreCase = true) && it.port == prior.port
+                    }
+                ) {
+                    SshKnownHosts.forget(context, prior.host, prior.port)
+                }
+                SshRunner.refreshKnownHostsProjection(context)
+            }
+        }
         bump()
         return true
+    }
+
+    /** Drop the persisted last-test snapshot of one host. */
+    fun clearLastTest(context: Context, id: String) {
+        prefs(context).edit().remove(lastTestKey(id)).apply()
+    }
+
+    /**
+     * Forget the pinned key for [profile]'s endpoint. Pins are per
+     * host:port, so every profile sharing the endpoint loses trust,
+     * grants and its last test; pooled connections are terminated
+     * (audit S-C5/S-T8). Returns the affected profile names.
+     */
+    fun forgetHostKey(context: Context, profile: SshHostProfile): List<String> {
+        val affected = profiles(context).filter {
+            it.host.equals(profile.host, ignoreCase = true) && it.port == profile.port
+        }
+        SshKnownHosts.forget(context, profile.host, profile.port)
+        for (p in affected) {
+            ShellGrants.clearForKeyPrefix(context, "ssh:" + p.id + ":")
+            PermissionRules.clearSessionGrantsForScopePrefix("ssh:" + p.id + ":")
+            clearLastTest(context, p.id)
+        }
+        SshRunner.invalidateControlMasters(context, affected.ifEmpty { listOf(profile) })
+        SshRunner.refreshKnownHostsProjection(context)
+        bump()
+        return affected.map { it.name }
     }
 
     // --------------------------------------------------------------- delete
@@ -93,7 +144,13 @@ object SshHostStore {
     }
 
     sealed class DeleteResult {
-        data class Deleted(val jobRecordsRemoved: Int) : DeleteResult()
+        data class Deleted(
+            val jobRecordsRemoved: Int,
+            /** Job ids whose records were removed (remote dirs may remain). */
+            val jobIds: List<String> = emptyList(),
+            /** Approval-grant keys removed for this host. */
+            val grantKeysRemoved: Int = 0,
+        ) : DeleteResult()
         data class Blocked(val dependents: List<String>) : DeleteResult()
         object NotFound : DeleteResult()
     }
@@ -112,12 +169,21 @@ object SshHostStore {
         // Conversations on this host go back to the local sandbox, and their
         // remembered remote directories for it are dropped.
         SshEnvironment.forgetProfile(context, id)
+        val jobIds = SshJobs.forHost(context, id).map { it.id }
         val jobsRemoved = SshJobs.removeForHost(context, id)
         if (!plan.pinStillUsed) SshKnownHosts.forget(context, target.host, target.port)
+        // Grants, session remembers, pooled connections and the sandbox
+        // known_hosts projection go too (audit S-T5/S-C5). Remote job
+        // directories are the caller's best-effort step before delete;
+        // whatever remains is reported from [jobIds], never hidden.
+        val grantsRemoved = ShellGrants.clearForKeyPrefix(context, "ssh:$id:")
+        PermissionRules.clearSessionGrantsForScopePrefix("ssh:$id:")
+        SshRunner.invalidateControlMasters(context, listOf(target))
         SshRunner.deleteKeyFile(context, id)
+        SshRunner.refreshKnownHostsProjection(context)
         deleteJournals(context, id)
         bump()
-        return DeleteResult.Deleted(jobsRemoved)
+        return DeleteResult.Deleted(jobsRemoved, jobIds, grantsRemoved)
     }
 
     /** Undo journals of every conversation on this host (cacheDir/file_journal_ssh, suffix __id). */
@@ -155,6 +221,10 @@ object SshHostStore {
 
     fun setReuseConnections(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_REUSE, enabled).apply()
+        if (!enabled) {
+            // Turning reuse off ends the pooled connections it created.
+            SshRunner.invalidateControlMasters(context, profiles(context))
+        }
         bump()
     }
 

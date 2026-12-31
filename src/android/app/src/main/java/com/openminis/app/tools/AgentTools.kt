@@ -143,7 +143,10 @@ object AgentTools {
             add(VaultTools.listDefinition())
             add(VaultTools.requestDefinition())
         }
-        if (sshEnabled) addAll(com.openminis.app.agent.ssh.SshAgentTools.definitions())
+        // SSH tools are never offered to a sub agent (audit S-C1): a helper
+        // gets no host list and cannot exec or touch detached jobs; the
+        // dispatcher in SshAgentTools refuses them as well.
+        if (sshEnabled && !isHelper) addAll(com.openminis.app.agent.ssh.SshAgentTools.definitions())
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
 

@@ -107,7 +107,16 @@ object SshCommand {
      */
     fun shellScript(dir: String?, command: String): String = buildString {
         append(TTY_PREAMBLE)
-        if (!dir.isNullOrEmpty()) append("cd ").append(q(dir)).append(" || exit ").append(EXIT_CD_FAILED).append('\n')
+        if (!dir.isNullOrEmpty()) {
+            // `~` / `~/…` must expand against the REMOTE home: a quoted
+            // '~/work' never expands (audit S-N1).
+            when {
+                dir == "~" -> append("cd -- \"\$HOME\"")
+                dir.startsWith("~/") -> append("cd -- \"\$HOME\"/").append(q(dir.substring(2)))
+                else -> append("cd -- ").append(q(dir))
+            }
+            append(" || exit ").append(EXIT_CD_FAILED).append('\n')
+        }
         append(command)
     }
 
@@ -330,8 +339,24 @@ object SshCommand {
      */
     fun scrub(text: String, profile: SshHostProfile): String {
         if (profile.host.length < 4 || text.isEmpty()) return text
-        return text.replace(profile.host, "[" + profile.name + "]", ignoreCase = true)
+        return text.replace(profile.host, "[" + SshHostResolver.displayName(profile) + "]", ignoreCase = true)
     }
+
+    /**
+     * Local sandbox command that terminates the pooled ControlMaster for
+     * [profile] (`ssh -O exit`), or null-shaped no-op text when ssh is
+     * missing. The control path hash covers host/port/user, so those are
+     * the only profile fields that matter; no credential is offered and no
+     * new connection is opened (`-O exit` only talks to the socket).
+     * Audit S-C5: a pooled connection must not survive an endpoint edit,
+     * a delete, a forgotten key or a fresh trust decision.
+     */
+    fun controlExitCommand(profile: SshHostProfile): String =
+        "command -v ssh >/dev/null 2>&1 || exit 0; " +
+            "ssh -F /dev/null -o ControlPath=" + q("$CONTROL_DIR/%C") +
+            " -o BatchMode=yes -p " + profile.port +
+            " -l " + q(profile.user) +
+            " -O exit -- " + q(profile.host) + " </dev/null >/dev/null 2>&1; exit 0"
 
     /** Lines of a `-tt` session can still end in CR when `stty` was not available. */
     fun stripCarriageReturns(text: String): String =

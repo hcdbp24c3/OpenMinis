@@ -339,6 +339,33 @@ object ShellGrants {
             emptyList()
         }
 
+    /**
+     * Drop every grant stored under a key starting with [prefix] (the SSH
+     * grant keys are `ssh:<profileId>:<dir>`). Used when a host's endpoint
+     * changes or it is deleted: a grant approved for one machine must not
+     * silently cover another (audit S-C3/S-T5). Returns how many project
+     * keys were removed.
+     */
+    fun clearForKeyPrefix(context: Context, prefix: String): Int {
+        return try {
+            val editor = prefs(context).edit()
+            var removed = 0
+            for (key in prefs(context).all.keys) {
+                if (key.startsWith(prefix)) {
+                    editor.remove(key)
+                    removed++
+                }
+            }
+            if (removed > 0) {
+                editor.apply()
+                _version.value = _version.value + 1
+            }
+            removed
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     fun clearAll(context: Context) {
         try {
             prefs(context).edit().clear().apply()

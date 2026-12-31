@@ -34,6 +34,13 @@ data class SshHostProfile(
      * or bypassed.
      */
     val jumpHostId: String = "",
+    /**
+     * What an import could not fully represent about the jump topology
+     * (e.g. a multi-hop ProxyJump where only the last hop is recorded),
+     * shown in Settings so the information is not silently lost (audit
+     * S-T7). Empty for a plain direct or single-hop host.
+     */
+    val jumpNote: String = "",
 ) {
     companion object {
         const val AUTH_KEY = "key"
@@ -68,7 +75,20 @@ object SshProfileRules {
         host.contains("://") || host.contains('/') -> "Enter only the host name, without ssh:// or a path."
         host.contains('@') -> "Enter only the host name; the user goes in its own field."
         !HOST_REGEX.matches(host) -> "The host may contain only letters, digits, dots, dashes and colons."
+        // A colon only makes sense inside an IPv6 literal; "host:22" in
+        // this field would otherwise fail late inside ssh (audit S-N8).
+        host.contains(':') && !isIpv6Literal(host) ->
+            "Enter only the host name; the port goes in its own field."
         else -> null
+    }
+
+    /** Loose IPv6 shape: hex groups, dots (v4 tail) and at least two colons. */
+    fun isIpv6Literal(host: String): Boolean {
+        if (host.count { it == ':' } < 2) return false
+        if (host.startsWith(":") && !host.startsWith("::")) return false
+        if (host.endsWith(":") && !host.endsWith("::")) return false
+        if (host.contains(":::")) return false
+        return host.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
     }
 
     fun userError(user: String): String? = when {
@@ -81,10 +101,25 @@ object SshProfileRules {
     fun portError(port: Int): String? =
         if (port in 1..65535) null else "The port must be between 1 and 65535."
 
+    /**
+     * True for a character that can spoof a name/label in a dialog, a tool
+     * result or a log: C0/C1 controls (tab included), DEL, bidi overrides
+     * and isolates, zero-width and BOM marks (audit S-N7).
+     */
+    fun isSpoofingChar(c: Char): Boolean =
+        c.code < 0x20 || c.code in 0x7f..0x9f ||
+            c.code in 0x202a..0x202e || c.code in 0x2066..0x2069 ||
+            c == '\u200e' || c == '\u200f' || c == '\ufeff' || c == '\u00ad'
+
+    /** [text] with spoofing characters removed and whitespace collapsed. */
+    fun cleanDisplayText(text: String): String =
+        text.filter { !isSpoofingChar(it) }.replace(Regex("\\s+"), " ").trim()
+
     fun nameError(name: String): String? = when {
         name.isBlank() -> "Give the host a name."
         name.length > NAME_MAX -> "The name is too long (maximum $NAME_MAX characters)."
-        name.any { it == '\n' || it == '\r' || it == '\u0000' || it == '"' } -> "The name must be one line without quotes."
+        name.any { it == '"' || isSpoofingChar(it) } ->
+            "The name must be one line without quotes or control characters."
         else -> null
     }
 
@@ -97,7 +132,7 @@ object SshProfileRules {
         dir.isEmpty() -> null
         !dir.startsWith("/") -> "The directory must be an absolute path on the host (starting with /)."
         dir.length > DIR_MAX -> "The directory path is too long."
-        dir.any { it == '\n' || it == '\r' || it == '\u0000' } -> "The directory must be a single-line path."
+        dir.any { isSpoofingChar(it) } -> "The directory must be a single-line path."
         dir.split('/').any { it == ".." } -> "The directory must not contain '..' segments."
         else -> null
     }
@@ -124,6 +159,9 @@ object SshProfileRules {
             else -> out.add("Choose how to log in: key or password.")
         }
         dirError(p.defaultDir)?.let { out.add(it) }
+        if (p.jumpNote.length > 300 || p.jumpNote.any { isSpoofingChar(it) }) {
+            out.add("Internal error: bad jump note.")
+        }
         if (p.jumpHostId.isNotEmpty()) {
             if (!ID_REGEX.matches(p.jumpHostId)) out.add("Internal error: bad jump host id.")
             if (p.jumpHostId == p.id) out.add("A host cannot be its own jump host.")
@@ -162,11 +200,14 @@ object SshProfileRules {
         .put("vaultKeyId", p.vaultKeyId)
         .put("defaultDir", p.defaultDir)
         .put("jumpHostId", p.jumpHostId)
+        .put("jumpNote", p.jumpNote)
 
     fun fromJson(o: JSONObject): SshHostProfile? {
         val p = SshHostProfile(
             id = o.optString("id", ""),
-            name = o.optString("name", ""),
+            // A legacy name with control/bidi characters is cleaned, not
+            // dropped with the whole host (audit S-N7).
+            name = cleanDisplayText(o.optString("name", "")),
             host = o.optString("host", ""),
             port = o.optInt("port", 22),
             user = o.optString("user", ""),
@@ -174,6 +215,7 @@ object SshProfileRules {
             vaultKeyId = o.optString("vaultKeyId", ""),
             defaultDir = o.optString("defaultDir", ""),
             jumpHostId = o.optString("jumpHostId", ""),
+            jumpNote = cleanDisplayText(o.optString("jumpNote", "")).take(300),
         )
         // A stored profile that no longer passes the rules is dropped, never repaired:
         // its fields go into a shell script.
