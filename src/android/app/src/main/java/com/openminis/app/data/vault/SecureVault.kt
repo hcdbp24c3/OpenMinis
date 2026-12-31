@@ -88,8 +88,8 @@ data class VaultEntry(
     /**
      * Where this credential may be sent. Either an origin binding
      * ("https://api.example.com", "https://api.example.com:8443",
-     * "https://*.example.com" — scheme + host + port all pinned) or a
-     * legacy host-only binding ("api.example.com", "*.example.com" —
+     * "https://<star>.example.com" — scheme + host + port all pinned) or a
+     * legacy host-only binding ("api.example.com", "<star>.example.com" —
      * host pinned, any scheme/port, as stored by older versions).
      * Empty = not bound. A bound entry is refused for web_fetch anywhere
      * else. Pre-bind an origin when creating the entry to pin it before
