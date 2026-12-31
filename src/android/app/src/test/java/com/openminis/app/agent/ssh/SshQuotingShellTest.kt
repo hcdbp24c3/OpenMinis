@@ -12,9 +12,10 @@ import org.junit.Test
 
 /**
  * [T-coding-m15-ssh] Runs the generated launcher through a real `/bin/sh` with a
- * stand-in `ssh` that does what sshd does with the command line it receives
- * (hands it to a shell). No network and no real ssh is involved; the test is
- * skipped where `/bin/sh` or `base64` is missing.
+ * stand-in `ssh` that does what OpenSSH + sshd do with the generated
+ * config: read its RemoteCommand (percent-unescaped) and hand it to a
+ * shell. No network and no real ssh is involved; the test is skipped
+ * where `/bin/sh` or `base64` is missing.
  */
 class SshQuotingShellTest {
 
@@ -34,12 +35,16 @@ class SshQuotingShellTest {
         bin = File(dir, "bin").apply { mkdirs() }
         argLog = File(dir, "args.log")
         val fake = File(bin, "ssh")
-        // The last argument is the remote command line; sshd runs it with the user's shell.
+        // The remote line is the config's RemoteCommand; sshd runs it
+        // with the user's shell. %% in the config is one literal %.
         fake.writeText(
             "#!/bin/sh\n" +
                 "printf '%s\\n' \"\$@\" > '" + argLog.absolutePath + "'\n" +
-                "for a in \"\$@\"; do last=\$a; done\n" +
-                "exec /bin/sh -c \"\$last\"\n",
+                "cfg=; prev=\n" +
+                "for a in \"\$@\"; do [ \"\$prev\" = -F ] && cfg=\$a; prev=\$a; done\n" +
+                "remote=\$(sed -n 's/^  RemoteCommand //p' \"\$cfg\" | head -n 1 | sed 's/%%/%/g')\n" +
+                "[ -n \"\$remote\" ] || exit 255\n" +
+                "exec /bin/sh -c \"\$remote\"\n",
         )
         fake.setExecutable(true)
     }
@@ -51,7 +56,9 @@ class SshQuotingShellTest {
 
     private fun run(launch: SshCommand.Launch, withSsh: Boolean = true): Run {
         val script = File(dir, "launcher-" + System.nanoTime() + ".sh")
-        script.writeText(SshCommand.launcher(launch))
+        val config = File(dir, "config-" + System.nanoTime() + ".conf")
+        config.writeText(SshCommand.configText(launch))
+        script.writeText(SshCommand.launcher(launch.copy(configFile = config.absolutePath)))
         val pb = ProcessBuilder("/bin/sh", script.absolutePath).redirectErrorStream(true).directory(dir)
         val env = pb.environment()
         env["PATH"] = if (withSsh) bin.absolutePath + ":/usr/bin:/bin" else File(dir, "empty").absolutePath
@@ -108,20 +115,22 @@ class SshQuotingShellTest {
     }
 
     @Test
-    fun `ssh receives strict host key options the port the user and the host after the double dash`() {
+    fun `ssh receives only the config and the per run alias`() {
         shell(null, "true")
         val args = argLog.readLines()
-        assertTrue(args.contains("StrictHostKeyChecking=yes"))
-        assertFalse(args.any { it == "StrictHostKeyChecking=no" || it == "StrictHostKeyChecking=accept-new" })
-        assertEquals("2222", args[args.indexOf("-p") + 1])
-        assertEquals("user", args[args.indexOf("-l") + 1])
+        // No endpoint, user, port or command on the command line
+        // (audit 49182 TB-2): the config carries all of it.
+        assertFalse(args.contains("example.com"))
+        assertFalse(args.contains("2222"))
+        assertFalse(args.contains("user"))
+        assertFalse(args.any { it.startsWith("sh -c '") })
+        assertTrue(args.contains("-F"))
         val dd = args.indexOf("--")
         assertTrue(dd > 0)
-        assertEquals("example.com", args[dd + 1])
         assertEquals("-tt", args[dd - 1])
-        // Exactly one argument after the host: the whole remote line.
-        assertEquals(dd + 3, args.size)
-        assertTrue(args[dd + 2].startsWith("sh -c '"))
+        // Exactly one argument after the double dash: the alias.
+        assertEquals(dd + 2, args.size)
+        assertTrue(args[dd + 1].startsWith("minis-ssh-"))
     }
 
     @Test

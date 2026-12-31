@@ -15,6 +15,14 @@ import com.openminis.app.sandbox.SeccompFallbackPolicy.ProbeVerdict
  * They share ONE re-run: whichever comes first spends it, so the command runs
  * at most twice. The probe is a separate, fixed command; it never re-runs the
  * user's command.
+ *
+ * A command that must never run twice passes `allowRerun = false` to
+ * [run]: the SSH launcher is the case (audit 49182 TB-4) - its askpass
+ * secret is one-shot, so a re-run after a signal death that came after
+ * authentication either fails auth on the consumed secret or, worse,
+ * runs the remote command a second time. The compatibility-mode
+ * switch is still recorded for later commands; only this command is
+ * not re-run, because nothing here can prove it had not dispatched.
  */
 internal class ProotRetryFlow(
     private val compat: Compat,
@@ -49,6 +57,7 @@ internal class ProotRetryFlow(
     suspend fun run(
         command: String,
         why: String,
+        allowRerun: Boolean = true,
         attempt: suspend (Boolean) -> Run,
         probe: suspend (Boolean) -> Run,
         switchNote: (rerun: Boolean) -> String,
@@ -57,8 +66,8 @@ internal class ProotRetryFlow(
     ): Outcome {
         val compatAtStart = compat.useNoSeccomp
         // Starting in compatibility mode already spent the one switch the
-        // signal path could make.
-        var rerunSpent = compatAtStart
+        // signal path could make. A no-rerun command starts spent too.
+        var rerunSpent = compatAtStart || !allowRerun
         var runs = 1
         var r = attempt(compatAtStart)
 

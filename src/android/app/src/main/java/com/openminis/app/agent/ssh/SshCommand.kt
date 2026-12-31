@@ -10,10 +10,14 @@ import java.util.Base64
  *
  * The layers, outermost first:
  *
- *  1. the app writes a LAUNCHER file into the sandbox and runs `sh <file>`.
- *     The launcher is built here from validated profile fields and
- *     single-quoted values only;
- *  2. the launcher `exec`s `ssh … -- <host> '<remote line>'`;
+ *  1. the app writes a LAUNCHER file and a generated OpenSSH CONFIG into
+ *     the per-run private directory and runs `sh <launcher>`. The launcher
+ *     is built here from validated profile fields and single-quoted
+ *     values only, and names neither the endpoint nor the command;
+ *  2. the launcher `exec`s `ssh -F <config> … -- <per-run alias>`; the
+ *     config carries the endpoint, the auth, the ProxyJump links and the
+ *     remote line as its RemoteCommand, so none of them is an argument
+ *     a parallel local shell could read from /proc (audit 49182 TB-2);
  *  3. the remote line is `sh -c '<fixed bootstrap>' minis <base64>`. The host's
  *     login shell (bash, zsh, fish, …) therefore only ever sees a fixed string
  *     and base64 characters;
@@ -180,8 +184,22 @@ object SshCommand {
         val reuse: Boolean = false,
         /** The full jump chain, outermost first. Empty = direct [profile]. */
         val hops: List<HopLaunch> = emptyList(),
-        /** Guest path of the generated OpenSSH config; required when [hops] has a jump. */
+        /**
+         * Guest path of the generated OpenSSH config. Always set by the
+         * runner, direct hosts included: the config carries the endpoint,
+         * the auth and the RemoteCommand, so the ssh command line itself
+         * holds only a per-run alias - no address, no user, no base64
+         * command for a parallel local shell to read out of /proc
+         * (audit 49182 TB-2). Null only in tests that do not run ssh;
+         * the launcher then points at /dev/null and fails closed.
+         */
         val configFile: String? = null,
+        /**
+         * Random per-run token naming this run's config aliases
+         * ([aliasFor]). Validated `[A-Za-z0-9]+` by construction in the
+         * runner; it identifies nothing outside this one connection.
+         */
+        val runToken: String = "run",
         /** Guest control-socket path keyed by the whole chain (see [controlSocketName]). */
         val controlPath: String? = null,
     ) {
@@ -192,16 +210,31 @@ object SshCommand {
         fun isChain(): Boolean = effectiveHops().size > 1
     }
 
-    /** Config alias of a hop. The id is validated `[A-Za-z0-9-]`, so this is config-safe. */
-    fun alias(profile: SshHostProfile): String = "minis-ssh-" + profile.id
+    /**
+     * Config alias of hop [index] of one run: a random token plus the
+     * hop's position, never the profile id or anything derived from the
+     * endpoint. The alias is what the ssh (and ProxyJump child) command
+     * line carries and what the askpass helper matches its parent
+     * against, so it must be unique per run and per hop - and useless
+     * to anyone reading it out of /proc (audit 49182 TB-2).
+     */
+    fun aliasFor(runToken: String, index: Int): String = "minis-ssh-" + runToken + "-" + index
+
+    /** The alias a launch addresses: its target (last) hop. */
+    fun targetAlias(l: Launch): String = aliasFor(l.runToken, l.effectiveHops().size - 1)
 
     /**
-     * The generated OpenSSH config for a jump chain (dsh-ssh's shape): one
-     * Host block per hop with its own endpoint, user, auth and host-key
-     * policy, linked by ProxyJump to the previous hop. No secret is in the
-     * file; passwords/passphrases ride the askpass manifest. Every value is
-     * from a validated profile field or a path this app generated, so no
-     * quoting is needed (host/user/id charsets exclude whitespace/quotes).
+     * The generated OpenSSH config for one connection (dsh-ssh's shape),
+     * direct hosts included: one Host block per hop with its own
+     * endpoint, user, auth and host-key policy, linked by ProxyJump to
+     * the previous hop, and the remote line as the target block's
+     * RemoteCommand. Keeping all of that in this file (inside the
+     * private run directory) is what keeps the address, the user and
+     * the base64 command out of the ssh command line (audit 49182
+     * TB-2). No secret is in the file; passwords/passphrases ride the
+     * askpass manifest. Every value is from a validated profile field
+     * or a path this app generated, so no quoting is needed
+     * (host/user/id charsets exclude whitespace/quotes).
      *
      * HostKeyAlias is the known_hosts lookup name (`host`, or `[host]:port`),
      * so pins rendered by [SshKnownHosts] match per hop and the password
@@ -217,7 +250,7 @@ object SshCommand {
         for ((index, hop) in hops.withIndex()) {
             val p = hop.profile
             val probeTarget = l.mode == Mode.PROBE && index == hops.size - 1
-            sb.append("Host ").append(alias(p)).append('\n')
+            sb.append("Host ").append(aliasFor(l.runToken, index)).append('\n')
             sb.append("  HostName ").append(p.host).append('\n')
             sb.append("  Port ").append(p.port).append('\n')
             sb.append("  User ").append(p.user).append('\n')
@@ -268,8 +301,18 @@ object SshCommand {
             // only through askpass. Explicit both ways so a global config in
             // the sandbox cannot flip either.
             sb.append("  BatchMode ").append(if (probeTarget || !hop.hasSecret) "yes" else "no").append('\n')
+            if (index == hops.size - 1) {
+                // The remote line lives here, not on the ssh command
+                // line. ssh_config percent-expands RemoteCommand, so a
+                // literal % (the bootstrap's printf %s) is doubled;
+                // verified against OpenSSH 9.6, including -tt, -fN
+                // master creation and -O check/exit, none of which run
+                // or leak it. The line itself is fixed text plus
+                // base64, so it can contain no newline or config break.
+                sb.append("  RemoteCommand ").append(l.remoteLine.replace("%", "%%")).append('\n')
+            }
             if (index > 0) {
-                sb.append("  ProxyJump ").append(alias(hops[index - 1].profile)).append('\n')
+                sb.append("  ProxyJump ").append(aliasFor(l.runToken, index - 1)).append('\n')
             }
             sb.append('\n')
         }
@@ -325,82 +368,34 @@ object SshCommand {
         return "cm_" + digest.digest().joinToString("") { "%02x".format(it) }.take(32)
     }
 
-    /** `-o` options and flags shared by every ssh call of [l], without the destination. */
-    internal fun sshOptions(l: Launch): List<String> {
-        if (l.isChain()) {
-            // Per-hop options live in the generated config; a command-line
-            // -o would apply to the target process only and, first-obtained
-            // winning, could override its block. Control* is added by the
-            // launcher, which is the one place it belongs.
-            return listOf("-F", l.configFile ?: "/dev/null")
-        }
-        val p = l.profile
-        val o = ArrayList<String>()
-        fun opt(v: String) {
-            o.add("-o")
-            o.add(v)
-        }
-        o.add("-F"); o.add("/dev/null")
-        opt("GlobalKnownHostsFile=/dev/null")
-        opt("UserKnownHostsFile=${l.knownHostsFile}")
-        opt("UpdateHostKeys=no")
-        opt("CanonicalizeHostname=no")
-        opt("VerifyHostKeyDNS=no")
-        opt("ConnectTimeout=$CONNECT_TIMEOUT_SEC")
-        opt("ConnectionAttempts=1")
-        opt("LogLevel=ERROR")
-        opt("IdentityAgent=none")
-        opt("ForwardAgent=no")
-        opt("ForwardX11=no")
-        opt("ClearAllForwardings=yes")
-        opt("PermitLocalCommand=no")
-        opt("GSSAPIAuthentication=no")
-        opt("HostbasedAuthentication=no")
-        if (l.mode == Mode.PROBE) {
-            // The ONLY place accept-new is used, and only against a throwaway
-            // file: the key is recorded for the user to review, nothing is trusted.
-            opt("StrictHostKeyChecking=accept-new")
-            opt("BatchMode=yes")
-            opt("PubkeyAuthentication=no")
-            opt("PasswordAuthentication=no")
-            opt("KbdInteractiveAuthentication=no")
-            opt("IdentitiesOnly=yes")
-            opt("IdentityFile=/dev/null")
-        } else {
-            opt("StrictHostKeyChecking=yes")
-            opt("ServerAliveInterval=15")
-            opt("ServerAliveCountMax=4")
-            opt("IdentitiesOnly=yes")
-            if (l.keyFile != null) {
-                opt("IdentityFile=${l.keyFile}")
-                opt("PreferredAuthentications=publickey")
-                opt("PasswordAuthentication=no")
-                opt("KbdInteractiveAuthentication=no")
-            } else {
-                opt("IdentityFile=/dev/null")
-                opt("PubkeyAuthentication=no")
-                opt("PreferredAuthentications=password,keyboard-interactive")
-                opt("NumberOfPasswordPrompts=1")
-            }
-            // Without a secret nothing may prompt; with one, the askpass helper answers.
-            opt(if (l.secretManifest == null) "BatchMode=yes" else "BatchMode=no")
-        }
-        o.add("-p"); o.add(p.port.toString())
-        o.add("-l"); o.add(p.user)
-        return o
-    }
+    /**
+     * The only options on the ssh command line: the generated config.
+     * Everything else - endpoint, user, port, auth, host-key policy,
+     * RemoteCommand - is in that file, so /proc/<pid>/cmdline of the
+     * ssh process (and of each ProxyJump child, which OpenSSH spawns
+     * as `ssh -F <config> -W <next-host>:<port> <jump-alias>`) shows
+     * no address of the target, no user and no command. The one part
+     * OpenSSH itself puts there and this app cannot remove is the
+     * child's `-W <inner-host>:<port>` (audit 49182 TB-2). A missing
+     * config points at /dev/null: the alias resolves nowhere and the
+     * connection fails closed, never direct.
+     */
+    internal fun sshOptions(l: Launch): List<String> = listOf("-F", l.configFile ?: "/dev/null")
 
     private fun joinQuoted(args: List<String>): String = args.joinToString(" ") { q(it) }
 
     /**
      * The launcher script. Its exit status is ssh's, which is the remote
-     * command's (or 255 when ssh itself failed).
+     * command's (or 255 when ssh itself failed). It names no endpoint
+     * and no command: both are in the generated config it points ssh at.
      */
     fun launcher(l: Launch): String {
         val base = joinQuoted(sshOptions(l))
-        // A chain is addressed by its generated-config alias; the config's
-        // ProxyJump links do the rest. A direct host keeps its bare address.
-        val host = q(if (l.isChain()) alias(l.profile) else l.profile.host)
+        // Addressed by its per-run generated-config alias, direct hosts
+        // included; the config's ProxyJump links and RemoteCommand do
+        // the rest, so neither the address nor the command is an
+        // argument here.
+        val host = q(targetAlias(l))
         val sb = StringBuilder()
         sb.append("#!/bin/sh\n")
         sb.append("command -v ssh >/dev/null 2>&1 || { echo ").append(MARK_NO_CLIENT).append("; exit ").append(EXIT_NO_CLIENT).append("; }\n")
@@ -441,7 +436,7 @@ object SshCommand {
         }
         sb.append("exec ssh ").append(base).append(mux)
         sb.append(if (l.mode == Mode.TTY) " -tt" else " -T")
-        sb.append(" -- ").append(host).append(' ').append(q(l.remoteLine))
+        sb.append(" -- ").append(host)
         if (l.stdinFile != null) sb.append(" < ").append(q(l.stdinFile)) else sb.append(" </dev/null")
         if (l.stdoutFile != null) sb.append(" > ").append(q(l.stdoutFile))
         sb.append('\n')
@@ -458,14 +453,21 @@ object SshCommand {
      *     9.6). When /proc is readable and names a manifest alias, only that
      *     hop's secret may be served, whatever the prompt says - this is
      *     what makes server-controlled keyboard-interactive prompts safe;
-     *  2. otherwise the prompt must identify the earliest unserved hop in
-     *     chain order: OpenSSH's own `user@[host]:port's password` prefix,
-     *     or the key-file path in a passphrase prompt. A prompt naming a
-     *     different hop is refused without consuming anything;
-     *  3. a generic prompt (a PAM `Password:`) is served only when the run
-     *     has a single secret, so an outer hop can never elicit an inner
-     *     credential by asking twice. With several secrets and no readable
-     *     /proc, such a hop fails closed instead.
+     *  2. with several secrets and NO manifest alias in the parent
+     *     cmdline - /proc unreadable, or the parent is not the ssh this
+     *     run launched - nothing is served at all. The prompt alone
+     *     cannot be trusted there: a hostile outer hop knows the inner
+     *     endpoint from the ProxyJump channel and can repeat a prompt
+     *     in exactly OpenSSH's `user@[host]:port's password` form, and
+     *     two hops sharing user@host:port make even a genuine prompt
+     *     ambiguous (audit 49182 T-1). A password chain therefore
+     *     needs readable /proc; it fails closed rather than risk
+     *     handing an inner credential to an outer hop;
+     *  3. a single-secret run has nothing to confuse, so it may fall
+     *     back to the prompt: OpenSSH's own prefix, the key-file path
+     *     in a passphrase prompt, or a generic PAM `Password:` prompt.
+     *     A prompt naming a different endpoint is still refused
+     *     without consuming anything.
      *
      * Each secret is served at most once per connection attempt (a `.used`
      * marker; the launcher resets markers when a ControlMaster attempt
@@ -495,14 +497,14 @@ object SshCommand {
             "if [ -n \"\$cmd_alias\" ]; then\n" +
             "  [ -z \"\$cmd_used\" ] || exit 1\n" +
             "  file=\$cmd_file\n" +
-            "elif [ -n \"\$head_alias\" ]; then\n" +
+            "elif [ \"\$total\" = 1 ] && [ -n \"\$head_alias\" ]; then\n" +
             "  if [ \"\$head_kind\" = pass ]; then\n" +
             "    case \"\$prompt\" in *\"\$head_m1\"*) file=\$head_file ;; *) exit 1 ;; esac\n" +
             "  else\n" +
             "    case \"\$prompt\" in\n" +
             "      \"\$head_m1\"*|\"\$head_m2\"*) file=\$head_file ;;\n" +
             "      *\"'s password\"*) exit 1 ;;\n" +
-            "      *) [ \"\$total\" = 1 ] && file=\$head_file || exit 1 ;;\n" +
+            "      *) file=\$head_file ;;\n" +
             "    esac\n" +
             "  fi\n" +
             "fi\n" +
@@ -588,67 +590,145 @@ object SshCommand {
         else -> false
     }
 
+    // Per-run alias in ssh's own messages: minis-ssh-<token>-<hop index>.
+    // No literal braces (ICU).
+    private val ALIAS_PATTERN = Regex("minis-ssh-[A-Za-z0-9]+-([0-9]+)")
+    private val IPV4_PATTERN = Regex("[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+")
+
     /**
      * [text] with the profile's address replaced by its label, so ssh's own
      * messages (which quote the host name) do not hand the address to the model.
+     * A short host (under 4 chars) is replaced only as a whole token, so
+     * ordinary output containing those letters is not mangled.
      */
     fun scrub(text: String, profile: SshHostProfile): String {
         if (text.isEmpty()) return text
-        var out = text
-        // The generated-config alias is not an address, but it is noise the
-        // model should not have to parse; the label says which hop it was.
-        out = out.replace(alias(profile), "[" + SshHostResolver.displayName(profile) + "]")
-        if (profile.host.length < 4) return out
-        return out.replace(profile.host, "[" + SshHostResolver.displayName(profile) + "]", ignoreCase = true)
+        val label = "[" + SshHostResolver.displayName(profile) + "]"
+        return if (profile.host.length >= 4) {
+            text.replace(profile.host, label, ignoreCase = true)
+        } else {
+            replaceWholeToken(text, profile.host, label)
+        }
     }
 
-    /** [scrub] for every hop of a chain, longest address first. */
+    /** [needle] replaced by [label] only where it stands alone (not inside a longer name). */
+    private fun replaceWholeToken(text: String, needle: String, label: String): String {
+        if (needle.isEmpty()) return text
+        val out = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val at = text.indexOf(needle, i, ignoreCase = true)
+            if (at < 0) {
+                out.append(text.substring(i))
+                break
+            }
+            val beforeOk = at == 0 || !isNameChar(text[at - 1])
+            val after = at + needle.length
+            val afterOk = after >= text.length || !isNameChar(text[after])
+            if (beforeOk && afterOk) {
+                out.append(text.substring(i, at)).append(label)
+                i = after
+            } else {
+                out.append(text.substring(i, at + 1))
+                i = at + 1
+            }
+        }
+        return out.toString()
+    }
+
+    private fun isNameChar(c: Char): Boolean = c.isLetterOrDigit() || c == '.' || c == '-' || c == '_'
+
+    /**
+     * [scrub] for every hop of a chain, longest address first, plus the
+     * two things ssh prints that no hop list contains: the per-run alias
+     * (replaced by that hop's label, by its index) and the resolved IP
+     * in ssh's own diagnostic lines (`Connection closed by 203.0.113.7`),
+     * which is not the configured host name. IP addresses in the
+     * command's own output are left alone - only lines that read as
+     * ssh diagnostics are touched (audit 49182 T-6).
+     */
     fun scrub(text: String, hops: List<SshHostProfile>): String {
         var out = text
         for (hop in hops.sortedByDescending { it.host.length }) out = scrub(out, hop)
+        out = ALIAS_PATTERN.replace(out) { m ->
+            val hop = hops.getOrNull(m.groupValues[1].toIntOrNull() ?: -1)
+            if (hop != null) "[" + SshHostResolver.displayName(hop) + "]" else "[SSH]"
+        }
+        if (out.contains('.')) {
+            out = out.lines().joinToString("\n") { line ->
+                if (isSshDiagnostic(line)) IPV4_PATTERN.replace(line, "[SSH]") else line
+            }
+        }
         return out
     }
 
+    private fun isSshDiagnostic(line: String): Boolean {
+        val t = line.trim().lowercase()
+        return t.startsWith("ssh:") || t.startsWith("connection closed by") ||
+            t.startsWith("connection reset by") || t.startsWith("connection to ") ||
+            t.startsWith("kex_exchange_identification") || t.startsWith("ssh_exchange_identification") ||
+            t.startsWith("client_loop:") || t.startsWith("packet_write_wait") ||
+            t.startsWith("received disconnect") || t.startsWith("channel ") ||
+            t.contains("permission denied (") && t.contains("@")
+    }
+
     /**
-     * Which hop ssh's own [output] blames: the hop whose alias or address
-     * appears last (the outermost hop connects first, so the last mention
-     * is the deepest failure). Falls back to the target.
+     * Which hop ssh's own [output] blames: the hop whose address - or
+     * per-run alias, by its index suffix - appears last (the outermost
+     * hop connects first, so the last mention is the deepest failure).
+     * Falls back to the target.
      */
     fun attributeHop(output: String, hops: List<SshHostProfile>): SshHostProfile {
         var best: SshHostProfile? = null
         var bestAt = -1
         for (hop in hops) {
-            for (needle in listOf(alias(hop), hop.host)) {
-                if (needle.length < 4) continue
-                val at = output.lastIndexOf(needle, ignoreCase = true)
-                if (at > bestAt) {
-                    bestAt = at
-                    best = hop
-                }
+            if (hop.host.length < 4) continue
+            val at = output.lastIndexOf(hop.host, ignoreCase = true)
+            if (at > bestAt) {
+                bestAt = at
+                best = hop
+            }
+        }
+        for (m in ALIAS_PATTERN.findAll(output)) {
+            val hop = hops.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: continue
+            if (m.range.first > bestAt) {
+                bestAt = m.range.first
+                best = hop
             }
         }
         return best ?: hops.last()
     }
 
     /**
-     * Local sandbox command that terminates a legacy pooled ControlMaster
-     * for [profile] (`ssh -O exit` against the old `%C` socket), or
-     * null-shaped no-op text when ssh is missing. Current masters live at a
-     * chain-keyed socket ([controlSocketName]) whose name depends on
-     * credential material, so they cannot be addressed here; the caller
-     * deletes every socket file synchronously, which is what makes reuse
-     * impossible - an unaddressable master then only lingers, unreachable,
-     * until its ControlPersist expires. No credential is offered and no
-     * new connection is opened (`-O exit` only talks to the socket).
-     * Audit S-C5: a pooled connection must not survive an endpoint edit,
-     * a delete, a forgotten key or a fresh trust decision.
+     * A timeout for one transport call through [hops] hops: the base
+     * budget plus one connect timeout per extra hop, so a deep chain
+     * over a slow bastion is not cut off mid-handshake (audit 49182
+     * T-2). Direct hosts keep exactly their base budget.
      */
-    fun controlExitCommand(profile: SshHostProfile): String =
-        "command -v ssh >/dev/null 2>&1 || exit 0; " +
-            "ssh -F /dev/null -o ControlPath=" + q("$CONTROL_DIR/%C") +
-            " -o BatchMode=yes -p " + profile.port +
-            " -l " + q(profile.user) +
-            " -O exit -- " + q(profile.host) + " </dev/null >/dev/null 2>&1; exit 0"
+    fun scaledTimeoutMs(baseMs: Long, hops: Int): Long =
+        baseMs + (hops - 1).coerceAtLeast(0) * CONNECT_TIMEOUT_SEC * 1000L
+
+    /**
+     * Local sandbox command that terminates the pooled ControlMaster
+     * listening on the guest socket [socketGuest] (`ssh -O exit`).
+     * The destination argument is a dummy: with an explicit
+     * ControlPath, -O exit/check talk only to that socket and open no
+     * connection, offer no credential and need no config - verified
+     * against OpenSSH 9.6, including through a renamed socket path.
+     * Exit status is ssh's: 0 when the master took the request.
+     * Audit S-C5 / 49182 TB-3: a pooled connection must not survive an
+     * endpoint edit, a delete, a forgotten key, a credential change
+     * or a fresh trust decision.
+     */
+    fun controlExitCommand(socketGuest: String): String = controlCommand(socketGuest, "exit")
+
+    /** Like [controlExitCommand], but only asks whether that master is still alive. */
+    fun controlCheckCommand(socketGuest: String): String = controlCommand(socketGuest, "check")
+
+    private fun controlCommand(socketGuest: String, verb: String): String =
+        "command -v ssh >/dev/null 2>&1 || exit 1; " +
+            "ssh -F /dev/null -o ControlPath=" + q(socketGuest) +
+            " -o BatchMode=yes -O " + verb + " -- minis-control </dev/null >/dev/null 2>&1"
 
     /** Lines of a `-tt` session can still end in CR when `stty` was not available. */
     fun stripCarriageReturns(text: String): String =

@@ -620,7 +620,7 @@ object SshAgentTools {
         )
         SshJobs.add(context, pending)
         val r = try {
-            SshRunner.runScript(context, session, profile, SshJobs.startScript(id, command, cwd), 60_000L)
+            SshRunner.runScript(context, session, profile, SshJobs.startScript(id, command, cwd), SshRunner.scaledTimeout(context, profile, 60_000L))
         } catch (e: kotlinx.coroutines.CancellationException) {
             SshJobs.update(context, pending.copy(status = SshJobs.Status.UNKNOWN))
             throw e
@@ -695,7 +695,7 @@ object SshAgentTools {
         val (job, profile, error) = jobAndHost(context, args, activeSessionId)
         if (job == null || profile == null) return fail(error.orEmpty())
         recheck(context, profile)?.let { return fail(it) }
-        val r = SshRunner.runScript(context, session, profile, SshJobs.probeScript(job.id), 45_000L)
+        val r = SshRunner.runScript(context, session, profile, SshJobs.probeScript(job.id), SshRunner.scaledTimeout(context, profile, 45_000L))
         runFailure(context, profile, r)?.let { return fail(it) }
         val probe = SshJobs.parseProbe(r.output)
         val youngPending = job.status == SshJobs.Status.PENDING &&
@@ -738,7 +738,7 @@ object SshAgentTools {
         if (job == null || profile == null) return fail(error.orEmpty())
         recheck(context, profile)?.let { return fail(it) }
         val lines = args.optInt("lines", 100).coerceIn(1, 2000)
-        val r = SshRunner.runScript(context, session, profile, SshJobs.logsScript(job.id, lines), 45_000L)
+        val r = SshRunner.runScript(context, session, profile, SshJobs.logsScript(job.id, lines), SshRunner.scaledTimeout(context, profile, 45_000L))
         runFailure(context, profile, r)?.let { return fail(it) }
         val body = clean(context, profile, r.output).trimEnd()
         return ok(
@@ -799,7 +799,7 @@ object SshAgentTools {
             destructive = signal == "KILL",
         )?.let { return fail(it) }
         recheck(context, profile)?.let { return fail(it) }
-        val r = SshRunner.runScript(context, session, profile, SshJobs.killScript(job.id, signal), 45_000L)
+        val r = SshRunner.runScript(context, session, profile, SshJobs.killScript(job.id, signal), SshRunner.scaledTimeout(context, profile, 45_000L))
         runFailure(context, profile, r)?.let { return fail(it) }
         return when (val state = SshJobs.parseKillState(r.output)) {
             "killed" -> {
@@ -887,7 +887,7 @@ object SshAgentTools {
                 attempts++
                 val r = SshRunner.runScript(
                     context, session, profile,
-                    SshJobs.removeScript(job.id, force = force), 15_000L,
+                    SshJobs.removeScript(job.id, force = force), SshRunner.scaledTimeout(context, profile, 15_000L),
                 )
                 removed = r.exitCode == 0 && SshJobs.parseKillState(r.output) == "removed"
             }

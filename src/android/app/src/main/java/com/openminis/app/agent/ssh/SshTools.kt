@@ -283,7 +283,8 @@ object SshTools {
     ): Fetched {
         val scratch = SshRunner.scratch(context, ".out") ?: return Fetched(-1, null, 0, SshRunner.NOT_READY)
         val r = SshRunner.runScript(
-            context, session, profile, fetchScript(expr, cap), TRANSFER_TIMEOUT_MS,
+            context, session, profile, fetchScript(expr, cap),
+            SshRunner.scaledTimeout(context, profile, TRANSFER_TIMEOUT_MS),
             stdoutGuest = scratch.second,
         )
         if (r.exitCode == 0) return Fetched(0, scratch.first, scratch.first.length(), null)
@@ -317,7 +318,7 @@ object SshTools {
         script: String,
         sourceGuest: String?,
     ): Pair<Long?, String?> {
-        val r = SshRunner.runScript(context, session, profile, script, TRANSFER_TIMEOUT_MS, stdinGuest = sourceGuest)
+        val r = SshRunner.runScript(context, session, profile, script, SshRunner.scaledTimeout(context, profile, TRANSFER_TIMEOUT_MS), stdinGuest = sourceGuest)
         if (r.exitCode == 0) {
             val bytes = parseOk(r.output)
             return if (bytes != null) bytes to null else null to "Error: writing $path on \"${SshHostResolver.displayName(profile)}\" did not confirm; read the file to check it."
@@ -629,7 +630,7 @@ object SshTools {
         val local = built.first ?: return ToolExecutionResult(built.second ?: "Error: invalid arguments.", false, toolTitle = title)
         val limit = SearchTools.clampLimit(args.optInt("limit", 0))
         val empty = if (isGlob) "No files match." else "No matches."
-        var r = SshRunner.runScript(context, session, profile, remoteSearchScript(local, dir), SEARCH_TIMEOUT_MS)
+        var r = SshRunner.runScript(context, session, profile, remoteSearchScript(local, dir), SshRunner.scaledTimeout(context, profile, SEARCH_TIMEOUT_MS))
         var note = ""
         if (r.exitCode == EXIT_NO_RG) {
             val fallback = (if (isGlob) globFallbackScript(args, dir) else grepFallbackScript(args, dir))
@@ -638,7 +639,7 @@ object SshTools {
                         "Use `find` / `grep -rn` through shell_execute, or install ripgrep on the host.",
                     false, toolTitle = title,
                 )
-            r = SshRunner.runScript(context, session, profile, fallback, SEARCH_TIMEOUT_MS)
+            r = SshRunner.runScript(context, session, profile, fallback, SshRunner.scaledTimeout(context, profile, SEARCH_TIMEOUT_MS))
             note = if (isGlob) {
                 "\n[ripgrep is not installed on \"${SshHostResolver.displayName(profile)}\": used find -name, which ignores .gitignore]"
             } else {

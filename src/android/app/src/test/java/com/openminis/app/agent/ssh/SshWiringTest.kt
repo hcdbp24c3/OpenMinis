@@ -14,7 +14,7 @@ class SshWiringTest {
         val body = vm.substringAfter("private suspend fun executeShellCommand(")
         val prepare = body.indexOf("com.openminis.app.agent.ssh.SshShell.prepare(")
         val resolve = body.indexOf("SessionProject.resolveForShell(")
-        val launcher = body.indexOf("if (m15Ssh != null) command = m15Ssh.localCommand")
+        val launcher = body.indexOf("m15Ssh?.let { command = it.localCommand }")
         val detect = body.indexOf("BashismDetector.detect(command)")
         val finish = body.indexOf("com.openminis.app.agent.ssh.SshShell.finish(")
         assertTrue(prepare >= 0)
@@ -22,6 +22,10 @@ class SshWiringTest {
         assertTrue(body.indexOf("m15Ssh?.refusal?.let { return") in prepare until resolve)
         assertTrue(launcher in resolve until detect)
         assertTrue(finish > detect)
+        // Audit 49182 TB-1: every exit after prepare purges the run
+        // directory - the finally abandons what finish did not.
+        assertTrue(body.contains("com.openminis.app.agent.ssh.SshShell.abandon(m15Ssh)"))
+        assertTrue(body.indexOf("SshShell.abandon(m15Ssh)") > finish)
         // The local approval is skipped only because the ssh layer asked with its own grant key.
         assertTrue(body.contains("if (m15Ssh == null) com.openminis.app.agent.ShellApproval.check("))
         val shell = ProductionSources.read("agent/ssh/SshShell.kt")
@@ -83,7 +87,7 @@ class SshWiringTest {
         }
         // accept-new exists once, for the probe into a throwaway file.
         val command = ProductionSources.read("agent/ssh/SshCommand.kt")
-        assertTrue(command.split("StrictHostKeyChecking=accept-new\"").size == 2)
+        assertTrue(command.split("\"accept-new\"").size == 2)
     }
 
     @Test
@@ -104,9 +108,11 @@ class SshWiringTest {
         // and addressed under PRIVATE_DIR, never in the rootfs; legacy
         // chain configs are swept on sight and no persistent known_hosts
         // projection is refreshed back into the guest.
-        assertTrue(runner.contains("configFile = if (hops.size > 1) privateGuest(\"c_\" + id + \".conf\")"))
-        assertTrue(runner.contains("writePrivate(File(run, \"c_\" + id + \".conf\"), SshCommand.configText(launch))"))
-        assertTrue(runner.contains("manifestGuest = privateGuest(manifestName)"))
+        // Config is always generated (direct hosts too, audit 49182
+        // TB-2) under a fixed name inside the private directory.
+        assertTrue(runner.contains("configFile = privateGuest(\"c.conf\")"))
+        assertTrue(runner.contains("writePrivate(File(run, \"c.conf\"), SshCommand.configText(launch))"))
+        assertTrue(runner.contains("manifestGuest = privateGuest(\"manifest\")"))
         assertTrue(runner.contains("file = privateGuest(secretName)"))
         assertTrue(runner.contains("keyGuest = privateGuest(name)"))
         assertTrue(runner.contains("knownHostsGuest = privateGuest(name)"))

@@ -358,9 +358,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             )
                         }
                         SettingsSection(
-                            footer = "Keeps one connection per host open for ten minutes so each command starts faster. " +
-                                "It relies on a socket file inside the sandbox, which may not work on every device; " +
-                                "when it does not, commands connect one by one as usual.",
+                            footer = stringResource(R.string.ssh_reuse_footer),
                         ) {
                             SettingsSwitchRow(
                                 title = "Reuse connections (experimental)",
@@ -508,7 +506,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                             withContext(Dispatchers.IO) {
                                                 SshRunner.runScript(
                                                     context, null, profile,
-                                                    SshJobs.removeScript(job.id), 15_000L,
+                                                    SshJobs.removeScript(job.id), SshRunner.scaledTimeout(context, profile, 15_000L),
                                                 )
                                             }
                                         } catch (_: Exception) {
@@ -618,7 +616,14 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         var plan by remember { mutableStateOf<SshConfigImport.Plan?>(null) }
         var applied by remember { mutableStateOf<String?>(null) }
         var importBusy by remember { mutableStateOf(false) }
-        val sizeError = SshConfigImport.importSizeError(text)
+        // The field is capped on entry (capImportText), so this is
+        // the at-the-cap notice rather than an over-limit refusal.
+        val sizeError = if (text.length >= SshConfigImport.MAX_IMPORT_CHARS) {
+            "The paste was truncated at the ${SshConfigImport.MAX_IMPORT_CHARS / 1024} KB import limit. " +
+                "Paste only the Host entries you need."
+        } else {
+            SshConfigImport.importSizeError(text)
+        }
         AlertDialog(
             onDismissRequest = { if (!importBusy) showImport = false },
             title = { Text("Import hosts") },
@@ -632,7 +637,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     DialogTextField(
                         value = text,
-                        onValueChange = { text = it; plan = null; applied = null },
+                        onValueChange = { text = SshConfigImport.capImportText(it); plan = null; applied = null },
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = "Host my-server\n  HostName example.com\n  User deploy",
                         singleLine = false,
@@ -729,7 +734,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 importBusy = false
                             }
                         },
-                        enabled = text.isNotBlank() && sizeError == null && !importBusy,
+                        enabled = text.isNotBlank() && !importBusy,
                     ) { Text(if (importBusy) "Checking…" else "Preview") }
                 } else {
                     TextButton(

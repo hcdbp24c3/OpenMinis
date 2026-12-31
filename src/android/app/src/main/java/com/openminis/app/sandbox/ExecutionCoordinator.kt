@@ -174,6 +174,12 @@ object ExecutionCoordinator {
         val outcome = flow.run(
             command = command,
             why = "ENOSYS storm, ${harmony.label()}",
+            // [audit-49182 TB-4] A per-invocation bind means the SSH
+            // launcher: its one-shot askpass secret may already be
+            // consumed and the remote command may already have run,
+            // so the seccomp paths must not re-run it. The compat
+            // switch itself is still recorded for later commands.
+            allowRerun = extraBindMounts.isEmpty(),
             attempt = ::timedAttempt,
             probe = ::probe,
             switchNote = { rerun -> ProotCompatMode.switchNote(rerun, harmony) },

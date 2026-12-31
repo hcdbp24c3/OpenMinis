@@ -198,73 +198,121 @@ class SshCoreTest {
 
     @Test
     fun `every real connection checks the host key strictly and offers no agent`() {
+        // The policy lives in the generated config now (direct hosts
+        // included), not on the ssh command line (audit 49182 TB-2).
         for (mode in listOf(SshCommand.Mode.TTY, SshCommand.Mode.PIPE)) {
-            val o = SshCommand.sshOptions(SshCommand.Launch(profile(), mode, "true", keyFile = "/root/.minis-ssh-private/k_x_0"))
-            assertTrue(o.contains("StrictHostKeyChecking=yes"))
-            assertFalse(o.any { it.startsWith("StrictHostKeyChecking=") && it != "StrictHostKeyChecking=yes" })
-            assertTrue(o.contains("UserKnownHostsFile=" + SshCommand.KNOWN_HOSTS_FILE))
-            assertTrue(o.contains("GlobalKnownHostsFile=/dev/null"))
-            assertTrue(o.contains("IdentityAgent=none"))
-            assertTrue(o.contains("IdentitiesOnly=yes"))
-            assertTrue(o.contains("BatchMode=yes"))
-            assertEquals("/dev/null", o[o.indexOf("-F") + 1])
+            val launch = SshCommand.Launch(
+                profile(), mode, "REMOTE",
+                keyFile = "/root/.minis-ssh-private/k_0",
+                configFile = "/root/.minis-ssh-private/c.conf",
+            )
+            assertEquals(listOf("-F", "/root/.minis-ssh-private/c.conf"), SshCommand.sshOptions(launch))
+            val text = SshCommand.configText(launch)
+            assertTrue(text.contains("StrictHostKeyChecking yes"))
+            assertFalse(text.contains("accept-new"))
+            assertTrue(text.contains("UserKnownHostsFile " + SshCommand.KNOWN_HOSTS_FILE))
+            assertTrue(text.contains("GlobalKnownHostsFile /dev/null"))
+            assertTrue(text.contains("IdentityAgent none"))
+            assertTrue(text.contains("IdentitiesOnly yes"))
+            assertTrue(text.contains("BatchMode yes"))
+            assertTrue(text.contains("HostName example.com"))
+            assertTrue(text.contains("RemoteCommand REMOTE"))
+            // The launcher itself names neither endpoint nor command.
+            val launcher = SshCommand.launcher(launch)
+            assertFalse(launcher.contains("example.com"))
+            assertFalse(launcher.contains("REMOTE"))
         }
     }
 
     @Test
     fun `the probe trusts nothing and offers no credential`() {
-        val o = SshCommand.sshOptions(
-            SshCommand.Launch(profile(), SshCommand.Mode.PROBE, "true", keyFile = "/k", knownHostsFile = "/root/.minis-ssh-private/p_1"),
+        val launch = SshCommand.Launch(
+            profile(), SshCommand.Mode.PROBE, "true", keyFile = "/k",
+            knownHostsFile = "/root/.minis-ssh-private/p",
+            configFile = "/root/.minis-ssh-private/c.conf",
         )
-        assertTrue(o.contains("UserKnownHostsFile=/root/.minis-ssh-private/p_1"))
-        assertFalse(o.contains("UserKnownHostsFile=" + SshCommand.KNOWN_HOSTS_FILE))
-        assertTrue(o.contains("PubkeyAuthentication=no"))
-        assertTrue(o.contains("PasswordAuthentication=no"))
-        assertTrue(o.contains("BatchMode=yes"))
-        assertFalse(o.contains("IdentityFile=/k"))
-        val text = SshCommand.launcher(
-            SshCommand.Launch(profile(), SshCommand.Mode.PROBE, "true", knownHostsFile = "/root/.minis-ssh-private/p_1"),
-        )
-        assertFalse(text.contains("SSH_ASKPASS"))
+        val text = SshCommand.configText(launch)
+        assertTrue(text.contains("StrictHostKeyChecking accept-new"))
+        assertTrue(text.contains("UserKnownHostsFile /root/.minis-ssh-private/p"))
+        assertFalse(text.contains("UserKnownHostsFile " + SshCommand.KNOWN_HOSTS_FILE))
+        assertTrue(text.contains("PubkeyAuthentication no"))
+        assertTrue(text.contains("PasswordAuthentication no"))
+        assertTrue(text.contains("KbdInteractiveAuthentication no"))
+        assertTrue(text.contains("BatchMode yes"))
+        assertFalse(text.contains("IdentityFile /k"))
+        assertFalse(SshCommand.launcher(launch).contains("SSH_ASKPASS"))
     }
 
     @Test
-    fun `no launcher ever disables host key checking`() {
+    fun `no launcher or config ever disables host key checking`() {
         for (mode in SshCommand.Mode.values()) {
             for (reuse in listOf(false, true)) {
-                val text = SshCommand.launcher(SshCommand.Launch(profile(port = 2222), mode, "true", secretManifest = "/root/.minis-ssh-private/s_1.manifest", secretPrefix = "/root/.minis-ssh-private/s_1_", reuse = reuse))
-                assertFalse(text.contains("StrictHostKeyChecking=no"))
-                assertFalse(text.contains("StrictHostKeyChecking=off"))
+                val launch = SshCommand.Launch(
+                    profile(port = 2222), mode, "true",
+                    secretManifest = "/root/.minis-ssh-private/manifest",
+                    secretPrefix = "/root/.minis-ssh-private/s_",
+                    reuse = reuse,
+                    configFile = "/root/.minis-ssh-private/c.conf",
+                )
+                for (text in listOf(SshCommand.launcher(launch), SshCommand.configText(launch))) {
+                    assertFalse(text.contains("StrictHostKeyChecking no"))
+                    assertFalse(text.contains("StrictHostKeyChecking=off"))
+                    assertFalse(text.contains("StrictHostKeyChecking off"))
+                }
             }
         }
     }
 
     @Test
     fun `a password never appears in the launcher only the name of its one-shot file`() {
-        val text = SshCommand.launcher(
-            SshCommand.Launch(profile(auth = SshHostProfile.AUTH_PASSWORD, key = ""), SshCommand.Mode.TTY, "true", secretManifest = "/root/.minis-ssh-private/s_abc.manifest", secretPrefix = "/root/.minis-ssh-private/s_abc_"),
+        val launch = SshCommand.Launch(
+            profile(auth = SshHostProfile.AUTH_PASSWORD, key = ""), SshCommand.Mode.TTY, "true",
+            secretManifest = "/root/.minis-ssh-private/manifest",
+            secretPrefix = "/root/.minis-ssh-private/s_",
+            configFile = "/root/.minis-ssh-private/c.conf",
         )
+        val text = SshCommand.launcher(launch)
         assertTrue(text.contains("SSH_ASKPASS='/root/.minis-ssh-private/askpass'"))
         assertTrue(text.contains("SSH_ASKPASS_REQUIRE=force"))
-        assertTrue(text.contains("MINIS_SSH_SECRET_MANIFEST='/root/.minis-ssh-private/s_abc.manifest'"))
-        assertFalse(text.contains("'BatchMode=yes'"))
-        assertTrue(text.contains("'PubkeyAuthentication=no'"))
+        assertTrue(text.contains("MINIS_SSH_SECRET_MANIFEST='/root/.minis-ssh-private/manifest'"))
         assertFalse(text.contains("sshpass"))
+        val config = SshCommand.configText(launch)
+        assertTrue(config.contains("BatchMode no"))
+        assertTrue(config.contains("PubkeyAuthentication no"))
         assertTrue(SshCommand.ASKPASS_SCRIPT.contains("rm -f"))
     }
 
     @Test
-    fun `the launcher puts the host after a double dash and picks the terminal mode`() {
-        val tty = SshCommand.launcher(SshCommand.Launch(profile(port = 2222), SshCommand.Mode.TTY, "REMOTE", keyFile = "/root/.minis-ssh-private/k_x_0"))
-        assertTrue(tty.contains(" -tt -- 'example.com' 'REMOTE' </dev/null\n"))
-        assertTrue(tty.contains("'-p' '2222' '-l' 'user'"))
+    fun `the launcher addresses the per run alias and picks the terminal mode`() {
+        val tty = SshCommand.launcher(
+            SshCommand.Launch(
+                profile(port = 2222), SshCommand.Mode.TTY, "REMOTE",
+                keyFile = "/root/.minis-ssh-private/k_0",
+                configFile = "/root/.minis-ssh-private/c.conf", runToken = "abc123",
+            ),
+        )
+        assertTrue(tty.contains(" -tt -- 'minis-ssh-abc123-0' </dev/null\n"))
+        assertTrue(tty.contains("'-F' '/root/.minis-ssh-private/c.conf'"))
+        assertFalse(tty.contains("example.com"))
+        assertFalse(tty.contains("2222"))
+        assertFalse(tty.contains("REMOTE"))
         assertTrue(tty.contains("-o ControlPath=none"))
         assertTrue(tty.startsWith("#!/bin/sh\ncommand -v ssh >/dev/null 2>&1 || { echo MINIS_SSH_NO_CLIENT; exit 96; }\n"))
         val pipe = SshCommand.launcher(
-            SshCommand.Launch(profile(), SshCommand.Mode.PIPE, "REMOTE", keyFile = "/k", stdinFile = "/root/.minis-ssh/x_1.in", stdoutFile = "/root/.minis-ssh/x_2.out"),
+            SshCommand.Launch(
+                profile(), SshCommand.Mode.PIPE, "REMOTE", keyFile = "/k",
+                stdinFile = "/root/.minis-ssh/x_1.in", stdoutFile = "/root/.minis-ssh/x_2.out",
+                configFile = "/root/.minis-ssh-private/c.conf", runToken = "abc123",
+            ),
         )
-        assertTrue(pipe.contains(" -T -- 'example.com' 'REMOTE' < '/root/.minis-ssh/x_1.in' > '/root/.minis-ssh/x_2.out'\n"))
-        val reuse = SshCommand.launcher(SshCommand.Launch(profile(), SshCommand.Mode.TTY, "REMOTE", keyFile = "/k", reuse = true))
+        assertTrue(pipe.contains(" -T -- 'minis-ssh-abc123-0' < '/root/.minis-ssh/x_1.in' > '/root/.minis-ssh/x_2.out'\n"))
+        val reuse = SshCommand.launcher(
+            SshCommand.Launch(
+                profile(), SshCommand.Mode.TTY, "REMOTE", keyFile = "/k", reuse = true,
+                configFile = "/root/.minis-ssh-private/c.conf",
+                controlPath = "/root/.minis-ssh/cm/cm_abc",
+            ),
+        )
         assertTrue(reuse.contains("M=none\n"))
         assertTrue(reuse.contains("-o ControlMaster=no -o ControlPath=\"\$M\""))
     }
@@ -295,7 +343,7 @@ class SshCoreTest {
             SshCommand.Failure.HOST_KEY_CHANGED,
             c("@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed."),
         )
-        assertEquals(SshCommand.Failure.KEY_FILE, c("Load key \"/root/.minis-ssh-private/k_x_0\": invalid format"))
+        assertEquals(SshCommand.Failure.KEY_FILE, c("Load key \"/root/.minis-ssh-private/k_0\": invalid format"))
         assertEquals(SshCommand.Failure.CLOSED, c("kex_exchange_identification: Connection closed by remote host"))
         assertEquals(SshCommand.Failure.OTHER, c("something unexpected"))
     }

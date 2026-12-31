@@ -53,7 +53,10 @@ object SshShell {
         internal val rememberDir: String?,
         internal val clearDir: Boolean,
         internal val dir: String?,
-    )
+    ) {
+        /** Set once the run directory is gone, by [finish] or [abandon]. */
+        internal var cleaned: Boolean = false
+    }
 
     private fun refuse(text: String) = Prepared(text, "", emptyMap(), null, null, "", null, false, null)
 
@@ -131,7 +134,7 @@ object SshShell {
      * the model should read. Never throws.
      */
     fun finish(context: Context, prepared: Prepared, output: String, exitCode: Int): String {
-        SshRunner.cleanup(prepared.run)
+        abandon(prepared)
         val profile = prepared.profile ?: return output
         return try {
             val failure = SshCommand.classify(exitCode, output)
@@ -143,6 +146,21 @@ object SshShell {
         } catch (_: Exception) {
             SshCommand.scrub(output, SshRunner.chainOrSelf(context, profile))
         }
+    }
+
+    /**
+     * Delete the run directory without rendering a result: every exit
+     * path after [prepare] that does not reach [finish] - a refusal
+     * further down the shell path (vault_env parse/rejection, Stop
+     * while preparing, an exception or cancellation around execute) -
+     * must call this, or the hops' keys and passwords stay on disk
+     * (audit 49182 TB-1). Idempotent and never throws; a refusal
+     * [Prepared] (no run) is a no-op.
+     */
+    fun abandon(prepared: Prepared?) {
+        if (prepared == null || prepared.cleaned) return
+        prepared.cleaned = true
+        SshRunner.cleanup(prepared.run)
     }
 
     /** Pure: the text for the model. */

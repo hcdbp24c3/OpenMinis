@@ -219,14 +219,14 @@ class ShellExecutorInstrumentedTest {
     // ==================== Process management ====================
 
     @Test
-    fun currentProcessIsNullWhenIdle() {
-        assertNull(ShellExecutor.currentProcess)
+    fun noProcessesRunningWhenIdle() {
+        assertEquals(0, ShellExecutor.runningProcessCount)
     }
 
     @Test
     fun destroyCurrentIsNoOpWhenIdle() {
         ShellExecutor.destroyCurrent() // Should not throw
-        assertNull(ShellExecutor.currentProcess)
+        assertEquals(0, ShellExecutor.runningProcessCount)
     }
 
     // ==================== Command types ====================
