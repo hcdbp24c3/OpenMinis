@@ -24,6 +24,8 @@ import org.json.JSONObject
  *  - [Preset.FULL_ACCESS]: an explicit opt-out that skips every shell approval,
  *    including risky, network and vault-env commands. It is never a default:
  *    a fresh install has no stored preset and reads as BALANCED / CUSTOM.
+ *    It does not waive the vault's own approval mode: First-use/Strict (and
+ *    shell use of a bound entry) still ask in VaultRequestCenter.
  *
  * Guardrails, enforced in [decide] and [categoryCovers] on every command:
  *  - DANGEROUS commands ([CommandRisk]) are never covered by a category, a
@@ -520,8 +522,10 @@ object PermissionRules {
         bypass: Boolean = false,
     ): Boolean {
         // [T-full-access-preset] Only an explicitly selected FULL_ACCESS preset
-        // reaches here. It is deliberately checked BEFORE the vault guard: a
-        // "full access" that still interrupts for vault_env would not be one.
+        // reaches here, and it waives this shell prompt. It does not waive
+        // the vault's own approval: an explicitly chosen First-use/Strict
+        // vault mode (and shell use of a bound entry) still asks in
+        // VaultRequestCenter after this check.
         if (bypass) return false
         // A secret is about to enter the process: always ask, whatever else.
         if (hasVaultEnv) return true

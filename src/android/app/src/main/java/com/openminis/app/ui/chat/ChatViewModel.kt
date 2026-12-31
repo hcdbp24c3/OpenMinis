@@ -1029,6 +1029,15 @@ class ChatViewModel(
     @Volatile private var userAskAskedThisRun = false
 
     /**
+     * [T-secure-vault] A user can actually answer in this run: exposed and
+     * not deferred. Deferred/headless runs (scheduled, CLI, background)
+     * get no vault access at all — not even vault_list names — matching
+     * the vault_request gate.
+     */
+    private val vaultUserPresent: Boolean
+        get() = userAskExposedThisRun && !userAskDeferredThisRun
+
+    /**
      * [T-port-user-ask-recovery] The current tool batch's assistant row (parts
      * JSON, as persistAssistantTurn will write it) and its tool_use ids. A
      * user_ask record keeps a copy, because that row is only stored with the
@@ -2971,9 +2980,10 @@ class ChatViewModel(
             // [T-coding-m13-subagent-define] Agent-made rows are not offered while their switch is off.
             rosterNames = com.openminis.app.agent.AgentMadeSubAgents.offeredRoster(context, providerRepository.subAgents).map { it.name },
             userAskExposed = userAskExposedThisRun,
-            // [T-secure-vault] Same interactive-run decision: the entry
-            // dialog needs a user who can answer.
-            vaultEnabled = userAskExposedThisRun,
+            // [T-secure-vault] Interactive runs only: the entry dialog
+            // (and any vault use) needs a user who can answer now, so a
+            // deferred/headless run does not get the tools at all.
+            vaultEnabled = vaultUserPresent,
             // [T-coding-m13-learn] Same switch the tool itself checks at dispatch.
             skillManageEnabled = com.openminis.app.agent.SelfLearning.isEnabled(context),
             // [T-coding-m14-jobs] Same switch the tool itself checks at dispatch.
@@ -16852,6 +16862,7 @@ class ChatViewModel(
                         render = { url, waitMs, wantHtml -> renderPageForFetch(url, waitMs, wantHtml) },
                         sessionId = activeSessionId,
                         isSubAgent = helperConfig != null,
+                        userPresent = vaultUserPresent,
                     )
                 } else {
                     toolDisabledResult("web_fetch")
@@ -16903,7 +16914,7 @@ class ChatViewModel(
             // [T-secure-vault] Ask for / list credentials; values never
             // enter arguments, results or the transcript.
             com.openminis.app.tools.VaultTools.REQUEST_NAME ->
-                if (!userAskExposedThisRun) {
+                if (!vaultUserPresent) {
                     ToolExecutionResult(
                         "Error: vault_request is not available in this run (no user can " +
                             "answer the secure dialog). Do not ask for the secret in chat.",
@@ -16915,7 +16926,11 @@ class ChatViewModel(
                     )
                 }
             com.openminis.app.tools.VaultTools.LIST_NAME ->
-                com.openminis.app.tools.VaultTools.executeList(argsJson, context)
+                com.openminis.app.tools.VaultTools.executeList(
+                    argsJson, context,
+                    isSubAgent = helperConfig != null,
+                    userPresent = vaultUserPresent,
+                )
             // ssh_hosts/ssh_exec/ssh_job_*: offload to a saved host. The
             // switch is checked here and again in the tool, so a replayed
             // call cannot run while the user has SSH tools off.
@@ -19009,6 +19024,15 @@ class ChatViewModel(
             com.openminis.app.tools.VaultTools.shellUseRefusal(context, vaultBindings)?.let {
                 return ToolExecutionResult(it, false, toolTitle = toolTitle)
             }
+            // [T-secure-vault] Headless/deferred run: no user can answer,
+            // so vault_env is refused like vault_request — before any
+            // approval dialog nobody would see.
+            if (vaultBindings.isNotEmpty() && !vaultUserPresent && helperConfig == null) {
+                return ToolExecutionResult(
+                    com.openminis.app.tools.VaultTools.HEADLESS_ERROR,
+                    false, toolTitle = toolTitle,
+                )
+            }
 
             // [T-coding-m2-approval] Ask before a command that could cost the
             // user work. Judged on the command as the model wrote it (before the
@@ -19025,6 +19049,8 @@ class ChatViewModel(
                 // [batch2-permissions] Session remembers; vault-env always asks.
                 sessionId = activeSessionId,
                 hasVaultEnv = vaultBindings.isNotEmpty(),
+                vaultDetail = com.openminis.app.tools.VaultTools
+                    .shellApprovalDetail(context, vaultBindings),
             )?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }
 
             // [T-secure-vault] Resolve references to values only now, after
@@ -19035,8 +19061,9 @@ class ChatViewModel(
                     context = context,
                     sessionId = activeSessionId,
                     bindings = vaultBindings,
-                    commandCaption = com.openminis.app.agent.ShellApproval.caption(command).take(200),
+                    commandCaption = com.openminis.app.agent.ShellApproval.caption(command).take(500),
                     isSubAgent = helperConfig != null,
+                    userPresent = vaultUserPresent,
                 )
             if (vaultResolveError != null || vaultInjection == null) {
                 return ToolExecutionResult(
@@ -19084,6 +19111,9 @@ class ChatViewModel(
             // [FIX-261025-05] Stopped during the bash install: do not start
             // the command (its execute() would also refuse, by the epoch).
             if (foregroundTools.isInterrupted(toolId) || ExecutionCoordinator.stoppedSince(dispatchSessionId, stopEpoch)) {
+                // [T-secure-vault] The command never started: release any
+                // use-once claim instead of leaving it to the TTL.
+                com.openminis.app.tools.VaultTools.releaseShellInjection(context, vaultInjection)
                 return stoppedBeforeStart(toolBlocks, toolId, toolTitle, "while preparing bash")
             }
             // [T-coding-m14-live-redact] The card shows lines while the command
@@ -19146,7 +19176,14 @@ class ChatViewModel(
                     val (cleanedLine, capturedUrls) = MinisUrlMarker.extractCaptures(rawLine)
                     for (c in capturedUrls) {
                         lineOfferedUrls.add(c.url)
-                        MinisOpenUrlBroker.offer(c.url, dispatchSessionId, c.float)
+                        // [T-secure-vault] Scrub before offering: a marker
+                        // URL carrying a vault value must never reach the
+                        // browser/preview/history. Dropped, not masked.
+                        val scrubbedUrl =
+                            com.openminis.app.data.vault.VaultSessionSecrets.scrub(c.url)
+                        if (scrubbedUrl == c.url) {
+                            MinisOpenUrlBroker.offer(c.url, dispatchSessionId, c.float)
+                        }
                     }
                     if (cleanedLine.isEmpty() && rawLine.isNotEmpty()) return@lc
 
@@ -19175,7 +19212,13 @@ class ChatViewModel(
                         }
                     }
                 },
-            ) } finally {
+            ) } catch (e: Exception) {
+                // [T-secure-vault] The command may have started with the
+                // injection; settle it as dispatched so a use-once entry
+                // is not left claimed (or re-dispatched later).
+                com.openminis.app.tools.VaultTools.consumeShellInjection(context, vaultInjection)
+                throw e
+            } finally {
                 synchronized(previewLock) { previewClosed = true }
             }
 
@@ -19216,7 +19259,11 @@ class ChatViewModel(
             // open twice now that a background chat queues them (and --float
             // would register two icons).
             for (c in oneShotUrls) {
-                if (c.url !in lineOfferedUrls) MinisOpenUrlBroker.offer(c.url, dispatchSessionId, c.float)
+                if (c.url !in lineOfferedUrls &&
+                    com.openminis.app.data.vault.VaultSessionSecrets.scrub(c.url) == c.url
+                ) {
+                    MinisOpenUrlBroker.offer(c.url, dispatchSessionId, c.float)
+                }
             }
             val output = if (cleanedOutput.isBlank()) "(no output)" else cleanedOutput
             // [T-android-parity-fixes] The coordinator already annotates every
