@@ -47,7 +47,8 @@ object SshRunner {
     class Prepared internal constructor(
         val command: String,
         internal val launcher: File,
-        internal val secret: File?,
+        /** One-shot secret files, their manifest and the generated config. */
+        internal val scratch: List<File>,
     )
 
     private const val STALE_MS = 2L * 60 * 60 * 1000
@@ -100,7 +101,10 @@ object SshRunner {
             val n = f.name
             val age = now - f.lastModified()
             when {
-                n.startsWith("s_") && age > STALE_SECRET_MS -> f.delete()
+                // s_ secrets/manifests/markers and c_ generated configs
+                // (they carry addresses) go stale fast; a running ssh has
+                // already read its config by then.
+                (n.startsWith("s_") || n.startsWith("c_")) && age > STALE_SECRET_MS -> f.delete()
                 (n.startsWith("r_") || n.startsWith("p_") || n.startsWith("x_")) && age > STALE_MS -> f.delete()
             }
         }
@@ -119,6 +123,31 @@ object SshRunner {
     }
 
     /**
+     * The chain [profile] connects through, outermost hop first, resolved
+     * against the store; or the refusal text when the chain is broken.
+     * A direct host is a one-hop chain.
+     */
+    internal fun chainOf(context: Context, profile: SshHostProfile): Pair<List<SshHostProfile>?, String?> {
+        val hosts = SshHostStore.profiles(context)
+        return when (val chain = SshHostResolver.jumpChain(hosts, profile)) {
+            is SshHostResolver.Chain.Ok -> chain.hops to null
+            is SshHostResolver.Chain.Bad -> null to "Error: " + chain.message
+        }
+    }
+
+    /** [chainOf] for display/scrubbing: the chain, or just [profile] when broken. */
+    internal fun chainOrSelf(context: Context, profile: SshHostProfile): List<SshHostProfile> =
+        chainOf(context, profile).first ?: listOf(profile)
+
+    /** Why [profile]'s jump chain cannot be used at all, or null when it can. */
+    fun chainRefusal(context: Context, profile: SshHostProfile): String? =
+        chainOf(context, profile).second
+
+    /** The first hop of [hops] whose host key is not pinned, or null. */
+    internal fun firstUnpinned(context: Context, hops: List<SshHostProfile>): SshHostProfile? =
+        hops.firstOrNull { !SshKnownHosts.isPinned(context, it.host, it.port) }
+
+    /**
      * Write everything one ssh call needs. Returns the prepared run, or a
      * message (for the model or the settings screen) when it cannot be set up.
      */
@@ -132,12 +161,14 @@ object SshRunner {
         knownHostsGuest: String = SshCommand.KNOWN_HOSTS_FILE,
     ): Pair<Prepared?, String?> {
         if (!SshProfileRules.isValid(profile)) return null to "Error: the SSH host \"${SshHostResolver.displayName(profile)}\" is not configured correctly. Fix it in Settings > Agent Tools > SSH hosts."
-        jumpRefusal(context, profile)?.let { return null to it }
+        val (hops, chainError) = chainOf(context, profile)
+        if (hops == null) return null to chainError
         // Re-check against the store at connect time (audit S-T6): a host
         // deleted or re-pointed while an approval/Test dialog was open
-        // must not be connected to from the stale snapshot. The probe is
-        // exempt from the pin check (it is how a pin is earned); a real
-        // connection requires the pin to still be there.
+        // must not be connected to from the stale snapshot. The chain hops
+        // come from the store, so the target snapshot is the one to check;
+        // a hop edited since the snapshot changes the chain itself and is
+        // caught by the jumpHostId comparison.
         val stored = SshHostStore.profile(context, profile.id)
         if (stored == null || stored.host != profile.host || stored.port != profile.port ||
             stored.user != profile.user || stored.auth != profile.auth ||
@@ -146,14 +177,20 @@ object SshRunner {
             return null to "Error: this call was NOT run. The SSH host \"${SshHostResolver.displayName(profile)}\" was " +
                 "deleted or changed while approval was pending. Check ssh_hosts and issue the call again."
         }
-        if (mode != SshCommand.Mode.PROBE &&
-            !SshKnownHosts.isPinned(context, profile.host, profile.port)
-        ) {
-            return null to "Error: this call was NOT run. The host key of \"${SshHostResolver.displayName(profile)}\" is " +
+        // Every hop's key must be pinned before a real connection; the probe
+        // is exempt for its TARGET only (it is how that pin is earned), and
+        // its jump hops must already be trusted to carry it.
+        val mustBePinned = if (mode == SshCommand.Mode.PROBE) hops.dropLast(1) else hops
+        firstUnpinned(context, mustBePinned)?.let { hop ->
+            val via = if (hop.id == profile.id) "" else
+                " It is a jump hop on the way to \"${SshHostResolver.displayName(profile)}\"; " +
+                    "Test \"${SshHostResolver.displayName(profile)}\" walks the chain hop by hop."
+            return null to "Error: this call was NOT run. The host key of \"${SshHostResolver.displayName(hop)}\" is " +
                 "not trusted (any more). Tell the user to Test it in Settings > Agent Tools > " +
-                "SSH hosts and confirm the fingerprint."
+                "SSH hosts and confirm the fingerprint." + via
         }
         val dir = sandboxDir(context) ?: return null to NOT_READY
+        val scratch = ArrayList<File>()
         return try {
             ensureDir(dir)
             sweep(dir)
@@ -164,17 +201,40 @@ object SshRunner {
             val reuse = mode != SshCommand.Mode.PROBE && SshHostStore.reuseConnections(context)
             if (reuse) ensureDir(File(dir, "cm"))
 
-            var keyGuest: String? = null
-            var secretText = ""
-            if (mode != SshCommand.Mode.PROBE) {
-                if (profile.auth == SshHostProfile.AUTH_KEY) {
-                    val key = GitVault.secretFor(context, profile.vaultKeyId)
+            val id = UUID.randomUUID().toString().replace("-", "")
+            // Hops that authenticate: all of them, except a probe target.
+            val authHops = if (mode == SshCommand.Mode.PROBE) hops.dropLast(1) else hops
+            val hopLaunches = ArrayList<SshCommand.HopLaunch>()
+            val secretEntries = ArrayList<SshCommand.SecretEntry>()
+            val controlParts = ArrayList<String>()
+            for (hop in hops) {
+                controlParts.add(
+                    listOf(hop.id, hop.host, hop.port.toString(), hop.user, hop.auth, hop.vaultKeyId)
+                        .joinToString("|"),
+                )
+                // The pins are part of the chain identity: a re-trusted key
+                // must not reuse a master authenticated under the old one.
+                for (key in SshKnownHosts.pinned(context, hop.host, hop.port)) {
+                    controlParts.add(key.type + " " + key.blob)
+                }
+                if (hop !in authHops) {
+                    hopLaunches.add(SshCommand.HopLaunch(hop))
+                    continue
+                }
+                var keyGuest: String? = null
+                var secretText = ""
+                var secretKind = "pw"
+                var match1 = ""
+                var match2 = ""
+                if (hop.auth == SshHostProfile.AUTH_KEY) {
+                    val key = GitVault.secretFor(context, hop.vaultKeyId)
                     if (key.isEmpty()) {
-                        return null to "Error: the SSH key chosen for \"${SshHostResolver.displayName(profile)}\" is no longer in the Git vault. Choose a key in Settings > Agent Tools > SSH hosts."
+                        scratch.forEach { try { it.delete() } catch (_: Exception) { } }
+                        return null to "Error: the SSH key chosen for \"${SshHostResolver.displayName(hop)}\" is no longer in the Git vault. Choose a key in Settings > Agent Tools > SSH hosts."
                     }
                     val unix = key.replace("\r\n", "\n").replace('\r', '\n')
                     val body = if (unix.endsWith("\n")) unix else unix + "\n"
-                    val name = "key_" + profile.id
+                    val name = "key_" + hop.id
                     val file = File(dir, name)
                     val same = try {
                         file.isFile && file.readText() == body
@@ -183,62 +243,81 @@ object SshRunner {
                     }
                     if (!same) writePrivate(file, body) else ownerOnly(file, executable = false)
                     keyGuest = guest(name)
-                    secretText = GitVault.passphraseFor(context, profile.vaultKeyId)
+                    secretText = GitVault.passphraseFor(context, hop.vaultKeyId)
+                    secretKind = "pass"
+                    match1 = keyGuest
+                    controlParts.add(body)
                 } else {
-                    secretText = SshHostStore.passwordFor(context, profile.id)
+                    secretText = SshHostStore.passwordFor(context, hop.id)
                     if (secretText.isEmpty()) {
-                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(profile)}\". Enter it in Settings > Agent Tools > SSH hosts."
+                        scratch.forEach { try { it.delete() } catch (_: Exception) { } }
+                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(hop)}\"${if (hop.id == profile.id) "" else " (a jump hop on the way to \"${SshHostResolver.displayName(profile)}\" )"}. Enter it in Settings > Agent Tools > SSH hosts."
                     }
+                    val matchers = SshCommand.passwordMatchers(hop)
+                    match1 = matchers.first
+                    match2 = matchers.second
                 }
+                controlParts.add(secretText)
+                if (secretText.isNotEmpty()) {
+                    val secretFile = File(dir, "s_" + id + "_" + secretEntries.size)
+                    writePrivate(secretFile, secretText)
+                    scratch.add(secretFile)
+                    scratch.add(File(dir, secretFile.name + ".used"))
+                    secretEntries.add(
+                        SshCommand.SecretEntry(
+                            alias = SshCommand.alias(hop),
+                            kind = secretKind,
+                            match1 = match1,
+                            match2 = match2,
+                            file = guest(secretFile.name),
+                        ),
+                    )
+                }
+                hopLaunches.add(
+                    SshCommand.HopLaunch(hop, keyGuest, hasSecret = secretText.isNotEmpty()),
+                )
             }
-            val id = UUID.randomUUID().toString().replace("-", "")
-            var secretFile: File? = null
-            if (secretText.isNotEmpty()) {
-                secretFile = File(dir, "s_$id")
-                writePrivate(secretFile, secretText)
+            var manifestGuest: String? = null
+            var secretPrefix: String? = null
+            if (secretEntries.isNotEmpty()) {
+                val manifest = File(dir, "s_" + id + ".manifest")
+                writePrivate(manifest, SshCommand.secretManifest(secretEntries))
+                scratch.add(manifest)
+                manifestGuest = guest(manifest.name)
+                secretPrefix = guest("s_" + id + "_")
+            }
+            val launch = SshCommand.Launch(
+                profile = profile,
+                mode = mode,
+                remoteLine = remoteLine,
+                keyFile = hopLaunches.lastOrNull()?.keyFile,
+                secretManifest = manifestGuest,
+                secretPrefix = secretPrefix,
+                knownHostsFile = knownHostsGuest,
+                stdinFile = stdinGuest,
+                stdoutFile = stdoutGuest,
+                reuse = reuse,
+                hops = hopLaunches,
+                configFile = if (hops.size > 1) guest("c_" + id + ".conf") else null,
+                controlPath = if (reuse) {
+                    SshCommand.CONTROL_DIR + "/" + SshCommand.controlSocketName(controlParts)
+                } else {
+                    null
+                },
+            )
+            if (hops.size > 1) {
+                val config = File(dir, "c_" + id + ".conf")
+                writePrivate(config, SshCommand.configText(launch))
+                scratch.add(config)
             }
             val launcher = File(dir, "r_$id.sh")
-            writePrivate(
-                launcher,
-                SshCommand.launcher(
-                    SshCommand.Launch(
-                        profile = profile,
-                        mode = mode,
-                        remoteLine = remoteLine,
-                        keyFile = keyGuest,
-                        secretFile = secretFile?.let { guest(it.name) },
-                        knownHostsFile = knownHostsGuest,
-                        stdinFile = stdinGuest,
-                        stdoutFile = stdoutGuest,
-                        reuse = reuse,
-                    ),
-                ),
-            )
-            Prepared("sh " + guest(launcher.name), launcher, secretFile) to null
+            writePrivate(launcher, SshCommand.launcher(launch))
+            Prepared("sh " + guest(launcher.name), launcher, scratch) to null
         } catch (_: Exception) {
+            scratch.forEach { try { it.delete() } catch (_: Exception) { } }
             // No exception text: it could quote a path or a value.
             null to "Error: could not prepare the SSH connection files in the local sandbox."
         }
-    }
-
-    /**
-     * Why [profile] cannot connect because of its jump host, or null for a
-     * direct host. Connecting THROUGH a jump host is not wired yet (it needs
-     * a generated OpenSSH config with per-hop auth and trust, as dsh-ssh
-     * does); until then a profile with a jump host refuses here, in the one
-     * place every transport passes through, instead of silently connecting
-     * directly to a host that was only ever meant to be reached via the hop.
-     */
-    fun jumpRefusal(context: Context, profile: SshHostProfile): String? {
-        if (profile.jumpHostId.isEmpty()) return null
-        val hosts = SshHostStore.profiles(context)
-        val chain = SshHostResolver.jumpChain(hosts, profile)
-        if (chain is SshHostResolver.Chain.Bad) return "Error: " + chain.message
-        val via = (chain as SshHostResolver.Chain.Ok).hops.dropLast(1)
-            .joinToString(" then ") { "\"${SshHostResolver.displayName(it)}\"" }
-        return "Error: \"${SshHostResolver.displayName(profile)}\" is configured to connect through the jump host $via, " +
-            "which this app cannot do yet, so nothing was sent — it will not connect directly instead. " +
-            "Clear the jump host in Settings > Agent Tools > SSH hosts if the host is reachable directly."
     }
 
     /** Cascade of a host delete: remove its key copy from the sandbox. */
@@ -309,11 +388,11 @@ object SshRunner {
         }
     }
 
-    /** Remove the launcher and the one-shot secret. Safe to call twice. */
+    /** Remove the launcher, one-shot secrets, manifest and config. Safe to call twice. */
     fun cleanup(prepared: Prepared?) {
         if (prepared == null) return
         try {
-            prepared.secret?.delete()
+            prepared.scratch.forEach { it.delete() }
             prepared.launcher.delete()
         } catch (_: Exception) {
         }
@@ -400,25 +479,34 @@ object SshRunner {
 
     sealed class Probe {
         data class Key(val key: SshKnownHosts.HostKey) : Probe()
-        data class Failed(val failure: SshCommand.Failure) : Probe()
+
+        /** [message] is a ready-to-show refusal (broken chain, untrusted or
+         *  unauthenticated jump hop); otherwise [failure] describes it. */
+        data class Failed(val failure: SshCommand.Failure, val message: String? = null) : Probe()
     }
 
     /**
-     * Ask the server for its host key without offering any credential. The key
-     * lands in a throwaway file; nothing is trusted by this call.
+     * Ask the server for its host key without offering it any credential.
+     * Behind a jump chain the earlier hops authenticate normally (they must
+     * already be pinned) and only the target is probed. The key lands in a
+     * throwaway file; nothing is trusted by this call.
      */
     suspend fun probe(context: Context, session: Session?, profile: SshHostProfile): Probe {
-        val dir = sandboxDir(context) ?: return Probe.Failed(SshCommand.Failure.OTHER)
+        val dir = sandboxDir(context) ?: return Probe.Failed(SshCommand.Failure.OTHER, NOT_READY)
         ensureDir(dir)
         val name = "p_" + UUID.randomUUID().toString().replace("-", "")
         val candidate = File(dir, name)
-        val (prepared, _) = prepare(
+        val (prepared, error) = prepare(
             context, profile, SshCommand.Mode.PROBE, "true",
             knownHostsGuest = guest(name),
         )
-        if (prepared == null) return Probe.Failed(SshCommand.Failure.OTHER)
+        if (prepared == null) return Probe.Failed(SshCommand.Failure.OTHER, error)
         try {
-            val r = exec(context, session, prepared.command, (SshCommand.CONNECT_TIMEOUT_SEC + 15) * 1000L)
+            val hops = chainOrSelf(context, profile).size
+            val r = exec(
+                context, session, prepared.command,
+                (SshCommand.CONNECT_TIMEOUT_SEC * hops + 15) * 1000L,
+            )
             val text = try {
                 if (candidate.isFile && candidate.length() < 64_000) candidate.readText() else ""
             } catch (_: Exception) {
@@ -436,8 +524,14 @@ object SshRunner {
         }
     }
 
-    fun trustChange(profile: SshHostProfile, key: SshKnownHosts.HostKey): PendingConfigChange =
-        PendingConfigChange(
+    fun trustChange(
+        profile: SshHostProfile,
+        key: SshKnownHosts.HostKey,
+        target: SshHostProfile = profile,
+    ): PendingConfigChange {
+        val via = if (target.id == profile.id) "" else
+            " It is a jump hop on the way to \"${target.name}\"; every hop's key is approved separately."
+        return PendingConfigChange(
             items = listOf(
                 PendingConfigChangeItem(
                     displayName = "Trust SSH host key",
@@ -448,59 +542,98 @@ object SshRunner {
                     risk = ConfigRisk.SENSITIVE,
                 ),
             ),
-            caption = "First connection to this host. Compare the fingerprint with the server's own " +
+            caption = "First connection to this host." + via + " Compare the fingerprint with the server's own " +
                 "(on the server: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub). Approve only if it matches; " +
                 "the key is then pinned and a different key will be refused.",
         )
+    }
 
     /**
-     * Null when the host's key is pinned (or was approved just now); otherwise
-     * the tool-result text explaining why nothing ran. Suspends on the user's
-     * answer for a first connection.
+     * Null when every hop of [profile]'s chain is pinned (or was approved
+     * just now, outermost first); otherwise the tool-result text explaining
+     * why nothing ran. Suspends on the user's answer for a first connection
+     * to each hop: an inner hop is only probed once the hops carrying it
+     * are trusted, and its fingerprint dialog names it as a jump hop.
      */
     suspend fun ensureTrusted(context: Context, session: Session?, profile: SshHostProfile, isSubAgent: Boolean): String? {
-        jumpRefusal(context, profile)?.let { return it }
-        if (SshKnownHosts.isPinned(context, profile.host, profile.port)) return null
-        if (isSubAgent) {
-            return "Error: this call was NOT run. " + SshCommand.describe(SshCommand.Failure.HOST_KEY_UNKNOWN, SshHostResolver.displayName(profile))
-                .replaceFirstChar { it.uppercase() } + " A sub agent cannot ask the user; report this to the parent agent."
-        }
-        val key = when (val p = probe(context, session, profile)) {
-            is Probe.Failed -> return failureText(p.failure, profile)
-            is Probe.Key -> p.key
-        }
-        return when (val outcome = ConfigConfirmationGate.requestConfirmation(trustChange(profile, key))) {
-            is ConfirmOutcome.Approved -> if (outcome.items.isNotEmpty() && outcome.items.all { it.isApproved }) {
-                SshKnownHosts.pin(context, profile.host, profile.port, key)
-                // A pooled connection from before this trust decision must
-                // not be reused for the newly trusted key (S-C5).
-                invalidateControlMasters(context, listOf(profile))
-                refreshKnownHostsProjection(context)
-                null
-            } else {
-                DECLINED_TRUST
+        val (hops, chainError) = chainOf(context, profile)
+        if (hops == null) return chainError
+        for (hop in hops) {
+            if (SshKnownHosts.isPinned(context, hop.host, hop.port)) continue
+            if (isSubAgent) {
+                return "Error: this call was NOT run. " + SshCommand.describe(SshCommand.Failure.HOST_KEY_UNKNOWN, SshHostResolver.displayName(hop))
+                    .replaceFirstChar { it.uppercase() } + " A sub agent cannot ask the user; report this to the parent agent."
             }
-            ConfirmOutcome.Rejected -> DECLINED_TRUST
-            ConfirmOutcome.TimedOut ->
-                "Error: this call was NOT run. The host key of \"${SshHostResolver.displayName(profile)}\" needs the user's approval and they did not answer in time. " +
+            val key = when (val p = probe(context, session, hop)) {
+                is Probe.Failed -> return p.message ?: failureText(p.failure, hop, hops)
+                is Probe.Key -> p.key
+            }
+            // The hop may have been edited while the probe ran; trust lands
+            // only on the endpoint that was probed.
+            val fresh = SshHostStore.profile(context, hop.id)
+            if (fresh == null || fresh.host != hop.host || fresh.port != hop.port || fresh.user != hop.user) {
+                return "Error: this call was NOT run. The SSH host \"${SshHostResolver.displayName(hop)}\" was " +
+                    "deleted or changed while its fingerprint was being fetched. Issue the call again."
+            }
+            when (val outcome = ConfigConfirmationGate.requestConfirmation(trustChange(hop, key, profile))) {
+                is ConfirmOutcome.Approved -> if (outcome.items.isNotEmpty() && outcome.items.all { it.isApproved }) {
+                    SshKnownHosts.pin(context, hop.host, hop.port, key)
+                    // A pooled connection from before this trust decision must
+                    // not be reused for the newly trusted key (S-C5).
+                    invalidateControlMasters(context, listOf(hop, profile))
+                    refreshKnownHostsProjection(context)
+                } else {
+                    return DECLINED_TRUST
+                }
+                ConfirmOutcome.Rejected -> return DECLINED_TRUST
+                ConfirmOutcome.TimedOut -> return "Error: this call was NOT run. The host key of \"${SshHostResolver.displayName(hop)}\" needs the user's approval and they did not answer in time. " +
                     "Do not retry in a loop; tell the user what is waiting on them."
+            }
         }
+        return null
     }
 
     const val DECLINED_TRUST =
         "Error: this call was NOT run. The user did not trust the SSH host key, so nothing was sent to the host. " +
             "Do not retry; ask the user how to proceed."
 
-    /** The tool-result text for a connection [failure]. */
-    fun failureText(failure: SshCommand.Failure, profile: SshHostProfile): String =
-        "Error: the command did NOT run on the host: " + SshCommand.describe(failure, SshHostResolver.displayName(profile)) +
+    /**
+     * The tool-result text for a connection [failure] on [profile], where
+     * [blamed] is the hop that actually failed (a jump hop's refusal must
+     * not read as the target's).
+     */
+    fun failureText(
+        failure: SshCommand.Failure,
+        profile: SshHostProfile,
+        hops: List<SshHostProfile> = listOf(profile),
+        blamed: SshHostProfile = profile,
+    ): String {
+        val via = if (blamed.id == profile.id) "" else
+            " \"${SshHostResolver.displayName(blamed)}\" is a jump hop on the way to " +
+                "\"${SshHostResolver.displayName(profile)}\" (chain: " +
+                hops.joinToString(" then ") { "\"${SshHostResolver.displayName(it)}\"" } + ")."
+        return "Error: the command did NOT run on the host: " +
+            SshCommand.describe(failure, SshHostResolver.displayName(blamed)) + via +
             if (SshCommand.needsUser(failure)) " Do not retry; tell the user." else ""
+    }
+
+    /** [failureText] with the blamed hop read from ssh's own [output]. */
+    fun failureText(
+        context: Context,
+        failure: SshCommand.Failure,
+        profile: SshHostProfile,
+        output: String,
+    ): String {
+        val hops = chainOrSelf(context, profile)
+        return failureText(failure, profile, hops, SshCommand.attributeHop(output, hops))
+    }
 
     // ----------------------------------------------------------------- test
 
     sealed class TestOutcome {
         data class Ok(val millis: Long, val system: String) : TestOutcome()
-        data class NeedsTrust(val key: SshKnownHosts.HostKey) : TestOutcome()
+        /** [hop] is the first untrusted hop of the chain; pin it and test again to walk on. */
+        data class NeedsTrust(val key: SshKnownHosts.HostKey, val hop: SshHostProfile) : TestOutcome()
         data class Failed(val message: String) : TestOutcome()
     }
 
@@ -523,17 +656,32 @@ object SshRunner {
 
     private suspend fun testOnce(context: Context, profile: SshHostProfile): TestOutcome {
         if (sandboxDir(context) == null) return TestOutcome.Failed(NOT_READY.removePrefix("Error: ").replaceFirstChar { it.uppercase() })
-        jumpRefusal(context, profile)?.let {
-            return TestOutcome.Failed(it.removePrefix("Error: ").replaceFirstChar { c -> c.uppercase() })
+        val (hops, chainError) = chainOf(context, profile)
+        if (hops == null) {
+            return TestOutcome.Failed(chainError!!.removePrefix("Error: ").replaceFirstChar { it.uppercase() })
         }
-        if (!SshKnownHosts.isPinned(context, profile.host, profile.port)) {
-            return when (val p = probe(context, null, profile)) {
-                is Probe.Key -> TestOutcome.NeedsTrust(p.key)
-                is Probe.Failed -> TestOutcome.Failed(sentence(p.failure, profile))
+        // Walk the chain outermost first: the first untrusted hop is probed
+        // (through the hops before it, which are already pinned) and its
+        // fingerprint shown; pinning it and testing again walks to the next.
+        firstUnpinned(context, hops)?.let { hop ->
+            return when (val p = probe(context, null, hop)) {
+                is Probe.Key -> TestOutcome.NeedsTrust(p.key, hop)
+                is Probe.Failed -> TestOutcome.Failed(
+                    (p.message ?: sentence(p.failure, hop))
+                        .removePrefix("Error: ").replaceFirstChar { it.uppercase() },
+                )
             }
         }
-        val r = runScript(context, null, profile, "uname -sm 2>/dev/null || echo unknown", 30_000L)
-        SshCommand.classify(r.exitCode, r.output)?.let { return TestOutcome.Failed(sentence(it, profile)) }
+        val r = runScript(
+            context, null, profile, "uname -sm 2>/dev/null || echo unknown",
+            30_000L + (hops.size - 1) * SshCommand.CONNECT_TIMEOUT_SEC * 1000L,
+        )
+        SshCommand.classify(r.exitCode, r.output)?.let {
+            val blamed = SshCommand.attributeHop(r.output, hops)
+            val via = if (blamed.id == profile.id) "" else
+                " \"${SshHostResolver.displayName(blamed)}\" is a jump hop on the way to \"${SshHostResolver.displayName(profile)}\"."
+            return TestOutcome.Failed(sentence(it, blamed) + via)
+        }
         if (r.exitCode == -1 && r.output.startsWith("Error: ")) return TestOutcome.Failed(r.output.removePrefix("Error: "))
         if (r.exitCode == 124) return TestOutcome.Failed("The test timed out.")
         if (r.exitCode != 0) return TestOutcome.Failed("Connected, but the test command returned status ${r.exitCode}.")

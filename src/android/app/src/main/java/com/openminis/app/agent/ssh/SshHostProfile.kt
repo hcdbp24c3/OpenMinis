@@ -27,18 +27,17 @@ data class SshHostProfile(
     /**
      * Id of another saved host to connect through (ProxyJump), or empty for a
      * direct connection. The reference is by stable id, so renaming either
-     * host keeps the binding. Transport through a jump host is not wired yet:
-     * a profile with one set REFUSES to connect (see SshRunner) rather than
-     * silently connecting directly — the field exists so an imported
-     * ssh_config ProxyJump is recorded, visible and removable, never dropped
-     * or bypassed.
+     * host keeps the binding. The jump host may itself jump, forming a chain
+     * of up to [SshHostResolver.MAX_JUMP_HOPS] hops that SshRunner connects
+     * through with a generated OpenSSH config; a broken chain or an
+     * untrusted hop refuses rather than silently connecting directly.
      */
     val jumpHostId: String = "",
     /**
-     * What an import could not fully represent about the jump topology
-     * (e.g. a multi-hop ProxyJump where only the last hop is recorded),
+     * What an import could not fully represent about the jump topology,
      * shown in Settings so the information is not silently lost (audit
-     * S-T7). Empty for a plain direct or single-hop host.
+     * S-T7). Empty for a plain direct or single-hop host, and for a
+     * multi-hop ProxyJump rebuilt as a chain.
      */
     val jumpNote: String = "",
 ) {

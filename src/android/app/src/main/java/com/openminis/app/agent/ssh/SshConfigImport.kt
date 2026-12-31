@@ -32,7 +32,10 @@ import org.json.JSONObject
  * different endpoint. A ProxyJump reference resolves by exact name/id/
  * endpoint only, against hosts that will actually be saved; a host whose
  * jump host cannot be resolved (or is itself skipped) is SKIPPED with a
- * warning rather than imported as a direct connection it is not.
+ * warning rather than imported as a direct connection it is not. A
+ * multi-hop `ProxyJump a,b` is rebuilt as a chain through each hop's own
+ * jump host when every hop resolves and intermediate hops are part of the
+ * import; otherwise the host is skipped rather than shortened.
  *
  * Pure and unit-tested. No regex with literal braces (ICU).
  */
@@ -495,58 +498,119 @@ object SshConfigImport {
             warnings.add("\"${profile.name}\" skipped: $reason")
             if (existing.none { it.id == id }) created-- else updated--
         }
+        val processedRefs = HashSet<String>()
         var progressed = true
         while (progressed) {
             progressed = false
             for ((id, ref) in jumpRefs) {
-                if (id in skipped) continue
+                if (id in skipped || id in processedRefs) continue
                 val profile = staged[id] ?: continue
-                if (profile.jumpHostId.isNotEmpty()) continue
+                // A jumpHostId set by linking another host's multi-hop
+                // chain does not excuse this host's own ProxyJump: it is
+                // still resolved below (and must agree, checked at link
+                // time), or its earlier hops would be silently dropped.
+                if (profile.jumpHostId.isNotEmpty() && id !in jumpRefs) continue
+                processedRefs.add(id)
                 val hops = ref.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                val target = hops.lastOrNull().orEmpty()
-                if (target.equals("none", ignoreCase = true)) continue
-                when (val r = SshHostResolver.resolveExact(finalHosts(), target)) {
-                    is SshHostResolver.Result.Found -> {
-                        if (r.profile.id == id) {
-                            skip(id, "its jump host \"$target\" is itself.")
-                            progressed = true
-                        } else {
-                            val note = if (hops.size > 1) {
-                                "ProxyJump ${hops.joinToString(",")} (multi-hop: only the last hop " +
-                                    "\"${r.profile.name}\" is recorded; set that hop's own jump host " +
-                                    "to rebuild the chain)"
-                            } else {
-                                profile.jumpNote
-                            }
-                            if (hops.size > 1) {
-                                warnings.add(
-                                    "\"${profile.name}\" had a multi-hop ProxyJump ($ref): only the last hop " +
-                                        "is recorded and the full chain is kept in its jump note; it will not " +
-                                        "connect directly. Set that hop's own jump host to rebuild the chain.",
-                                )
-                            }
-                            val linked = profile.copy(jumpHostId = r.profile.id, jumpNote = note)
-                            staged[id] = linked
+                if (hops.isEmpty() || hops.all { it.equals("none", ignoreCase = true) }) continue
+                // Resolve EVERY hop, not just the last: ProxyJump a,b is
+                // the chain a then b then this host, and the model holds
+                // one jumpHostId per host, so it is rebuilt as this host
+                // jumping through b and b jumping through a. A hop that
+                // cannot be resolved, or an intermediate hop whose own
+                // jump cannot be set here, skips the host - importing a
+                // shortened chain would connect through the wrong topology.
+                val resolved = ArrayList<SshHostProfile>()
+                var hopProblem: String? = null
+                for (hopRef in hops) {
+                    if (hopRef.equals("none", ignoreCase = true)) {
+                        hopProblem = "its ProxyJump \"$ref\" mixes \"none\" with real hops."
+                        break
+                    }
+                    when (val r = SshHostResolver.resolveExact(finalHosts(), hopRef)) {
+                        is SshHostResolver.Result.Found -> resolved.add(r.profile)
+                        is SshHostResolver.Result.Ambiguous -> {
+                            hopProblem = "its jump host \"$hopRef\" is ambiguous (matches " +
+                                r.matches.joinToString(", ") { "\"${it.name}\"" } +
+                                "). Rename a host or fix the ProxyJump, then import again."
+                            break
+                        }
+                        SshHostResolver.Result.Unknown -> {
+                            hopProblem = "its jump host \"$hopRef\" is not a saved or imported host. " +
+                                "Import or add the jump host first, then import again."
+                            break
                         }
                     }
-                    is SshHostResolver.Result.Ambiguous -> {
-                        skip(
-                            id,
-                            "its jump host \"$target\" is ambiguous (matches " +
-                                r.matches.joinToString(", ") { "\"${it.name}\"" } +
-                                "). Rename a host or fix the ProxyJump, then import again.",
-                        )
-                        progressed = true
-                    }
-                    SshHostResolver.Result.Unknown -> {
-                        skip(
-                            id,
-                            "its jump host \"$target\" is not a saved or imported host. " +
-                                "Import or add the jump host first, then import again.",
-                        )
-                        progressed = true
-                    }
                 }
+                if (hopProblem != null) {
+                    skip(id, hopProblem)
+                    progressed = true
+                    continue
+                }
+                if (resolved.any { it.id == id }) {
+                    skip(id, "its jump host chain \"$ref\" includes itself.")
+                    progressed = true
+                    continue
+                }
+                if (resolved.distinctBy { it.id }.size != resolved.size) {
+                    skip(
+                        id,
+                        "its ProxyJump \"$ref\" repeats a hop, which one jump host per host cannot " +
+                            "represent. Simplify the chain, then import again.",
+                    )
+                    progressed = true
+                    continue
+                }
+                // Link intermediate hops: hop i must jump through hop i-1.
+                // Only a hop staged in this import may be re-pointed, and
+                // only when it does not already jump somewhere else (its
+                // own ProxyJump wins; a conflict skips this host rather
+                // than silently rewriting another host's topology).
+                var linkProblem: String? = null
+                val links = ArrayList<Pair<String, String>>() // staged id -> jump id
+                for (i in 1 until resolved.size) {
+                    val hop = resolved[i]
+                    val want = resolved[i - 1].id
+                    val current = staged[hop.id]?.jumpHostId ?: hop.jumpHostId
+                    when {
+                        current == want -> Unit
+                        current.isNotEmpty() -> linkProblem =
+                            "its multi-hop ProxyJump \"$ref\" needs \"${hop.name}\" to jump through " +
+                                "\"${resolved[i - 1].name}\", but \"${hop.name}\" already jumps elsewhere. " +
+                                "Fix that host's jump host, then import again."
+                        hop.id !in staged -> linkProblem =
+                            "its multi-hop ProxyJump \"$ref\" needs \"${hop.name}\" to jump through " +
+                                "\"${resolved[i - 1].name}\", but \"${hop.name}\" is not part of this import " +
+                                "and will not be re-pointed silently. Set its jump host in Settings, then import again."
+                        hop.id in jumpRefs && jumpRefs[hop.id]?.isNotBlank() == true &&
+                            (SshHostResolver.resolveExact(finalHosts(), jumpRefs[hop.id]!!.split(',').last().trim())
+                                as? SshHostResolver.Result.Found)?.profile?.id != want -> linkProblem =
+                            "its multi-hop ProxyJump \"$ref\" needs \"${hop.name}\" to jump through " +
+                                "\"${resolved[i - 1].name}\", but the import gives \"${hop.name}\" its own " +
+                                "ProxyJump. Make them agree, then import again."
+                        else -> links.add(hop.id to want)
+                    }
+                    if (linkProblem != null) break
+                }
+                if (linkProblem != null) {
+                    skip(id, linkProblem)
+                    progressed = true
+                    continue
+                }
+                for ((hopId, want) in links) {
+                    staged[hopId]?.let { staged[hopId] = it.copy(jumpHostId = want) }
+                }
+                if (resolved.size > 1) {
+                    warnings.add(
+                        "\"${profile.name}\" had a multi-hop ProxyJump ($ref): rebuilt as the chain " +
+                            (resolved.map { "\"${it.name}\"" } + "\"${profile.name}\"").joinToString(" then ") +
+                            ". Test it to trust each hop's fingerprint in order.",
+                    )
+                }
+                staged[id] = profile.copy(
+                    jumpHostId = resolved.last().id,
+                    jumpNote = if (resolved.size > 1) "" else profile.jumpNote,
+                )
             }
             // A chain that loops, runs too deep, or points at a skipped
             // host is refused per host; pruning may cascade.

@@ -135,9 +135,9 @@ object SshShell {
                 if (prepared.clearDir) SshEnvironment.setDir(context, prepared.sessionId, profile.id, null)
                 prepared.rememberDir?.let { SshEnvironment.setDir(context, prepared.sessionId, profile.id, it) }
             }
-            render(profile, prepared.dir, output, exitCode, failure)
+            render(profile, prepared.dir, output, exitCode, failure, SshRunner.chainOrSelf(context, profile))
         } catch (_: Exception) {
-            SshCommand.scrub(output, profile)
+            SshCommand.scrub(output, SshRunner.chainOrSelf(context, profile))
         }
     }
 
@@ -148,19 +148,21 @@ object SshShell {
         output: String,
         exitCode: Int,
         failure: SshCommand.Failure?,
+        hops: List<SshHostProfile> = listOf(profile),
     ): String {
-        val clean = SshCommand.scrub(SshCommand.stripCarriageReturns(output), profile)
+        val clean = SshCommand.scrub(SshCommand.stripCarriageReturns(output), hops)
         if (failure != null) {
             // ssh's own message is replaced by ours; anything the command printed
             // before the connection broke is kept above it.
             val kept = clean.lines()
                 .filterNot { isSshNoise(it) }
                 .joinToString("\n").trim()
-            val head = SshRunner.failureText(failure, profile)
+            val blamed = SshCommand.attributeHop(output, hops)
+            val head = SshRunner.failureText(failure, profile, hops, blamed)
             val started = kept.isNotEmpty() && failure != SshCommand.Failure.NO_CLIENT && failure != SshCommand.Failure.NO_BASE64
             return if (started) {
                 "$kept\n\n[SSH] The connection ended while the command was running: " +
-                    SshCommand.describe(failure, SshHostResolver.displayName(profile)) + " Whether the command finished on the host is unknown; check before repeating it."
+                    SshCommand.describe(failure, SshHostResolver.displayName(blamed)) + " Whether the command finished on the host is unknown; check before repeating it."
             } else {
                 head
             }
