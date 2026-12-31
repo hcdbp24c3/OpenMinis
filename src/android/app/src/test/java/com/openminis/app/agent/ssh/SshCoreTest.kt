@@ -199,7 +199,7 @@ class SshCoreTest {
     @Test
     fun `every real connection checks the host key strictly and offers no agent`() {
         for (mode in listOf(SshCommand.Mode.TTY, SshCommand.Mode.PIPE)) {
-            val o = SshCommand.sshOptions(SshCommand.Launch(profile(), mode, "true", keyFile = "/root/.minis-ssh/key_p-1"))
+            val o = SshCommand.sshOptions(SshCommand.Launch(profile(), mode, "true", keyFile = "/root/.minis-ssh-private/k_x_0"))
             assertTrue(o.contains("StrictHostKeyChecking=yes"))
             assertFalse(o.any { it.startsWith("StrictHostKeyChecking=") && it != "StrictHostKeyChecking=yes" })
             assertTrue(o.contains("UserKnownHostsFile=" + SshCommand.KNOWN_HOSTS_FILE))
@@ -214,16 +214,16 @@ class SshCoreTest {
     @Test
     fun `the probe trusts nothing and offers no credential`() {
         val o = SshCommand.sshOptions(
-            SshCommand.Launch(profile(), SshCommand.Mode.PROBE, "true", keyFile = "/k", secretFile = "/s", knownHostsFile = "/root/.minis-ssh/p_1"),
+            SshCommand.Launch(profile(), SshCommand.Mode.PROBE, "true", keyFile = "/k", knownHostsFile = "/root/.minis-ssh-private/p_1"),
         )
-        assertTrue(o.contains("UserKnownHostsFile=/root/.minis-ssh/p_1"))
+        assertTrue(o.contains("UserKnownHostsFile=/root/.minis-ssh-private/p_1"))
         assertFalse(o.contains("UserKnownHostsFile=" + SshCommand.KNOWN_HOSTS_FILE))
         assertTrue(o.contains("PubkeyAuthentication=no"))
         assertTrue(o.contains("PasswordAuthentication=no"))
         assertTrue(o.contains("BatchMode=yes"))
         assertFalse(o.contains("IdentityFile=/k"))
         val text = SshCommand.launcher(
-            SshCommand.Launch(profile(), SshCommand.Mode.PROBE, "true", secretFile = "/s", knownHostsFile = "/root/.minis-ssh/p_1"),
+            SshCommand.Launch(profile(), SshCommand.Mode.PROBE, "true", knownHostsFile = "/root/.minis-ssh-private/p_1"),
         )
         assertFalse(text.contains("SSH_ASKPASS"))
     }
@@ -232,7 +232,7 @@ class SshCoreTest {
     fun `no launcher ever disables host key checking`() {
         for (mode in SshCommand.Mode.values()) {
             for (reuse in listOf(false, true)) {
-                val text = SshCommand.launcher(SshCommand.Launch(profile(port = 2222), mode, "true", secretFile = "/root/.minis-ssh/s_1", reuse = reuse))
+                val text = SshCommand.launcher(SshCommand.Launch(profile(port = 2222), mode, "true", secretManifest = "/root/.minis-ssh-private/s_1.manifest", secretPrefix = "/root/.minis-ssh-private/s_1_", reuse = reuse))
                 assertFalse(text.contains("StrictHostKeyChecking=no"))
                 assertFalse(text.contains("StrictHostKeyChecking=off"))
             }
@@ -242,11 +242,11 @@ class SshCoreTest {
     @Test
     fun `a password never appears in the launcher only the name of its one-shot file`() {
         val text = SshCommand.launcher(
-            SshCommand.Launch(profile(auth = SshHostProfile.AUTH_PASSWORD, key = ""), SshCommand.Mode.TTY, "true", secretFile = "/root/.minis-ssh/s_abc"),
+            SshCommand.Launch(profile(auth = SshHostProfile.AUTH_PASSWORD, key = ""), SshCommand.Mode.TTY, "true", secretManifest = "/root/.minis-ssh-private/s_abc.manifest", secretPrefix = "/root/.minis-ssh-private/s_abc_"),
         )
         assertTrue(text.contains("SSH_ASKPASS='/root/.minis-ssh-private/askpass'"))
         assertTrue(text.contains("SSH_ASKPASS_REQUIRE=force"))
-        assertTrue(text.contains("MINIS_SSH_SECRET_FILE='/root/.minis-ssh/s_abc'"))
+        assertTrue(text.contains("MINIS_SSH_SECRET_MANIFEST='/root/.minis-ssh-private/s_abc.manifest'"))
         assertFalse(text.contains("'BatchMode=yes'"))
         assertTrue(text.contains("'PubkeyAuthentication=no'"))
         assertFalse(text.contains("sshpass"))
@@ -255,7 +255,7 @@ class SshCoreTest {
 
     @Test
     fun `the launcher puts the host after a double dash and picks the terminal mode`() {
-        val tty = SshCommand.launcher(SshCommand.Launch(profile(port = 2222), SshCommand.Mode.TTY, "REMOTE", keyFile = "/root/.minis-ssh/key_p-1"))
+        val tty = SshCommand.launcher(SshCommand.Launch(profile(port = 2222), SshCommand.Mode.TTY, "REMOTE", keyFile = "/root/.minis-ssh-private/k_x_0"))
         assertTrue(tty.contains(" -tt -- 'example.com' 'REMOTE' </dev/null\n"))
         assertTrue(tty.contains("'-p' '2222' '-l' 'user'"))
         assertTrue(tty.contains("-o ControlPath=none"))
@@ -295,7 +295,7 @@ class SshCoreTest {
             SshCommand.Failure.HOST_KEY_CHANGED,
             c("@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed."),
         )
-        assertEquals(SshCommand.Failure.KEY_FILE, c("Load key \"/root/.minis-ssh/key_p-1\": invalid format"))
+        assertEquals(SshCommand.Failure.KEY_FILE, c("Load key \"/root/.minis-ssh-private/k_x_0\": invalid format"))
         assertEquals(SshCommand.Failure.CLOSED, c("kex_exchange_identification: Connection closed by remote host"))
         assertEquals(SshCommand.Failure.OTHER, c("something unexpected"))
     }

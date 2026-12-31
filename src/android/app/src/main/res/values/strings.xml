@@ -3324,5 +3324,6 @@
     <string name="ssh_export_orphan_warning">Warning: %1$s jump through a host that no longer exists. They are exported as missing their jump host, not as direct connections, and will be skipped on import until the jump host exists.</string>
     <string name="ssh_import_changes_header">Changes:</string>
     <string name="ssh_import_and_more">…and %1$d more.</string>
+    <string name="ssh_jump_footer">This host connects through the jump host (ProxyJump), which may itself jump through another host, up to 5 hops. Every hop logs in with its own saved login and its host key must be trusted: Test connection walks the chain and asks for each fingerprint in order. It never connects directly instead.</string>
     <string name="ssh_notice_title">SSH hosts</string>
 </resources>

@@ -100,7 +100,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
     // (done, total) while Test all runs; null otherwise.
     var testAllProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var results by remember { mutableStateOf<Map<String, TestLine>>(emptyMap()) }
-    var trust by remember { mutableStateOf<Pair<SshHostProfile, SshKnownHosts.HostKey>?>(null) }
+    var trust by remember { mutableStateOf<Triple<SshHostProfile, SshHostProfile, SshKnownHosts.HostKey>?>(null) }
     var confirmDelete by remember { mutableStateOf<SshHostProfile?>(null) }
     var confirmForget by remember { mutableStateOf<SshHostProfile?>(null) }
     var showImport by remember { mutableStateOf(false) }
@@ -125,7 +125,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
             when (outcome) {
                 is SshRunner.TestOutcome.Ok ->
                     results = results + (profile.id to TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true))
-                is SshRunner.TestOutcome.NeedsTrust -> trust = profile to outcome.key
+                is SshRunner.TestOutcome.NeedsTrust -> trust = Triple(profile, outcome.hop, outcome.key)
                 is SshRunner.TestOutcome.Failed -> results = results + (profile.id to TestLine(outcome.message, false))
             }
         }
@@ -159,7 +159,11 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             is SshRunner.TestOutcome.Ok ->
                                 TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true)
                             is SshRunner.TestOutcome.NeedsTrust ->
-                                TestLine("Host key not trusted yet. Use Test connection on this host to see and trust its fingerprint.", false)
+                                TestLine(
+                                    "Host key of \"${outcome.hop.name}\" not trusted yet. Use Test connection on this host " +
+                                        "to see and trust each hop's fingerprint in order.",
+                                    false,
+                                )
                             is SshRunner.TestOutcome.Failed -> TestLine(outcome.message, false)
                         })
                     },
@@ -232,7 +236,10 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 SshKnownHosts.pinned(context, profile.host, profile.port)
                             }
                             val lastTest = remember(version, profile.id) { SshHostStore.lastTest(context, profile.id) }
-                            val jumpName = profiles.firstOrNull { it.id == profile.jumpHostId }?.name
+                            val jumpChain = (SshHostResolver.jumpChain(profiles, profile)
+                                as? SshHostResolver.Chain.Ok)?.hops?.dropLast(1)
+                            val jumpName = jumpChain?.joinToString(" then ") { "\"${it.name}\"" }
+                                ?: if (profile.jumpHostId.isEmpty()) null else "a missing or broken jump chain"
                             val line = results[profile.id]
                             SettingsSection(
                                 header = profile.name,
@@ -255,7 +262,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                     title = SshProfileRules.address(profile),
                                     subtitle = (if (profile.auth == SshHostProfile.AUTH_KEY) "SSH key" else "Password") +
                                         (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir) +
-                                        (if (jumpName == null) "" else " · via \"$jumpName\"") +
+                                        (if (jumpName == null) "" else " · via $jumpName") +
                                         (if (profile.jumpNote.isEmpty()) "" else " · " + profile.jumpNote),
                                     // Locked while a Test runs: editing or
                                     // deleting from a stale snapshot is how
@@ -371,13 +378,18 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         }
     }
 
-    trust?.let { (profile, key) ->
+    trust?.let { (original, profile, key) ->
         AlertDialog(
             onDismissRequest = { trust = null },
             title = { Text("Trust this host key?") },
             text = {
                 Column {
-                    Text("First connection to \"${profile.name}\" (${SshProfileRules.address(profile)}). The server presented this key:")
+                    Text(
+                        "First connection to \"${profile.name}\" (${SshProfileRules.address(profile)})" +
+                            (if (original.id == profile.id) "" else
+                                ", a jump hop on the way to \"${original.name}\"") +
+                            ". The server presented this key:",
+                    )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         SshKnownHosts.typeLabel(key.type) + "\n" + SshKnownHosts.fingerprint(key),
@@ -405,9 +417,11 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             "so nothing was trusted. Test it again to see the current fingerprint."
                     } else {
                         SshKnownHosts.pin(context, fresh.host, fresh.port, key)
-                        SshRunner.invalidateControlMasters(context, listOf(fresh))
+                        SshRunner.invalidateControlMasters(context, listOf(fresh, original))
                         SshRunner.purgeLegacySandboxFiles(context)
-                        runTest(fresh)
+                        // Re-test the original host: the walk continues to
+                        // the next untrusted hop, or connects through.
+                        runTest(SshHostStore.profile(context, original.id) ?: fresh)
                     }
                 }) { Text("Trust") }
             },
@@ -484,8 +498,9 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 val jobs = SshJobs.forHost(context, profile.id)
                                 var dirsRemoved = 0
                                 val dirsLeft = ArrayList<String>()
-                                val reachable = profile.jumpHostId.isEmpty() &&
-                                    SshKnownHosts.isPinned(context, profile.host, profile.port)
+                                val chain = SshRunner.chainOrSelf(context, profile)
+                                val reachable = SshRunner.chainRefusal(context, profile) == null &&
+                                    chain.all { SshKnownHosts.isPinned(context, it.host, it.port) }
                                 for ((index, job) in jobs.withIndex()) {
                                     var removed = false
                                     if (reachable && index < 10) {
@@ -823,9 +838,7 @@ private fun SshHostEditor(
         if (others.isNotEmpty()) {
             SettingsSection(
                 header = "Jump host (ProxyJump)",
-                footer = "Connecting through a jump host is not supported yet: a host with one set refuses to " +
-                    "connect rather than connecting directly. The setting is kept so an imported ProxyJump is " +
-                    "not lost; clear it if this host is reachable directly.",
+                footer = stringResource(R.string.ssh_jump_footer),
             ) {
                 SettingsRow(
                     title = "None (direct)",

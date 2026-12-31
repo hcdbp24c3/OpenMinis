@@ -3293,5 +3293,6 @@
     <string name="ssh_export_orphan_warning">Cảnh báo: %1$s nhảy qua một host không còn tồn tại. Chúng được xuất ra với trạng thái thiếu jump host, không phải kết nối trực tiếp, và sẽ bị bỏ qua khi nhập cho tới khi jump host tồn tại.</string>
     <string name="ssh_import_changes_header">Thay đổi:</string>
     <string name="ssh_import_and_more">…và %1$d mục nữa.</string>
+    <string name="ssh_jump_footer">Host này kết nối qua jump host (ProxyJump), jump host có thể nhảy qua host khác nữa, tối đa 5 hop. Mỗi hop đăng nhập bằng thông tin đã lưu của chính nó và khóa host của từng hop phải được tin cậy: Test connection đi dọc chuỗi và hỏi fingerprint từng hop theo thứ tự. Không bao giờ kết nối trực tiếp thay thế.</string>
     <string name="ssh_notice_title">SSH hosts</string>
 </resources>

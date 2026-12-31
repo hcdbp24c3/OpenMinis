@@ -211,7 +211,7 @@ class SshAudit49171Test {
     }
 
     @Test
-    fun `import jump orphan cascades and multi hop keeps its note`() {
+    fun `import jump orphan cascades and a repeated hop is skipped`() {
         var n = 0
         val plan = SshConfigImport.planImport(
             existing = emptyList(),
@@ -246,10 +246,10 @@ class SshAudit49171Test {
         assertFalse("inner" in names) // last hop missing: skipped, not direct
         assertFalse("stranded" in names)
         assertFalse("dependent" in names) // jump target itself skipped
-        val multi = plan.saves.first { it.name == "multihop" }
-        assertTrue(multi.jumpHostId.isNotEmpty())
-        assertTrue(multi.jumpNote.contains("multi-hop"))
-        assertTrue(plan.warnings.any { it.contains("multi-hop") })
+        // bastion,bastion repeats a hop: one jumpHostId per host cannot
+        // represent it, so the host is skipped, never shortened.
+        assertFalse("multihop" in names)
+        assertTrue(plan.warnings.any { it.contains("repeats a hop") })
         // No saved profile points at a host that was not saved.
         val savedIds = plan.saves.map { it.id }.toSet()
         assertTrue(plan.saves.all { it.jumpHostId.isEmpty() || it.jumpHostId in savedIds })

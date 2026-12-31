@@ -99,6 +99,22 @@ class SshWiringTest {
         assertTrue(runner.contains("mapOf(SshCommand.PRIVATE_DIR to run.absolutePath)"))
         assertTrue(runner.contains("prepared.runDir.deleteRecursively()"))
         assertFalse(runner.contains("\"key_\" + profile.id"))
+        // ProxyJump integration: the generated config, manifest, per-hop
+        // secrets and keys are written into the same private run directory
+        // and addressed under PRIVATE_DIR, never in the rootfs; legacy
+        // chain configs are swept on sight and no persistent known_hosts
+        // projection is refreshed back into the guest.
+        assertTrue(runner.contains("configFile = if (hops.size > 1) privateGuest(\"c_\" + id + \".conf\")"))
+        assertTrue(runner.contains("writePrivate(File(run, \"c_\" + id + \".conf\"), SshCommand.configText(launch))"))
+        assertTrue(runner.contains("manifestGuest = privateGuest(manifestName)"))
+        assertTrue(runner.contains("file = privateGuest(secretName)"))
+        assertTrue(runner.contains("keyGuest = privateGuest(name)"))
+        assertTrue(runner.contains("knownHostsGuest = privateGuest(name)"))
+        assertFalse(runner.contains("guest(\"c_\""))
+        assertFalse(runner.contains("guest(\"s_\""))
+        assertFalse(runner.contains("\"key_\" + hop.id"))
+        assertFalse(runner.contains("refreshKnownHostsProjection"))
+        assertTrue(runner.contains("n.startsWith(\"c_\")"))
         val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
         assertTrue(vm.contains("extraBindMounts = m15Ssh?.bindMounts ?: emptyMap()"))
         val coordinator = ProductionSources.read("sandbox/ExecutionCoordinator.kt")
