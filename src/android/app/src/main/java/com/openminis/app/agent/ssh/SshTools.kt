@@ -379,8 +379,8 @@ object SshTools {
                 return fail(
                     localOnly(
                         "shell_job", label,
-                        "To run something long on the host, start it detached with shell_execute " +
-                            "(`nohup <command> > job.log 2>&1 &`) and read job.log later. For a job in the local sandbox, " +
+                        "To run something long on the host, use ssh_job_start (detached on the host, " +
+                            "polled with ssh_job_status / ssh_job_logs). For a job in the local sandbox, " +
                             "the user has to switch the conversation back to Local first.",
                     ),
                 )

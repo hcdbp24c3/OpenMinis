@@ -69,6 +69,7 @@ internal fun toolAccentColor(toolName: String): Color = when (toolName) {
     "web_fetch" -> Color(0xFF5E5CE6)     // indigo: the reader, distinct from search
     "ask_user_question", "AskUserQuestion" -> Color(0xFFFF9500)  // orange: waiting on the user
     "repo_digest" -> Color(0xFF34C759)        // green: reading a codebase
+    "ssh_hosts", "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs", "ssh_job_list", "ssh_job_kill", "ssh_job_clear" -> Color(0xFF34C759)  // green: a shell, on a server
     // [T-sub-agents-v1] Current name + the pre-rename one still in shipped transcripts.
     "subagent_task", "delegate_task", "agent_status" -> HelperAccentStatic  // iOS: HelperAccent.color (electric violet)
     else -> Color(0xFF8E8E93)
@@ -88,6 +89,7 @@ internal fun toolIconFor(toolName: String) = when (toolName) {
     "web_fetch" -> Icons.Default.Download              // iOS: arrow.down.doc
     "ask_user_question", "AskUserQuestion" -> Icons.Default.Help               // iOS: questionmark.circle
     "repo_digest" -> Icons.Default.Code                     // iOS: chevron.left.forwardslash.chevron.right
+    "ssh_hosts", "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs", "ssh_job_list", "ssh_job_kill", "ssh_job_clear" -> Icons.Default.Terminal
     "subagent_task", "delegate_task", "agent_status" -> Icons.Default.Groups  // iOS: person.2.wave.2
     else -> Icons.Default.Build
 }
@@ -112,6 +114,7 @@ internal fun toolIconResFor(toolName: String?): Int = when (toolName) {
     "web_fetch" -> R.drawable.ic_tool_search
     "ask_user_question", "AskUserQuestion" -> R.drawable.ic_tool_search
     "repo_digest" -> R.drawable.ic_tool_search
+    "ssh_hosts", "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs", "ssh_job_list", "ssh_job_kill", "ssh_job_clear" -> R.drawable.ic_tool_terminal
     "subagent_task", "delegate_task", "agent_status" -> R.drawable.ic_tool_groups
     else -> R.drawable.ic_tool_build
 }
@@ -132,6 +135,7 @@ internal fun toolAccentColorInt(toolName: String?): Int = when (toolName) {
     "web_fetch" -> 0xFF5E5CE6.toInt()
     "ask_user_question", "AskUserQuestion" -> 0xFFFF9500.toInt()
     "repo_digest" -> 0xFF34C759.toInt()
+    "ssh_hosts", "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs", "ssh_job_list", "ssh_job_kill", "ssh_job_clear" -> 0xFF34C759.toInt()
     "subagent_task", "delegate_task", "agent_status" -> 0xFFAF52DE.toInt()
     else -> 0xFF8E8E93.toInt()
 }
@@ -168,6 +172,14 @@ internal fun friendlyToolTitleFor(toolName: String?): String = when (toolName) {
     "web_fetch" -> "Fetch URL"
     "ask_user_question", "AskUserQuestion" -> "Ask You"
     "repo_digest" -> "Read Repository"
+    "ssh_hosts" -> "List SSH Hosts"
+    "ssh_exec" -> "Run on SSH Host"
+    "ssh_job_start" -> "Start SSH Job"
+    "ssh_job_status" -> "Check SSH Job"
+    "ssh_job_logs" -> "Read SSH Job Log"
+    "ssh_job_list" -> "List SSH Jobs"
+    "ssh_job_kill" -> "Stop SSH Job"
+    "ssh_job_clear" -> "Clear SSH Jobs"
     else -> toolName
         .split('_')
         .filter { it.isNotEmpty() }
@@ -189,6 +201,7 @@ internal fun toolDisplayName(toolName: String): String = when (toolName) {
     "web_fetch" -> "fetcher"
     "ask_user_question", "AskUserQuestion" -> "question"
     "repo_digest" -> "repository"
+    "ssh_hosts", "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs", "ssh_job_list", "ssh_job_kill", "ssh_job_clear" -> "SSH"
     "subagent_task", "delegate_task", "agent_status" -> "agent"
     else -> toolName
 }
@@ -210,6 +223,7 @@ internal fun toolTitleLabel(toolName: String): String = when (toolName) {
     "web_fetch" -> "Minis is fetching a URL"
     "ask_user_question", "AskUserQuestion" -> "Minis is asking you a question"
     "repo_digest" -> "Minis is reading a repository"
+    "ssh_hosts", "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs", "ssh_job_list", "ssh_job_kill", "ssh_job_clear" -> "Minis is using SSH"
     "subagent_task", "delegate_task", "agent_status" -> "Minis is using an Agent"
     else -> "Minis is using ${toolDisplayName(toolName)}"
 }

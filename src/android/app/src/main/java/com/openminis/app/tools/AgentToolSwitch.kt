@@ -44,6 +44,11 @@ enum class AgentToolSwitch(val key: String, val defaultValue: Boolean) {
      *  switch (agent.tools.ask.enabled) were folded into it, see
      *  [migrateAskMergeIfNeeded]. */
     USER_ASK(com.openminis.app.agent.userask.UserAskSettingsSpec.ENABLED_KEY, com.openminis.app.agent.userask.UserAskSettingsSpec.DEFAULT_ENABLED),
+
+    /** ssh_hosts / ssh_exec / ssh_job_* — on by default; the tools are only
+     *  offered at all when the user has saved at least one SSH host, and the
+     *  switch lives with the hosts (Settings › Agent Tools › SSH hosts). */
+    SSH("agent.tools.ssh.enabled", true),
     ;
 
     fun isEnabled(context: Context): Boolean {
@@ -78,6 +83,7 @@ enum class AgentToolSwitch(val key: String, val defaultValue: Boolean) {
             // replayed call from an older transcript.
             "subagent_task", "delegate_task", "agent_status" -> AGENTS
             com.openminis.app.agent.userask.UserAskPromptText.TOOL_NAME -> USER_ASK
+            in com.openminis.app.agent.ssh.SshAgentTools.NAMES -> SSH
             else -> null
         }
 

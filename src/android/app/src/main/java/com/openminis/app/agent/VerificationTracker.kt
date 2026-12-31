@@ -159,7 +159,8 @@ object VerificationRules {
             // A page was loaded, a sub agent was asked, a background job was
             // started or read: the model is exercising something. Unknown
             // quality, but it is not "nothing was checked".
-            "browser_use", "subagent_task", "shell_job" -> return Effect.CHECK
+            "browser_use", "subagent_task", "shell_job",
+            "ssh_exec", "ssh_job_start", "ssh_job_status", "ssh_job_logs" -> return Effect.CHECK
             "shell_execute" -> {
                 if (wasNotRun(output)) return Effect.NONE
                 val command = stringArg(argsJson, "command")

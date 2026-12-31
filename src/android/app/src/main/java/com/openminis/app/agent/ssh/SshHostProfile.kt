@@ -24,6 +24,16 @@ data class SshHostProfile(
     val vaultKeyId: String = "",
     /** Where commands start on the host; empty = the remote home directory. */
     val defaultDir: String = "",
+    /**
+     * Id of another saved host to connect through (ProxyJump), or empty for a
+     * direct connection. The reference is by stable id, so renaming either
+     * host keeps the binding. Transport through a jump host is not wired yet:
+     * a profile with one set REFUSES to connect (see SshRunner) rather than
+     * silently connecting directly — the field exists so an imported
+     * ssh_config ProxyJump is recorded, visible and removable, never dropped
+     * or bypassed.
+     */
+    val jumpHostId: String = "",
 ) {
     companion object {
         const val AUTH_KEY = "key"
@@ -33,7 +43,9 @@ data class SshHostProfile(
 
 /** Pure rules for a profile: what is accepted, and how it is stored. */
 object SshProfileRules {
-    const val NAME_MAX = 40
+    // Free-form label, dsh-ssh style ("US 6-8 (107.175.127.199)"); the id is
+    // the stable identity, so renaming never loses a binding.
+    const val NAME_MAX = 80
     const val HOST_MAX = 253
     const val USER_MAX = 64
     const val DIR_MAX = 512
@@ -112,10 +124,27 @@ object SshProfileRules {
             else -> out.add("Choose how to log in: key or password.")
         }
         dirError(p.defaultDir)?.let { out.add(it) }
+        if (p.jumpHostId.isNotEmpty()) {
+            if (!ID_REGEX.matches(p.jumpHostId)) out.add("Internal error: bad jump host id.")
+            if (p.jumpHostId == p.id) out.add("A host cannot be its own jump host.")
+        }
         return out
     }
 
     fun isValid(p: SshHostProfile): Boolean = errors(p).isEmpty()
+
+    /**
+     * The other profile already using [p]'s name, or null. Names are unique
+     * (dsh-ssh rule): the name is how the user and the model refer to a host,
+     * so two hosts answering to one name would make every reference a guess.
+     * Comparison ignores case and repeated whitespace. Renaming a host to its
+     * own name (same id) is not a conflict.
+     */
+    fun nameConflict(existing: List<SshHostProfile>, p: SshHostProfile): SshHostProfile? {
+        val wanted = SshHostResolver.normalizeRef(p.name)
+        if (wanted.isEmpty()) return null
+        return existing.firstOrNull { it.id != p.id && SshHostResolver.normalizeRef(it.name) == wanted }
+    }
 
     /** `user@host` or `user@host:port` for the settings list. Never sent to the model. */
     fun address(p: SshHostProfile): String =
@@ -132,6 +161,7 @@ object SshProfileRules {
         .put("auth", p.auth)
         .put("vaultKeyId", p.vaultKeyId)
         .put("defaultDir", p.defaultDir)
+        .put("jumpHostId", p.jumpHostId)
 
     fun fromJson(o: JSONObject): SshHostProfile? {
         val p = SshHostProfile(
@@ -143,6 +173,7 @@ object SshProfileRules {
             auth = o.optString("auth", SshHostProfile.AUTH_KEY),
             vaultKeyId = o.optString("vaultKeyId", ""),
             defaultDir = o.optString("defaultDir", ""),
+            jumpHostId = o.optString("jumpHostId", ""),
         )
         // A stored profile that no longer passes the rules is dropped, never repaired:
         // its fields go into a shell script.

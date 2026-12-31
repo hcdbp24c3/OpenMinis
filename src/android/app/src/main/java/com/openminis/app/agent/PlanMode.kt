@@ -94,7 +94,13 @@ object PlanMode {
                     "Put it in your plan instead; the user turns plan mode off when they want it carried out."
             }
         }
-        if (toolName == "shell_execute") {
+        // Detached SSH jobs change a server and outlive the turn; starting,
+        // killing or clearing one is never planning. Listing/checking is.
+        if (toolName == "ssh_job_start" || toolName == "ssh_job_kill" || toolName == "ssh_job_clear") {
+            return "Refused: plan mode is on, so $toolName is unavailable. Put the job in your plan instead; " +
+                "the user turns plan mode off when they want it carried out."
+        }
+        if (toolName == "shell_execute" || toolName == "ssh_exec") {
             val command = try {
                 JSONObject(argsJson).optString("command", "")
             } catch (_: Exception) {
