@@ -594,7 +594,7 @@ object VaultScrubber {
         init {
             next += HashMap()
             fail += 0
-            output += emptyList()
+            output.add(emptyList())
             for ((probe, id) in probes) {
                 var node = 0
                 for (ch in probe) {
@@ -605,7 +605,7 @@ object VaultScrubber {
                         next[node][ch] = next.size
                         next += HashMap()
                         fail += 0
-                        output += emptyList()
+                        output.add(emptyList())
                         next.size - 1
                     }
                 }
