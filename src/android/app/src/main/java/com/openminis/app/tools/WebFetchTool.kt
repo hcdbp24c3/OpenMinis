@@ -68,6 +68,9 @@ object WebFetchTool {
             // [T-android-web-fetch] The DNS guard, not just the URL check: it sees
             // the address actually connected to, and runs again for each redirect.
             .dns(FetchUrlGuard.publicInternetDns())
+            // Validate the initial URL before any socket is opened
+            // (host rules, port rule, vault bound-origin exception).
+            .addInterceptor(FetchUrlGuard.applicationGuard())
             // [T-web-m5] ...and the URL check again for EVERY hop, before that
             // hop's request is written. OkHttp does not consult a custom Dns for
             // an IP-literal host, so a public page that 302s to
@@ -77,6 +80,9 @@ object WebFetchTool {
             // origin: strip them on any redirect hop to another origin
             // (scheme, host or port) instead of forwarding the secret.
             .addNetworkInterceptor(FetchUrlGuard.sensitiveHeaderGuard())
+            // Record that the request reached the wire, so a vault
+            // use-once entry is consumed only when actually sent.
+            .addNetworkInterceptor(FetchUrlGuard.dispatchMarkGuard())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -171,16 +177,20 @@ object WebFetchTool {
     )
 
     internal sealed class LoadResult {
-        class Ok(val page: LoadedPage) : LoadResult()
+        /** [dispatched]: the request reached the wire (see FetchUrlGuard.DispatchMark). */
+        class Ok(val page: LoadedPage, val dispatched: Boolean = false) : LoadResult()
 
         /**
          * [httpCode] when the server answered; [readerWorthTrying] for the
          * failures a reader service can plausibly get past (bot wall, PDF).
+         * [dispatched] distinguishes "sent and refused" from "never sent"
+         * (DNS/connect/TLS/guard), which decides use-once consumption.
          */
         class Fail(
             val message: String,
             val httpCode: Int? = null,
             val readerWorthTrying: Boolean = false,
+            val dispatched: Boolean = false,
         ) : LoadResult()
     }
 
@@ -196,6 +206,9 @@ object WebFetchTool {
         // asking, and whether it may ask at all.
         sessionId: String? = null,
         isSubAgent: Boolean = false,
+        // False in a headless/scheduled run: vault headers are refused,
+        // matching the vault_request gate.
+        userPresent: Boolean = true,
     ): ToolExecutionResult {
         val args = try {
             JSONObject(argsJson)
@@ -227,7 +240,7 @@ object WebFetchTool {
         // (the browser path would not send the header anyway).
         val usesVault = VaultTools.headersUseVault(rawHeaders)
         val headers: Map<String, String>
-        val vaultEntries: List<com.openminis.app.data.vault.VaultEntry>
+        var vaultResolution: VaultTools.FetchResolution? = null
         if (usesVault) {
             if (context == null) {
                 return ToolExecutionResult(
@@ -240,17 +253,22 @@ object WebFetchTool {
                     "Error: vault headers need an http(s) URL with a host.",
                     false, toolTitle = toolTitle,
                 )
-            val (resolved, used, error) = VaultTools.resolveFetchHeaders(
+            val resolution = VaultTools.resolveFetchHeaders(
                 context, sessionId, rawHeaders, target, isSubAgent,
+                userPresent = userPresent,
+                method = method,
+                path = runCatching { java.net.URI(url).path.orEmpty() }.getOrDefault(""),
             )
-            if (error != null || resolved == null) {
-                return ToolExecutionResult(error ?: "Error: vault use refused.", false, toolTitle = toolTitle)
+            if (resolution.error != null || resolution.headers == null) {
+                return ToolExecutionResult(
+                    resolution.error ?: "Error: vault use refused.",
+                    false, toolTitle = toolTitle,
+                )
             }
-            headers = resolved
-            vaultEntries = used
+            headers = resolution.headers
+            vaultResolution = resolution
         } else {
             headers = rawHeaders
-            vaultEntries = emptyList()
         }
         val wantRender = args.optBoolean("render", false) && render != null && !usesVault
         val cacheable = method == "GET" && !usesVault
@@ -311,13 +329,30 @@ object WebFetchTool {
             rawHeaders.keys.filter { FetchUrlGuard.isSensitiveHeaderName(it) }
         val result = load(
             url, method, headers, body, contentType, format, extract, timeoutSeconds,
+            // A vault header is never retried blind: one dispatch per
+            // approved use, so a use-once credential cannot be sent
+            // three times by the 429/5xx retry loop.
+            retries = !usesVault,
             sensitiveHeaders = sensitiveHeaders,
+            allowedOrigin = vaultResolution?.allowedOrigin?.let {
+                FetchUrlGuard.AllowedOrigin(it.scheme, it.host, it.port)
+            },
         )
-        // [T-secure-vault] The credential was sent; a use-once entry goes now.
-        if (context != null && vaultEntries.isNotEmpty()) {
+        // [T-secure-vault] Settle the vault uses by whether the secret
+        // actually went out: dispatched consumes a use-once entry, a
+        // failure before the wire (DNS/TLS/guard) releases its claim.
+        if (context != null && vaultResolution != null && vaultResolution.uses.isNotEmpty()) {
             val store = com.openminis.app.data.vault.SecureVault.store(context)
-            vaultEntries.forEach {
-                com.openminis.app.agent.vault.VaultRequestCenter.consumeIfUseOnce(store, it)
+            val dispatched = when (result) {
+                is LoadResult.Ok -> result.dispatched
+                is LoadResult.Fail -> result.dispatched
+            }
+            vaultResolution.uses.forEach { use ->
+                if (dispatched) {
+                    com.openminis.app.agent.vault.VaultRequestCenter.markDispatched(store, use)
+                } else {
+                    com.openminis.app.agent.vault.VaultRequestCenter.releaseUndispatched(store, use)
+                }
             }
         }
         val readerEnabled = context?.let { WebSearchSettings.readerFallbackEnabled(it) } ?: true
@@ -641,7 +676,10 @@ object WebFetchTool {
         // [audit-p0a] Header names bound to this URL's host (see
         // FetchUrlGuard.SensitiveHeaders); stripped on cross-host hops.
         sensitiveHeaders: Set<String> = emptySet(),
+        // Vault-bound origin allowed a non-standard port (exact match).
+        allowedOrigin: FetchUrlGuard.AllowedOrigin? = null,
     ): LoadResult {
+        val dispatchMark = FetchUrlGuard.DispatchMark()
         // One total deadline for the whole call (connect + redirects + body),
         // not just per-read: a trickling server must not hold the tool open.
         val effectiveClient = client.newBuilder()
@@ -670,16 +708,19 @@ object WebFetchTool {
                 "HEAD" -> builder.head()
                 else -> builder.get()
             }
-            if (sensitiveHeaders.isNotEmpty()) {
+            if (sensitiveHeaders.isNotEmpty() || allowedOrigin != null) {
                 val uri = java.net.URI(url)
                 builder.tag(
                     FetchUrlGuard.SensitiveHeaders::class.java,
                     FetchUrlGuard.SensitiveHeaders(
-                        scheme = uri.scheme.orEmpty(),
-                        host = uri.host.orEmpty(),
+                        scheme = uri.scheme.orEmpty().lowercase(),
+                        // URI.host keeps IPv6 brackets; OkHttp's does not.
+                        host = FetchUrlGuard.normalizeHost(uri.host.orEmpty()),
                         port = if (uri.port > 0) uri.port
                         else if (uri.scheme.equals("http", ignoreCase = true)) 80 else 443,
                         names = sensitiveHeaders,
+                        allowedOrigin = allowedOrigin,
+                        dispatch = dispatchMark,
                     ),
                 )
             }
@@ -701,8 +742,13 @@ object WebFetchTool {
                     if (blocked != null) {
                         return@use LoadResult.Fail("Error after redirect: " + guardMessage(finalUrl, blocked).removePrefix("Error: "))
                     }
-                    if (finalPort != 80 && finalPort != 443) {
-                        return@use LoadResult.Fail("Error: refusing to read a non-standard port ($finalPort) — $finalUrl")
+                    if (finalPort != 80 && finalPort != 443 &&
+                        FetchUrlGuard.hopBlockedReason(finalUrl, finalPort, allowedOrigin) != null
+                    ) {
+                        return@use LoadResult.Fail(
+                            "Error: refusing to read a non-standard port ($finalPort) — $finalUrl",
+                            dispatched = dispatchMark.sent,
+                        )
                     }
 
                     val contentTypeHeader = response.header("Content-Type").orEmpty()
@@ -799,7 +845,17 @@ object WebFetchTool {
             } catch (e: Exception) {
                 LoadResult.Fail(describeFailure(url, e, timeoutSeconds))
             }
-            if (outcome != null) return outcome
+            if (outcome != null) {
+                // Stamp whether the request reached the wire; a vault
+                // use-once entry is consumed only when it did.
+                return when (outcome) {
+                    is LoadResult.Ok -> LoadResult.Ok(outcome.page, dispatchMark.sent)
+                    is LoadResult.Fail -> LoadResult.Fail(
+                        outcome.message, outcome.httpCode,
+                        outcome.readerWorthTrying, dispatchMark.sent,
+                    )
+                }
+            }
         }
     }
 

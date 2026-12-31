@@ -140,6 +140,9 @@ object ShellApproval {
         hasVaultEnv: Boolean = false,
         // [audit-p0a] Network commands ask every time: no remember rows.
         isNetwork: Boolean = false,
+        // Which vault entries go into which variables (metadata only),
+        // so the dialog names them instead of a generic "a vault secret".
+        vaultDetail: String? = null,
     ): PendingConfigChange =
         PendingConfigChange(
             items = listOf(
@@ -149,7 +152,8 @@ object ShellApproval {
                     path = "in $dir",
                     oldDisplay = "",
                     newDisplay = when {
-                        hasVaultEnv -> "uses a vault secret in its environment"
+                        hasVaultEnv -> vaultDetail
+                            ?: "uses a vault secret in its environment"
                         else -> verdict.reason ?: "changes files or state"
                     },
                     verb = "run",
@@ -206,6 +210,7 @@ object ShellApproval {
         // [batch2-permissions] The command carries vault_env bindings: it
         // always prompts, and no grant/category/session remember covers it.
         hasVaultEnv: Boolean = false,
+        vaultDetail: String? = null,
     ): String? {
         val risky = confirmRisky(context)
         val changes = confirmChanges(context)
@@ -263,7 +268,7 @@ object ShellApproval {
             null
         }
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(
-            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv, isNetwork),
+            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv, isNetwork, vaultDetail),
         )) {
             is ConfirmOutcome.Approved -> if (commandApproved(outcome.items)) {
                 if (rememberPrefix != null && rememberApproved(outcome.items)) {

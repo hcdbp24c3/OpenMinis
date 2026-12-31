@@ -202,6 +202,63 @@ class WebFetchToolTest {
     }
 
     @Test
+    fun `octal and out of range numeric hosts are blocked`() {
+        // 0177.0.0.1 is 127.0.0.1 to inet_aton, public-looking decimal.
+        assertTrue(FetchUrlGuard.blockedReason("http://0177.0.0.1/admin") != null)
+        assertTrue(FetchUrlGuard.blockedReason("https://010.0.0.1/") != null)
+        assertTrue(FetchUrlGuard.blockedReason("https://999.1.1.1/") != null)
+        assertTrue(FetchUrlGuard.isNumericHostForm("0177.0.0.1"))
+        assertFalse(FetchUrlGuard.isNumericHostForm("177.0.0.1"))
+        assertFalse(FetchUrlGuard.isNumericHostForm("example.com"))
+    }
+
+    @Test
+    fun `hop guard allows exactly the vault bound origin port`() {
+        val bound = FetchUrlGuard.AllowedOrigin("https", "api.example.com", 8443)
+        // The bound origin itself passes on its non-standard port.
+        assertNull(
+            FetchUrlGuard.hopBlockedReason("https://api.example.com:8443/v1", 8443, bound),
+        )
+        // Another port, host, or scheme is judged by the plain rule.
+        assertTrue(
+            FetchUrlGuard.hopBlockedReason("https://api.example.com:9443/v1", 9443, bound) != null,
+        )
+        assertTrue(
+            FetchUrlGuard.hopBlockedReason("https://evil.example.com:8443/v1", 8443, bound) != null,
+        )
+        assertTrue(
+            FetchUrlGuard.hopBlockedReason("http://api.example.com:8443/v1", 8443, bound) != null,
+        )
+        // No bound origin: non-standard ports stay refused.
+        assertTrue(FetchUrlGuard.hopBlockedReason("https://api.example.com:8443/v1", 8443) != null)
+        // IPv6 bound host compares unbracketed.
+        val boundV6 = FetchUrlGuard.AllowedOrigin("https", "2001:4860:4860::8888", 8443)
+        assertNull(
+            FetchUrlGuard.hopBlockedReason(
+                "https://[2001:4860:4860::8888]:8443/v1", 8443, boundV6,
+            ),
+        )
+    }
+
+    @Test
+    fun `sensitive strip compares IPv6 hosts without brackets`() {
+        assertFalse(
+            FetchUrlGuard.shouldStripSensitive(
+                "https", "[2001:4860:4860::8888]",
+                "https", "2001:4860:4860::8888",
+                originalPort = 8443, port = 8443,
+            ),
+        )
+        assertTrue(
+            FetchUrlGuard.shouldStripSensitive(
+                "https", "[2001:4860:4860::8888]",
+                "https", "2001:4860:4860::8844",
+                originalPort = 8443, port = 8443,
+            ),
+        )
+    }
+
+    @Test
     fun `unsafe addresses cover loopback site-local link-local and public`() {
         assertTrue(FetchUrlGuard.isUnsafeAddress(InetAddress.getByName("127.0.0.1")))
         assertTrue(FetchUrlGuard.isUnsafeAddress(InetAddress.getByName("10.0.0.1")))

@@ -21,6 +21,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -84,34 +85,70 @@ fun SecureVaultScreen(onBack: () -> Unit) {
             onCancel = { editingId = null },
             onSave = { name, kind, host, username, secret, useOnce ->
                 // A binding that does not parse is refused here instead of
-                // being stored in a form that never matches.
+                // being stored in a form that never matches. Adding under
+                // an existing name is refused too — never a silent
+                // overwrite of the stored credential.
                 if (SecureVaultStore.normalizeBinding(host) == null) {
-                    false
+                    "binding"
                 } else if (editing == null) {
-                    store.put(name, kind, host, VaultSecret(username, secret.orEmpty()), useOnce)
-                    entries = store.entries()
-                    audit = store.auditEvents(limit = 30)
-                    editingId = null
-                    true
+                    val duplicate = store.entries()
+                        .any { it.name.equals(name, ignoreCase = true) }
+                    if (duplicate) {
+                        "duplicate"
+                    } else {
+                        runCatching {
+                            store.put(
+                                name, kind, host,
+                                VaultSecret(username, secret.orEmpty()), useOnce,
+                            )
+                        }.fold(
+                            onSuccess = {
+                                entries = store.entries()
+                                audit = store.auditEvents(limit = 30)
+                                editingId = null
+                                null
+                            },
+                            onFailure = { "keystore" },
+                        )
+                    }
                 } else {
                     // Edit in place: the id (and the agent's reference)
                     // survives a rename, a typed secret replaces, an empty
                     // field keeps the sealed value, and renaming onto
                     // another entry's name is refused.
-                    val updated = store.update(
-                        id = editing.id,
-                        name = name,
-                        kind = kind,
-                        host = host,
-                        secret = secret?.let { VaultSecret(username, it) },
-                        useOnce = useOnce,
-                    )
-                    if (updated != null) {
+                    // A typed username with an empty secret still edits
+                    // the login (the store keeps the stored password);
+                    // a typed secret with an empty username keeps the
+                    // stored username.
+                    val payload = when {
+                        secret != null -> VaultSecret(username, secret)
+                        kind == VaultKind.LOGIN && username.isNotEmpty() ->
+                            VaultSecret(username, "")
+                        else -> null
+                    }
+                    val updateResult = runCatching {
+                        store.update(
+                            id = editing.id,
+                            name = name,
+                            kind = kind,
+                            host = host,
+                            secret = payload,
+                            useOnce = useOnce,
+                        )
+                    }
+                    val updated = updateResult.getOrNull()
+                    if (updateResult.isFailure) {
+                        "keystore"
+                    } else if (updated != null) {
                         entries = store.entries()
                         audit = store.auditEvents(limit = 30)
                         editingId = null
+                        null
+                    } else if (payload != null && store.claimActive(editing)) {
+                        "claimed"
+                    } else {
+                        "duplicate"
                     }
-                    updated != null
                 }
             },
             onDelete = editing?.let {
@@ -136,6 +173,7 @@ fun SecureVaultScreen(onBack: () -> Unit) {
         // audit, sub-agent block, use-once) hold in every mode.
         SettingsSection(
             header = stringResource(R.string.secure_vault_protection_header),
+            footer = stringResource(R.string.secure_vault_protection_footer),
         ) {
             VaultApprovalMode.entries.forEach { mode ->
                 SettingsRow(
@@ -255,7 +293,11 @@ fun SecureVaultScreen(onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmRotate = false
-                    val result = store.rotateKey()
+                    val result = runCatching { store.rotateKey() }.getOrElse {
+                        SecureVaultStore.RotateResult(
+                            0, context.getString(R.string.secure_vault_keystore_error),
+                        )
+                    }
                     rotateResult = result.error
                         ?: context.getString(
                             R.string.secure_vault_rotate_done, result.rotated,
@@ -297,7 +339,13 @@ private fun vaultSubtitle(entry: VaultEntry): String {
             VaultKind.TOKEN -> R.string.secure_vault_kind_token
         },
     )
-    val host = entry.host.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+    val host = when {
+        entry.host.isEmpty() ->
+            " · " + stringResource(R.string.secure_vault_unbound)
+        !entry.host.contains("://") ->
+            " · ${entry.host} · " + stringResource(R.string.secure_vault_legacy_binding)
+        else -> " · ${entry.host}"
+    }
     val used = if (entry.lastUsedAtMs > 0) {
         stringResource(
             R.string.secure_vault_last_used,
@@ -315,7 +363,8 @@ private fun vaultSubtitle(entry: VaultEntry): String {
 private fun SecureVaultEditor(
     entry: VaultEntry?,
     onCancel: () -> Unit,
-    onSave: (name: String, kind: VaultKind, host: String, username: String, secret: String?, useOnce: Boolean) -> Boolean,
+    // Returns an error kind ("binding"/"duplicate"/"claimed"/"keystore") or null.
+    onSave: (name: String, kind: VaultKind, host: String, username: String, secret: String?, useOnce: Boolean) -> String?,
     onDelete: (() -> Unit)?,
 ) {
     var name by remember { mutableStateOf(entry?.name.orEmpty()) }
@@ -328,6 +377,18 @@ private fun SecureVaultEditor(
     var saveError by remember { mutableStateOf<String?>(null) }
     val duplicateError = stringResource(R.string.secure_vault_duplicate_name)
     val bindingError = stringResource(R.string.secure_vault_invalid_binding)
+    val claimedError = stringResource(R.string.secure_vault_claimed)
+    val keystoreError = stringResource(R.string.secure_vault_keystore_error)
+    // FLAG_SECURE while the editor is open, like the request dialog: a
+    // typed secret (even masked) stays out of screenshots/recents.
+    val editorView = LocalView.current
+    DisposableEffect(editorView) {
+        val window = (editorView.context as? android.app.Activity)?.window
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     SettingsScaffold(
         title = stringResource(
@@ -384,18 +445,17 @@ private fun SecureVaultEditor(
                 }
                 TextButton(
                     onClick = {
-                        val saved = onSave(
-                            name.trim(), kind, host, username.trim(),
-                            secret.takeIf { it.isNotEmpty() }, useOnce,
-                        )
-                        if (!saved) {
-                            saveError = if (
-                                SecureVaultStore.normalizeBinding(host) == null
-                            ) {
-                                bindingError
-                            } else {
-                                duplicateError
-                            }
+                        saveError = when (
+                            onSave(
+                                name.trim(), kind, host, username.trim(),
+                                secret.takeIf { it.isNotEmpty() }, useOnce,
+                            )
+                        ) {
+                            null -> null
+                            "binding" -> bindingError
+                            "claimed" -> claimedError
+                            "keystore" -> keystoreError
+                            else -> duplicateError
                         }
                     },
                     enabled = name.isNotBlank() && (entry != null || secret.isNotEmpty()),
@@ -520,6 +580,9 @@ fun VaultRequestHost() {
         var username by remember { mutableStateOf("") }
         var secret by remember { mutableStateOf("") }
         var useOnce by remember { mutableStateOf(false) }
+        var saveError by remember { mutableStateOf<String?>(null) }
+        val duplicateError = stringResource(R.string.secure_vault_duplicate_name)
+        val keystoreError = stringResource(R.string.secure_vault_keystore_error)
 
         Dialog(
             onDismissRequest = { VaultRequestCenter.cancel(current.id) },
@@ -574,6 +637,13 @@ fun VaultRequestHost() {
                         useOnce = useOnce, onUseOnce = { useOnce = it },
                         kindEditable = false,
                     )
+                    saveError?.let { error ->
+                        Text(
+                            error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -583,8 +653,12 @@ fun VaultRequestHost() {
                         }
                         TextButton(
                             onClick = {
-                                VaultRequestCenter.submit(
-                                    store = SecureVault.store(context),
+                                // A name that already exists is refused,
+                                // never overwritten; the dialog stays open
+                                // so the user can rename.
+                                val store = SecureVault.store(context)
+                                val saved = VaultRequestCenter.submit(
+                                    store = store,
                                     requestId = current.id,
                                     name = name,
                                     username = username,
@@ -592,6 +666,17 @@ fun VaultRequestHost() {
                                     host = host,
                                     useOnce = useOnce,
                                 )
+                                if (!saved) {
+                                    saveError = if (
+                                        store.entries().any {
+                                            it.name.equals(name.trim(), ignoreCase = true)
+                                        }
+                                    ) {
+                                        duplicateError
+                                    } else {
+                                        keystoreError
+                                    }
+                                }
                             },
                             enabled = name.isNotBlank() && secret.isNotEmpty() &&
                                 SecureVaultStore.normalizeBinding(host) != null,

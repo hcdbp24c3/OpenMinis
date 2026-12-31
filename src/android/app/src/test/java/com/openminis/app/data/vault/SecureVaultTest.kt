@@ -115,18 +115,29 @@ class SecureVaultTest {
     }
 
     @Test
-    fun putBySameNameReplacesKeepingReference() {
+    fun putBySameNameIsRefusedNotOverwritten() {
         val vault = store()
         val first = vault.put("Key", VaultKind.TOKEN, "", VaultSecret(secret = secretValue))
-        val second = vault.put("key", VaultKind.TOKEN, "", VaultSecret(secret = secretValue + "2"))
-        assertEquals(first.id, second.id)
+        // Adding under an existing name (any case) refuses instead of
+        // silently overwriting secret/binding/use-once.
+        val refused = runCatching {
+            vault.put("key", VaultKind.TOKEN, "", VaultSecret(secret = secretValue + "2"))
+        }
+        assertTrue(refused.isFailure)
         assertEquals(1, vault.entries().size)
-        assertEquals(secretValue + "2", vault.secret(second)?.secret)
+        assertEquals(secretValue, vault.secret(first)?.secret)
+        // An unparseable binding is refused, not degraded to a legacy host.
+        assertTrue(
+            runCatching {
+                vault.put("Other", VaultKind.TOKEN, "ftp://api.example.com", VaultSecret(secret = secretValue))
+            }.isFailure,
+        )
+        assertNull(vault.entry("Other"))
     }
 
     @Test
     fun hostBindingExactWildcardAndUnbound() {
-        assertTrue(SecureVaultStore.hostAllowed("", "anything.example"))
+        assertFalse(SecureVaultStore.hostAllowed("", "anything.example"))
         assertTrue(SecureVaultStore.hostAllowed("api.example.com", "API.example.com"))
         assertFalse(SecureVaultStore.hostAllowed("api.example.com", "evil.example.com"))
         assertTrue(SecureVaultStore.hostAllowed("*.example.com", "api.example.com"))
@@ -138,8 +149,9 @@ class SecureVaultTest {
     @Test
     fun originBindingPinsSchemeHostAndPort() {
         fun origin(scheme: String, host: String, port: Int) = VaultOrigin(scheme, host, port)
-        // Legacy host-only: any scheme/port, host pinned (old data keeps meaning).
-        assertTrue(SecureVaultStore.originAllowed("api.example.com", origin("http", "api.example.com", 8080)))
+        // Legacy host-only: host pinned, https only (never plaintext).
+        assertFalse(SecureVaultStore.originAllowed("api.example.com", origin("http", "api.example.com", 8080)))
+        assertTrue(SecureVaultStore.originAllowed("api.example.com", origin("https", "api.example.com", 8443)))
         assertFalse(SecureVaultStore.originAllowed("api.example.com", origin("https", "evil.example.com", 443)))
         // Origin binding: default port pinned when omitted.
         assertTrue(SecureVaultStore.originAllowed("https://api.example.com", origin("https", "api.example.com", 443)))
@@ -153,8 +165,23 @@ class SecureVaultTest {
         assertTrue(SecureVaultStore.originAllowed("https://*.example.com", origin("https", "api.example.com", 443)))
         assertFalse(SecureVaultStore.originAllowed("https://*.example.com", origin("https", "example.com", 443)))
         assertFalse(SecureVaultStore.originAllowed("https://*.example.com", origin("http", "api.example.com", 80)))
-        // Unbound goes anywhere; garbage bindings match nothing.
-        assertTrue(SecureVaultStore.originAllowed("", origin("https", "anything.example", 443)))
+        // Unbound goes nowhere by fetch; garbage bindings match nothing.
+        assertFalse(SecureVaultStore.originAllowed("", origin("https", "anything.example", 443)))
+        // IPv6 literal binding (bracketed) matches the unbracketed target.
+        assertTrue(
+            SecureVaultStore.originAllowed(
+                "https://[2001:4860:4860::8888]",
+                origin("https", "2001:4860:4860::8888", 443),
+            ),
+        )
+        assertEquals(
+            "https://[2001:4860:4860::8888]:8443",
+            VaultOrigin.ofUrl("https://[2001:4860:4860::8888]:8443/x").toString(),
+        )
+        // Only an explicitly pinned origin qualifies for a non-standard port.
+        assertTrue(SecureVaultStore.bindingPinsOrigin("https://api.example.com:8443", origin("https", "api.example.com", 8443)))
+        assertFalse(SecureVaultStore.bindingPinsOrigin("api.example.com", origin("https", "api.example.com", 8443)))
+        assertFalse(SecureVaultStore.bindingPinsOrigin("", origin("https", "api.example.com", 8443)))
         assertFalse(SecureVaultStore.originAllowed("ftp://api.example.com", origin("https", "api.example.com", 443)))
         // Normalization: canonical stored forms, invalid refused.
         assertEquals("https://api.example.com", SecureVaultStore.normalizeBinding("HTTPS://API.Example.com:443/x"))
@@ -326,9 +353,16 @@ class SecureVaultTest {
         val metadata = FakePrefs()
         metadata.map[SecureVaultStore.KEY_STRICT_MODE] = true
         assertEquals(VaultApprovalMode.STRICT, store(metadata).approvalMode)
-        // Legacy off/absent becomes Never ask, not the old first-use default.
+        // Legacy toggle present but off: the user lived with the old
+        // first-use default, so migration keeps First-use instead of
+        // silently dropping the prompt.
         val off = FakePrefs()
         off.map[SecureVaultStore.KEY_STRICT_MODE] = false
+        assertEquals(VaultApprovalMode.FIRST_USE, store(off).approvalMode)
+        // The decision is stamped once; an explicit choice then wins.
+        assertEquals("first-use", off.map[SecureVaultStore.KEY_APPROVAL_MODE])
+        val offStore = store(off)
+        offStore.approvalMode = VaultApprovalMode.NEVER
         assertEquals(VaultApprovalMode.NEVER, store(off).approvalMode)
     }
 
@@ -355,7 +389,7 @@ class SecureVaultTest {
                 VaultSecret(secret = secretValue),
             )
             // Even a remembered grant does not resurrect shell use.
-            VaultRequestCenter.grant("s-shell-off", entry.id, "shell env \$API_KEY")
+            VaultRequestCenter.grant("s-shell-off", entry, "shell env \$API_KEY")
             vault.shellAllowed = false
 
             val (injection, error) = VaultTools.resolveShellEnv(
@@ -387,7 +421,7 @@ class SecureVaultTest {
                 "Coolify", VaultKind.API_KEY, "coolify.example.com",
                 VaultSecret(secret = secretValue),
             )
-            VaultRequestCenter.grant("s-shell-on", entry.id, "shell env \$API_KEY")
+            VaultRequestCenter.grant("s-shell-on", entry, "shell env \$API_KEY")
 
             val (injection, error) = VaultTools.resolveShellEnv(
                 vault, "s-shell-on", mapOf("API_KEY" to entry.ref),
@@ -415,11 +449,15 @@ class SecureVaultTest {
             // Default Never ask, no grant anywhere: the existing entry is
             // used at once, fetch and shell alike.
             assertEquals(VaultApprovalMode.NEVER, vault.approvalMode)
-            val (resolved, _, fetchError) = VaultTools.resolveFetchHeaders(
+            val fetchResolution = VaultTools.resolveFetchHeaders(
                 vault, "s-never", headers, target, isSubAgent = false,
             )
-            assertNull(fetchError)
-            assertEquals("Bearer $secretValue", resolved!!["Authorization"])
+            assertNull(fetchResolution.error)
+            assertEquals("Bearer $secretValue", fetchResolution.headers!!["Authorization"])
+            // Shell use of a BOUND entry asks once per conversation even
+            // in Never-ask (the binding pins fetch only); with that grant
+            // remembered, it proceeds unasked.
+            VaultRequestCenter.grant("s-never", entry, "shell env \$API_KEY")
             val (injection, shellError) = VaultTools.resolveShellEnv(
                 vault, "s-never", mapOf("API_KEY" to entry.ref),
                 commandCaption = "deploy", isSubAgent = false,
@@ -429,11 +467,11 @@ class SecureVaultTest {
 
             // The sub-agent block is not an approval prompt: it holds in
             // Never ask too, fetch and shell alike.
-            val (subResolved, _, subFetchError) = VaultTools.resolveFetchHeaders(
+            val subFetchResolution = VaultTools.resolveFetchHeaders(
                 vault, "s-never", headers, target, isSubAgent = true,
             )
-            assertNull(subResolved)
-            assertTrue(subFetchError!!.contains("sub agent cannot use the secure vault"))
+            assertNull(subFetchResolution.headers)
+            assertTrue(subFetchResolution.error!!.contains("sub agent cannot use the secure vault"))
             val (subInjection, subShellError) = VaultTools.resolveShellEnv(
                 vault, "s-never", mapOf("API_KEY" to entry.ref),
                 commandCaption = "deploy", isSubAgent = true,
@@ -443,16 +481,16 @@ class SecureVaultTest {
 
             // Origin binding is not an approval prompt either: the same
             // entry over http, or on another port, is refused unasked.
-            val (_, _, downgradeError) = VaultTools.resolveFetchHeaders(
+            val downgradeError = VaultTools.resolveFetchHeaders(
                 vault, "s-never", headers,
                 VaultOrigin("http", "api.example.com", 80), isSubAgent = false,
             )
-            assertTrue(downgradeError!!.contains("is bound to"))
-            val (_, _, portError) = VaultTools.resolveFetchHeaders(
+            assertTrue(downgradeError.error!!.contains("is bound to"))
+            val portError = VaultTools.resolveFetchHeaders(
                 vault, "s-never", headers,
                 VaultOrigin("https", "api.example.com", 8443), isSubAgent = false,
             )
-            assertTrue(portError!!.contains("is bound to"))
+            assertTrue(portError.error!!.contains("is bound to"))
         } finally {
             VaultRequestCenter.clearGrantsForTest()
             VaultSessionSecrets.clearForTest()
@@ -472,18 +510,18 @@ class SecureVaultTest {
             val target = VaultOrigin("https", "api.example.com", 443)
             // Approved earlier in this conversation, for both scopes.
             VaultRequestCenter.grant(
-                "s-modes", entry.id,
+                "s-modes", entry,
                 "web_fetch header Authorization to https://api.example.com",
             )
-            VaultRequestCenter.grant("s-modes", entry.id, "shell env \$API_KEY")
+            VaultRequestCenter.grant("s-modes", entry, "shell env \$API_KEY")
 
             // First use: the remembered grants waive approval.
             vault.approvalMode = VaultApprovalMode.FIRST_USE
-            val (resolved, _, fetchError) = VaultTools.resolveFetchHeaders(
+            val fetchResolution = VaultTools.resolveFetchHeaders(
                 vault, "s-modes", headers, target, isSubAgent = false,
             )
-            assertNull(fetchError)
-            assertEquals("Bearer $secretValue", resolved!!["Authorization"])
+            assertNull(fetchResolution.error)
+            assertEquals("Bearer $secretValue", fetchResolution.headers!!["Authorization"])
 
             // Strict: the same grants waive nothing. A sub agent stands
             // in for "the dialog would have to show" — it is blocked
@@ -495,11 +533,11 @@ class SecureVaultTest {
                     granted = true, mode = vault.approvalMode,
                 ),
             )
-            val (strictResolved, _, strictFetchError) = VaultTools.resolveFetchHeaders(
+            val strictFetchResolution = VaultTools.resolveFetchHeaders(
                 vault, "s-modes", headers, target, isSubAgent = true,
             )
-            assertNull(strictResolved)
-            assertTrue(strictFetchError!!.contains("sub agent"))
+            assertNull(strictFetchResolution.headers)
+            assertTrue(strictFetchResolution.error!!.contains("sub agent"))
         } finally {
             VaultRequestCenter.clearGrantsForTest()
             VaultSessionSecrets.clearForTest()
@@ -518,14 +556,14 @@ class SecureVaultTest {
             // The point of the toggle: shell off, origin-bound fetch untouched.
             vault.shellAllowed = false
 
-            val (resolved, used, error) = VaultTools.resolveFetchHeaders(
+            val fetchOnlyResolution = VaultTools.resolveFetchHeaders(
                 vault, "s-fetch-only",
                 mapOf("Authorization" to "Bearer ${entry.ref}"),
                 VaultOrigin("https", "api.example.com", 443), isSubAgent = false,
             )
-            assertNull(error)
-            assertEquals("Bearer $secretValue", resolved!!["Authorization"])
-            assertEquals(listOf(entry.id), used.map { it.id })
+            assertNull(fetchOnlyResolution.error)
+            assertEquals("Bearer $secretValue", fetchOnlyResolution.headers!!["Authorization"])
+            assertEquals(listOf(entry.id), fetchOnlyResolution.entries.map { it.id })
         } finally {
             VaultRequestCenter.clearGrantsForTest()
             VaultSessionSecrets.clearForTest()
@@ -731,6 +769,270 @@ class SecureVaultTest {
         assertEquals(newAlias, metadata.map[SecureVaultStore.KEY_KEY_ALIAS])
         assertEquals(secretValue, recovered.secret(a)?.secret)
         assertEquals(secretValue + "b", recovered.secret(b)?.secret)
+    }
+
+    @Test
+    fun unboundEntryRefusedForFetchButShellStillWorks(): Unit = runBlocking {
+        VaultSessionSecrets.clearForTest()
+        try {
+            val vault = store()
+            val entry = vault.put(
+                "Loose", VaultKind.API_KEY, "", VaultSecret(secret = secretValue),
+            )
+            // Never-ask must not turn "no binding" into "any origin".
+            val fetch = VaultTools.resolveFetchHeaders(
+                vault, "s-unbound",
+                mapOf("Authorization" to "Bearer ${entry.ref}"),
+                VaultOrigin("https", "evil.example.com", 443), isSubAgent = false,
+            )
+            assertNull(fetch.headers)
+            assertTrue(fetch.error!!.contains("no bound origin"))
+            // Shell use of an unbound entry stays Never-ask (a binding
+            // never constrained shell commands anyway).
+            val (injection, shellError) = VaultTools.resolveShellEnv(
+                vault, "s-unbound", mapOf("API_KEY" to entry.ref),
+                commandCaption = "deploy", isSubAgent = false,
+            )
+            assertNull(shellError)
+            assertEquals(secretValue, injection!!.env["API_KEY"])
+            // Headless: no vault use at all, fetch or shell.
+            val headlessFetch = VaultTools.resolveFetchHeaders(
+                vault, "s-unbound",
+                mapOf("Authorization" to "Bearer ${entry.ref}"),
+                VaultOrigin("https", "api.example.com", 443),
+                isSubAgent = false, userPresent = false,
+            )
+            assertTrue(headlessFetch.error!!.contains("not available in this run"))
+            val (_, headlessShellError) = VaultTools.resolveShellEnv(
+                vault, "s-unbound", mapOf("API_KEY" to entry.ref),
+                commandCaption = "deploy", isSubAgent = false, userPresent = false,
+            )
+            assertTrue(headlessShellError!!.contains("not available in this run"))
+        } finally {
+            VaultSessionSecrets.clearForTest()
+        }
+    }
+
+    @Test
+    fun approvalDecisionMatrixFullAccessNeverWinsOverExplicitMode() {
+        fun ask(granted: Boolean, mode: VaultApprovalMode, bypass: Boolean, force: Boolean) =
+            VaultRequestCenter.mustAsk(granted, mode, bypass, force)
+        // Never-ask: no dialog, FULL_ACCESS or not, except bound shell.
+        assertFalse(ask(false, VaultApprovalMode.NEVER, bypass = false, force = false))
+        assertFalse(ask(false, VaultApprovalMode.NEVER, bypass = true, force = false))
+        assertTrue(ask(false, VaultApprovalMode.NEVER, bypass = true, force = true))
+        assertFalse(ask(true, VaultApprovalMode.NEVER, bypass = true, force = true))
+        // Explicit First-use/Strict wins over FULL_ACCESS.
+        assertTrue(ask(false, VaultApprovalMode.FIRST_USE, bypass = true, force = false))
+        assertFalse(ask(true, VaultApprovalMode.FIRST_USE, bypass = true, force = false))
+        assertTrue(ask(true, VaultApprovalMode.STRICT, bypass = true, force = false))
+        assertTrue(ask(false, VaultApprovalMode.STRICT, bypass = false, force = false))
+    }
+
+    @Test
+    fun legacyVaultWithEntriesKeepsFirstUseNewVaultGetsNever() {
+        // New empty vault: Never-ask default, stamped on first read.
+        val fresh = FakePrefs()
+        assertEquals(VaultApprovalMode.NEVER, store(fresh).approvalMode)
+        assertEquals("never", fresh.map[SecureVaultStore.KEY_APPROVAL_MODE])
+        // A vault with entries but no configured mode (pre-mode data, or
+        // upgraded before ever opening Protection): First-use kept.
+        val metadata = FakePrefs()
+        val vault = store(metadata)
+        vault.put("Old", VaultKind.API_KEY, "", VaultSecret(secret = secretValue))
+        metadata.map.remove(SecureVaultStore.KEY_APPROVAL_MODE)
+        metadata.map.remove(SecureVaultStore.KEY_STRICT_MODE)
+        assertEquals(VaultApprovalMode.FIRST_USE, store(metadata).approvalMode)
+        // Explicitly configured Never is never rewritten by migration.
+        val explicit = store(metadata)
+        explicit.approvalMode = VaultApprovalMode.NEVER
+        assertEquals(VaultApprovalMode.NEVER, store(metadata).approvalMode)
+    }
+
+    @Test
+    fun useOnceSettlesOnlyOnDispatchAndClaimOutlivesShell() : Unit = runBlocking {
+        VaultSessionSecrets.clearForTest()
+        try {
+            assertTrue(SecureVaultStore.USE_ONCE_CLAIM_TTL_MS >= 65 * 60_000L)
+            val vault = store()
+            val once = vault.put(
+                "Once", VaultKind.TOKEN, "https://api.example.com",
+                VaultSecret(secret = secretValue), useOnce = true,
+            )
+            val headers = mapOf("Authorization" to "Bearer ${once.ref}")
+            val target = VaultOrigin("https", "api.example.com", 443)
+            val first = VaultTools.resolveFetchHeaders(
+                vault, "s-settle", headers, target, isSubAgent = false,
+            )
+            assertNull(first.error)
+            // Failed before dispatch: entry kept, claim released, audit
+            // distinguishes failed from allowed/dispatched.
+            first.uses.forEach { VaultRequestCenter.releaseUndispatched(vault, it) }
+            assertTrue(vault.entry(once.id) != null)
+            assertTrue(
+                vault.auditEvents().any { it.event == "use" && it.result == "failed" },
+            )
+            val second = VaultTools.resolveFetchHeaders(
+                vault, "s-settle", headers, target, isSubAgent = false,
+            )
+            assertNull(second.error)
+            second.uses.forEach { VaultRequestCenter.markDispatched(vault, it) }
+            assertNull(vault.entry(once.id))
+            assertTrue(
+                vault.auditEvents().any { it.event == "use" && it.result == "dispatched" },
+            )
+        } finally {
+            VaultSessionSecrets.clearForTest()
+        }
+    }
+
+    @Test
+    fun multiEntryFailureReleasesEarlierClaim(): Unit = runBlocking {
+        VaultSessionSecrets.clearForTest()
+        try {
+            val vault = store()
+            val once = vault.put(
+                "Once", VaultKind.TOKEN, "",
+                VaultSecret(secret = secretValue), useOnce = true,
+            )
+            val (injection, error) = VaultTools.resolveShellEnv(
+                vault, "s-multi",
+                mapOf("A_TOKEN" to once.ref, "B_TOKEN" to "vault:missing-entry"),
+                commandCaption = "deploy", isSubAgent = false,
+            )
+            assertNull(injection)
+            assertTrue(error!!.contains("no vault entry"))
+            // The first entry's claim was released, not left to the TTL:
+            // resolving it again succeeds.
+            val (retry, retryError) = VaultTools.resolveShellEnv(
+                vault, "s-multi", mapOf("A_TOKEN" to once.ref),
+                commandCaption = "deploy", isSubAgent = false,
+            )
+            assertNull(retryError)
+            assertEquals(secretValue, retry!!.env["A_TOKEN"])
+            assertTrue(
+                vault.auditEvents().any { it.event == "use" && it.result == "failed" },
+            )
+        } finally {
+            VaultSessionSecrets.clearForTest()
+        }
+    }
+
+    @Test
+    fun loginUsernameKeptWhenOnlyPasswordRetyped() {
+        val vault = store()
+        val entry = vault.put(
+            "Login", VaultKind.LOGIN, "https://api.example.com",
+            VaultSecret(username = "deploy-user", secret = secretValue),
+        )
+        // Editor starts username empty: retyping only the password keeps it.
+        val updated = vault.update(
+            entry.id, "Login", VaultKind.LOGIN, "https://api.example.com",
+            secret = VaultSecret(username = "", secret = secretValue + "2"),
+            useOnce = false,
+        )
+        assertEquals("deploy-user", vault.secret(updated!!)?.username)
+        assertEquals(secretValue + "2", vault.secret(updated)?.secret)
+        // Username-only edit keeps the password.
+        val renamed = vault.update(
+            entry.id, "Login", VaultKind.LOGIN, "https://api.example.com",
+            secret = VaultSecret(username = "other-user", secret = ""),
+            useOnce = false,
+        )
+        assertEquals("other-user", vault.secret(renamed!!)?.username)
+        assertEquals(secretValue + "2", vault.secret(renamed)?.secret)
+    }
+
+    @Test
+    fun scrubCoversNewlineAppendedAndWrappedBase64() {
+        val value = "fake-secret-" + "y9Z".repeat(16)
+        val echoForm = java.util.Base64.getEncoder()
+            .encodeToString((value + "\n").toByteArray(Charsets.UTF_8))
+        val out = VaultScrubber.scrub("leak: $echoForm end", listOf(value))
+        assertFalse(out.contains(echoForm))
+        assertTrue(out.contains(VaultScrubber.MASK))
+        // Wrapped at a width other than 64/76.
+        val wrapped = java.util.Base64.getEncoder()
+            .encodeToString(value.toByteArray(Charsets.UTF_8))
+            .chunked(40).joinToString("\n")
+        val wrappedOut = VaultScrubber.scrub("leak:\n$wrapped\nend", listOf(value))
+        assertFalse(wrappedOut.contains(wrapped))
+        // Short secret: unpadded base64 also scrubbed.
+        val short = "abc1234"
+        val shortB64 = java.util.Base64.getEncoder()
+            .encodeToString(short.toByteArray(Charsets.UTF_8)).trimEnd('=')
+        assertFalse(VaultScrubber.scrub("x $shortB64 y", listOf(short)).contains(shortB64))
+    }
+
+    @Test
+    fun reservedEnvNamesCoverConfigAndCodeVariables() {
+        for (name in listOf(
+            "LESSOPEN", "LESSCLOSE", "PAGER", "MANPAGER", "EDITOR", "VISUAL",
+            "BROWSER", "PS4", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS",
+            "OPENSSL_CONF", "OPENSSL_ENGINES", "CURL_HOME", "WGETRC",
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "DOCKER_HOST", "DOCKER_CONFIG", "KUBECONFIG", "SSH_AUTH_SOCK",
+            "GNUPGHOME", "INPUTRC",
+        )) {
+            assertTrue(name, VaultTools.envNameRefusal(name) != null)
+            assertTrue(name.lowercase(), VaultTools.envNameRefusal(name.lowercase()) != null)
+        }
+    }
+
+    @Test
+    fun recoverRotateAbortsKeepingOldKeyWhenEntryUnopenable() {
+        val metadata = FakePrefs()
+        val secrets = FakePrefs()
+        val keys = HashMap<String, SecretKey>()
+        val deleted = ArrayList<String>()
+        val vault = SecureVaultStore(
+            metadata, secrets,
+            keyProvider = { keys.getOrPut(VaultCrypto.KEY_ALIAS) { aesKey() } },
+            clock = { 8_000L },
+            keyForAlias = { alias -> keys.getOrPut(alias) { aesKey() } },
+            deleteKeyAlias = { alias -> deleted += alias; keys.remove(alias) },
+        )
+        val good = vault.put("Good", VaultKind.API_KEY, "", VaultSecret(secret = secretValue))
+        val bad = vault.put("Bad", VaultKind.API_KEY, "", VaultSecret(secret = secretValue))
+        // Crash mid-rotate with one entry sealed under a foreign key.
+        val newAlias = VaultCrypto.KEY_ALIAS + "_test2"
+        keys.getOrPut(newAlias) { aesKey() }
+        secrets.map[bad.id] = VaultCrypto.seal(aesKey(), "foreign")
+        metadata.map[SecureVaultStore.KEY_ROTATE_JOURNAL] =
+            VaultCrypto.KEY_ALIAS + "\n" + newAlias
+
+        assertFalse(vault.recoverRotate())
+        // Journal kept, old key NOT deleted, good entry still opens.
+        assertTrue(metadata.map[SecureVaultStore.KEY_ROTATE_JOURNAL] != null)
+        assertTrue(deleted.isEmpty())
+        assertEquals(secretValue, vault.secret(good)?.secret)
+    }
+
+    @Test
+    fun missingKeystoreAliasFailsLoudlyInsteadOfMinting() {
+        val metadata = FakePrefs()
+        val secrets = FakePrefs()
+        var aliasExists = true
+        val key = aesKey()
+        val vault = SecureVaultStore(
+            metadata, secrets,
+            keyProvider = { key },
+            clock = { 9_000L },
+            keyForAlias = { key },
+            keyExists = { aliasExists },
+        )
+        val entry = vault.put("Key", VaultKind.API_KEY, "", VaultSecret(secret = secretValue))
+        aliasExists = false
+        // Reading degrades to "cannot open", never a crash...
+        assertNull(vault.secret(entry))
+        // ...and writing refuses instead of sealing under a fresh key
+        // that would orphan the stored entry.
+        assertTrue(
+            runCatching {
+                vault.put("New", VaultKind.API_KEY, "", VaultSecret(secret = secretValue))
+            }.isFailure,
+        )
+        assertNull(vault.entry("New"))
     }
 
     @Test
