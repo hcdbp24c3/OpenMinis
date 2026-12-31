@@ -74,4 +74,24 @@ class ClearChatTouchesSessionTest {
             !clearChatBody.contains("deleteSession("),
         )
     }
+
+    @Test
+    fun `clearChat resets conversation status immediately`() {
+        // The context ring derives from _lastTurnContextTokens; without
+        // zeroing it the ring kept the wiped chat's quota until the next
+        // message reported usage. Same for the hint line, tier tracker,
+        // goal/plan/changes chips and the running marker.
+        for (needle in listOf(
+            "_lastTurnContextTokens.value = 0",
+            "_contextUsedIsEstimate.value = false",
+            "_contextUsageHint.value = null",
+            "contextTierTracker.reset()",
+            "GoalLoop.forget(",
+            "PlanMode.set(context, sid, false)",
+            "ShadowGit.forget(sid)",
+            "SessionActivityTracker.setInactive(sid)",
+        )) {
+            assertTrue("clearChat() must reset status via $needle", clearChatBody.contains(needle))
+        }
+    }
 }
