@@ -247,7 +247,9 @@ class SecureVaultTest {
                 .encodeToString(combo.toByteArray(Charsets.UTF_8))
             val out = VaultSessionSecrets.scrub("u=deploy-user-1 k=$secretValue basic=$basic")
             assertFalse(out.contains(secretValue))
-            assertFalse(out.contains("deploy-user-1"))
+            // T3 (audit 49182): username/email is not a secret and stays
+            // readable; only password + user:pass combo are masked.
+            assertTrue(out.contains("deploy-user-1"))
             assertFalse(out.contains(basic))
         } finally {
             VaultSessionSecrets.clearForTest()
