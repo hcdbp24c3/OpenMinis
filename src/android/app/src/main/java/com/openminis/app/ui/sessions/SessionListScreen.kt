@@ -57,7 +57,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -230,7 +229,7 @@ import com.openminis.app.ui.chat.extendBeyondParent
 import com.openminis.app.ui.chat.chatGlass
 import com.openminis.app.ui.chat.rememberChatBackdrop
 import com.openminis.app.ui.theme.ChatColors
-import com.openminis.app.ui.theme.DesignD
+import com.openminis.app.ui.theme.minisFabColor
 import com.openminis.app.data.repository.ChatRepository
 import com.openminis.app.data.repository.ProviderRepository
 import kotlin.math.roundToInt
@@ -1550,54 +1549,48 @@ fun SessionListScreen(
                             rows: List<ChatSessionEntity>,
                             // [T-android-folder-card-ios-parity] Folder members
                             // render as MIDDLE/BOTTOM segments of the group's
-                            // welded container (iOS FolderMemberRowBackground).
-                            // [T-android-design-d] Ungrouped rows now weld the
-                            // same way per date bucket: one connected group
-                            // with the large grouped radius, inset dividers
-                            // between rows, instead of separate loose cards.
+                            // welded container (iOS FolderMemberRowBackground);
+                            // ungrouped rows stay full-bleed.
                             inFolder: Boolean = false,
                             // [T-folder-pages] False while a "Show N more" row
                             // follows: that row is the container's bottom then.
                             closesFolder: Boolean = true,
                         ) {
-                            itemsIndexed(rows, key = { _, it -> it.id }) { index, session ->
+                            items(rows, key = { it.id }) { session ->
                                 val activeQuery =
                                     if (isSearchActive && searchQuery.isNotBlank()) searchQuery else ""
-                                val isLast = if (inFolder) {
-                                    closesFolder && index == rows.lastIndex
+                                val rowModifier = if (inFolder) {
+                                    val isLast = closesFolder && session.id == rows.last().id
+                                    Modifier
+                                        .padding(
+                                            start = LIST_GUTTER, end = LIST_GUTTER,
+                                            bottom = if (isLast) 4.dp else 0.dp,
+                                        )
+                                        .folderSurface(
+                                            segment = if (isLast) FolderSegment.BOTTOM
+                                            else FolderSegment.MIDDLE,
+                                            fill = folderFillColor(),
+                                            edge = folderEdgeColor(),
+                                        )
+                                        // AFTER folderSurface so the drawn
+                                        // fill/border stay outside the clip;
+                                        // inside it, the row's press ripple is
+                                        // shaped to the segment — square for
+                                        // middles, bottom-rounded on the last
+                                        // row so the highlight can't poke out
+                                        // of the container's corners.
+                                        .clip(
+                                            if (isLast) {
+                                                RoundedCornerShape(
+                                                    bottomStart = 16.dp, bottomEnd = 16.dp,
+                                                )
+                                            } else {
+                                                RoundedCornerShape(0.dp)
+                                            },
+                                        )
                                 } else {
-                                    index == rows.lastIndex
+                                    Modifier
                                 }
-                                val segment = when {
-                                    inFolder -> if (isLast) FolderSegment.BOTTOM
-                                    else FolderSegment.MIDDLE
-                                    rows.size == 1 -> FolderSegment.LONE
-                                    index == 0 -> FolderSegment.TOP
-                                    isLast -> FolderSegment.BOTTOM
-                                    else -> FolderSegment.MIDDLE
-                                }
-                                val rowModifier = Modifier
-                                    .padding(
-                                        start = LIST_GUTTER, end = LIST_GUTTER,
-                                        bottom = if (isLast) 4.dp else 0.dp,
-                                    )
-                                    .folderSurface(
-                                        segment = segment,
-                                        fill = folderFillColor(),
-                                        edge = folderEdgeColor(),
-                                    )
-                                    // AFTER folderSurface so the drawn
-                                    // fill/border stay outside the clip;
-                                    // inside it, the row's press ripple is
-                                    // shaped to the segment — square for
-                                    // middles, rounded where the container
-                                    // itself rounds, so the highlight can't
-                                    // poke out of the group's corners.
-                                    .clip(segmentClipShape(segment))
-                                    .then(
-                                        if (isLast) Modifier
-                                        else Modifier.connectedDivider(),
-                                    )
                                 // animateItem gives the accordion its motion:
                                 // member rows fade+slide over 250ms instead of
                                 // popping — the iOS easeInOut(0.25) equivalent
@@ -1656,13 +1649,10 @@ fun SessionListScreen(
                                     rowBackground = when {
                                         session.id == selectedSessionId ->
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                        // [T-android-design-d] Every row sits
-                                        // in a connected group now; the
-                                        // group fill shows through.
-                                        else -> Color.Transparent
+                                        inFolder -> Color.Transparent
+                                        else -> null
                                     },
                                     isFolderMember = inFolder,
-                                    connected = true,
                                 )
                                 }
                             }
@@ -1719,20 +1709,9 @@ fun SessionListScreen(
                                 }
                             }
                             val byId = sessions.associateBy { it.id }
-                            itemsIndexed(section.rows, key = { _, it -> it.rowId }) { index, row ->
-                                val session = byId[row.id] ?: return@itemsIndexed
+                            items(section.rows, key = { it.rowId }) { row ->
+                                val session = byId[row.id] ?: return@items
                                 val arrival = row.id in plan.arrivals
-                                // [T-android-design-d] The mirror rows weld
-                                // into one connected group like a date bucket;
-                                // a following "Show N More" closes it.
-                                val closesGroup = index == section.rows.lastIndex &&
-                                    section.hiddenCount == 0
-                                val segment = when {
-                                    section.rows.size == 1 && closesGroup -> FolderSegment.LONE
-                                    index == 0 -> FolderSegment.TOP
-                                    closesGroup -> FolderSegment.BOTTOM
-                                    else -> FolderSegment.MIDDLE
-                                }
                                 Box(
                                     Modifier
                                         .animateItem(
@@ -1740,17 +1719,7 @@ fun SessionListScreen(
                                             fadeOutSpec = tween(unreadFade),
                                             placementSpec = unreadPlacement,
                                         )
-                                        .unreadArrival(arrival, unreadBatchId)
-                                        .padding(
-                                            start = LIST_GUTTER, end = LIST_GUTTER,
-                                            bottom = if (closesGroup) 4.dp else 0.dp,
-                                        )
-                                        .folderSurface(segment, folderFillColor(), folderEdgeColor())
-                                        .clip(segmentClipShape(segment))
-                                        .then(
-                                            if (closesGroup) Modifier
-                                            else Modifier.connectedDivider(),
-                                        ),
+                                        .unreadArrival(arrival, unreadBatchId),
                                 ) {
                                     SessionItemContent(
                                         session = session,
@@ -1778,8 +1747,7 @@ fun SessionListScreen(
                                         isRegenerating = session.id in regeneratingIds,
                                         rowBackground = if (session.id == selectedSessionId) {
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                        } else Color.Transparent,
-                                        connected = true,
+                                        } else null,
                                         mirrorSource = row.source,
                                         mirrorRead = row.isRead,
                                         unreadDotEntrance = if (arrival) unreadBatchId else null,
@@ -2439,17 +2407,28 @@ private fun DualFabRow(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    // [T-android-design-d] New chat pill (mockup D): solid
-                    // cyan capsule with its label, instead of the round
-                    // glass FAB. While search is open it compacts to the
-                    // icon so the search field keeps its width. Long-press
-                    // group menu and drag-to-swap are unchanged.
-                    .height(56.dp)
-                    .then(if (isSearchActive) Modifier.size(56.dp) else Modifier)
-                    .background(MaterialTheme.colorScheme.primary, DesignD.PillShape)
-                    // Clip BEFORE combinedClickable so the ripple takes the
-                    // pill shape (see the old circular FAB note).
-                    .clip(DesignD.PillShape)
+                    .size(56.dp)
+                    // [UI-261101-11] Tinted glass, as iOS's new-chat button. It
+                    // goes FIRST, outside the clip below, or the clip cuts the
+                    // outer half of its rim. No shadow: the rim lifts it.
+                    .chatGlass(
+                        backdrop,
+                        CircleShape,
+                        // [UI-261119-01] With the light theme's hairline.
+                        GLASS_OUTLINED_TINTED_BUTTON,
+                        floor = MaterialTheme.colorScheme.background,
+                        tintColor = minisFabColor(),
+                        tintAlpha = GLASS_STRONG_TINT_ALPHA,
+                    )
+                    // [T-android-fab-square-ripple] Clip BEFORE combinedClickable.
+                    // FloatingActionButton's own `shape = CircleShape` only bounds
+                    // the ripple it draws internally; this extra clickable layer
+                    // (added for the long-press group menu) is a separate
+                    // interaction source and draws its own indication, which
+                    // without a clip spreads to the square 56dp bounds and shows
+                    // as a grey box behind the round button. Same ordering as the
+                    // circular voice button in ChatComposerWidgets.
+                    .clip(CircleShape)
                     .combinedClickable(
                         role = Role.Button,
                         onClickLabel = newChatLabel,
@@ -2459,29 +2438,9 @@ private fun DualFabRow(
                         } else {
                             null
                         },
-                    )
-                    .padding(horizontal = if (isSearchActive) 0.dp else 20.dp),
+                    ),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        Icons.Outlined.AddComment,
-                        contentDescription = newChatLabel,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    if (!isSearchActive) {
-                        Text(
-                            text = newChatLabel,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                Icon(Icons.Outlined.Forum, contentDescription = newChatLabel, tint = Color.White, modifier = Modifier.size(24.dp))
             }
             com.openminis.app.ui.components.GlassOrMaterialMenu(
                 expanded = showGroupMenu,
@@ -2893,8 +2852,6 @@ private fun SessionItemContent(
      * also carries the two-pane selection tint — see SessionRow.
      */
     isFolderMember: Boolean = false,
-    /** [T-android-design-d] Row welds into a connected group drawn by the caller. */
-    connected: Boolean = false,
     /** [PAR-261028-08] Set on an Unread-section mirror row: where the chat lives (its label). */
     mirrorSource: UnreadPartition.Source? = null,
     /** [PAR-261028-08] A mirror row kept after its chat was read: drawn dimmed. */
@@ -2912,7 +2869,6 @@ private fun SessionItemContent(
             searchSnippet = searchSnippet,
             rowBackground = rowBackground,
             isFolderMember = isFolderMember,
-            connected = connected,
             leadingIcon = {
                 MenuItemIcon(icon = if (isSelected) MenuSymbols.CheckCircle else MenuSymbols.Circle, tint = if (isSelected) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2945,7 +2901,6 @@ private fun SessionItemContent(
                 searchSnippet = searchSnippet,
                 rowBackground = rowBackground,
                 isFolderMember = isFolderMember,
-                connected = connected,
                 mirrorSource = mirrorSource,
                 mirrorRead = mirrorRead,
                 unreadDotEntrance = unreadDotEntrance,
@@ -3240,46 +3195,12 @@ private fun folderEdgeColor(): Color =
 @Composable
 private fun folderFillColor(): Color = MaterialTheme.colorScheme.surfaceContainerLow
 
-/**
- * [T-android-design-d] The clip matching a connected segment: rounded
- * exactly where the group's outline rounds, square where it welds to the
- * next row, so ripples and selection bands stay inside the container.
- */
-private fun segmentClipShape(segment: FolderSegment): RoundedCornerShape = when (segment) {
-    FolderSegment.LONE -> DesignD.GroupedShape
-    FolderSegment.TOP -> RoundedCornerShape(
-        topStart = DesignD.GroupedRadius, topEnd = DesignD.GroupedRadius,
-    )
-    FolderSegment.MIDDLE -> RoundedCornerShape(0.dp)
-    FolderSegment.BOTTOM -> RoundedCornerShape(
-        bottomStart = DesignD.GroupedRadius, bottomEnd = DesignD.GroupedRadius,
-    )
-}
-
-/**
- * [T-android-design-d] Hairline between two rows of a connected group,
- * inset to the text column (past the avatar) as in the mockup.
- */
-@Composable
-private fun Modifier.connectedDivider(): Modifier {
-    val color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    return drawBehind {
-        val inset = (AVATAR_INSET + 44.dp + 12.dp).toPx()
-        val y = size.height - 0.5.dp.toPx()
-        drawLine(color, androidx.compose.ui.geometry.Offset(inset, y),
-            androidx.compose.ui.geometry.Offset(size.width - AVATAR_INSET.toPx(), y),
-            strokeWidth = 0.5.dp.toPx())
-    }
-}
-
 private fun Modifier.folderSurface(
     segment: FolderSegment,
     fill: Color,
     edge: Color,
 ): Modifier = drawWithContent {
-    // [T-android-design-d] Grouped radius 28 (was 16): folder containers
-    // and date buckets share the one connected-group outline.
-    val r = minOf(DesignD.GroupedRadius.toPx(), size.height / 2f) // clamp: short BOTTOM rows (show-more) are 40-44dp, under 2x28
+    val r = 16.dp.toPx()
     val w = size.width
     val h = size.height
     val cr = CornerRadius(r, r)
@@ -3353,7 +3274,7 @@ private fun FolderShowMoreRow(hidden: Int, onClick: () -> Unit) {
         modifier = Modifier
             .padding(start = LIST_GUTTER, end = LIST_GUTTER, bottom = 4.dp)
             .folderSurface(FolderSegment.BOTTOM, fill = folderFillColor(), edge = folderEdgeColor())
-            .clip(segmentClipShape(FolderSegment.BOTTOM))
+            .clip(RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp))
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = AVATAR_INSET, vertical = 12.dp),
@@ -3636,9 +3557,9 @@ private fun FolderCard(
                 // segment), so the ripple must stay square at the weld.
                 .clip(
                     if (isExpandedWithRows) {
-                        segmentClipShape(FolderSegment.TOP)
+                        RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
                     } else {
-                        DesignD.GroupedShape
+                        RoundedCornerShape(16.dp)
                     },
                 )
                 // detectTapGestures instead of combinedClickable so the
@@ -3965,8 +3886,6 @@ private fun SessionRow(
      * once the two-pane list started tinting the selected row.
      */
     isFolderMember: Boolean = false,
-    /** [T-android-design-d] See SessionItemContent. */
-    connected: Boolean = false,
     /** [PAR-261028-08] See SessionItemContent. */
     mirrorSource: UnreadPartition.Source? = null,
     mirrorRead: Boolean = false,
@@ -4016,13 +3935,11 @@ private fun SessionRow(
             // [PAR-261028-08] A read mirror row at 0.8, as on iOS.
             .alpha(if (mirrorRead) 0.8f else 1f)
             .then(
-                if (!inFolder && !connected) {
+                if (!inFolder) {
                     Modifier
                         .padding(horizontal = LIST_GUTTER, vertical = LOOSE_ROW_FILL_GAP)
-                        .clip(DesignD.GroupedShape)
+                        .clip(RoundedCornerShape(16.dp))
                 } else {
-                    // [T-android-design-d] Connected rows: the caller's
-                    // segment surface owns inset, fill and clip.
                     Modifier
                 }
             )
@@ -4078,7 +3995,7 @@ private fun SessionRow(
             // wrapper's gutter (folder members) + AVATAR_INSET puts every avatar
             // - the group tile's too - on one 16dp column. The 44dp avatar and
             // ROW_VERTICAL_INSET keep the row at 68dp.
-            .padding(horizontal = AVATAR_INSET, vertical = if (inFolder || connected) ROW_VERTICAL_INSET else LOOSE_ROW_FILL_INSET),
+            .padding(horizontal = AVATAR_INSET, vertical = if (inFolder) ROW_VERTICAL_INSET else LOOSE_ROW_FILL_INSET),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -4110,40 +4027,20 @@ private fun SessionRow(
         Box(
             modifier = Modifier.size(44.dp),
         ) {
-            // [T-android-design-d] Squircle tonal avatar with the title's
-            // initial (mockup D). Colour seeds from the session id, not
-            // the title: auto-titles and renames must not repaint the
-            // avatar, and same-title chats still differ. The category
-            // icon still drives the spinning ring colour below.
-            val (avatarContainer, avatarContent) = remember(session.id) {
-                DesignD.avatarColors(session.id)
-            }
             Box(
                 modifier = Modifier
                     .size(44.dp)
                     .background(
-                        color = avatarContainer,
-                        shape = DesignD.AvatarShape,
+                        color = style.color.copy(alpha = 0.18f),
+                        shape = CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = DesignD.avatarInitial(session.title),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = avatarContent,
-                )
-            }
-            // [T-android-design-d] Running dot on the avatar corner, as in
-            // the mockup; the Running pill by the time says it in words.
-            if (isActive) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(12.dp)
-                        .background(folderFillColor(), CircleShape)
-                        .padding(2.dp)
-                        .background(DesignD.RunningGreen, CircleShape),
+                Icon(
+                    imageVector = style.icon,
+                    contentDescription = null,
+                    tint = style.color,
+                    modifier = Modifier.size(20.dp),
                 )
             }
             if (isActive) {
@@ -4275,31 +4172,6 @@ private fun SessionRow(
             // [FEAT-261111-08] An agent floated something in this chat while it
             // was not on screen: it waits there.
             com.openminis.app.ui.floating.FloatingPendingBadge(session.id)
-            // [T-android-design-d] Running pill (mockup D): green tonal,
-            // only while the session is actually working.
-            if (isActive) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .background(DesignD.RunningContainer, DesignD.PillShape)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .background(DesignD.RunningGreen, CircleShape),
-                    )
-                    Text(
-                        text = "Running",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = DesignD.RunningOnContainer,
-                        maxLines = 1,
-                    )
-                }
-            }
             // Relative timestamp
             Text(
                 text = timeText,
@@ -4637,10 +4509,8 @@ private fun UnreadSectionHeader(
 private fun UnreadShowMoreRow(hidden: Int, onClick: () -> Unit) {
     Row(
         modifier = Modifier
-            // [T-android-design-d] Closes the mirror rows' connected group.
-            .padding(start = LIST_GUTTER, end = LIST_GUTTER, bottom = 4.dp)
-            .folderSurface(FolderSegment.BOTTOM, folderFillColor(), folderEdgeColor())
-            .clip(segmentClipShape(FolderSegment.BOTTOM))
+            .padding(horizontal = LIST_GUTTER)
+            .clip(RoundedCornerShape(16.dp))
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = AVATAR_INSET, vertical = 10.dp),

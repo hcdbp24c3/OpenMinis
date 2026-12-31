@@ -1,6 +1,5 @@
 package com.openminis.app.ui.settings
 
-import com.openminis.app.ui.theme.DesignD
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -284,7 +283,7 @@ fun SettingsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .clip(DesignD.GroupedShape)
+                .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerLow),
             content = content,
         )
@@ -357,11 +356,10 @@ fun SettingsRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                // [T-android-design-d] Tonal squircle icon tile.
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .background(iconColor.copy(alpha = 0.85f), DesignD.IconTileShape),
+                        .size(30.dp)
+                        .background(iconColor, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -414,7 +412,7 @@ fun SettingsRow(
         }
 
         if (showDivider) {
-            val insetStart = if (icon != null) 62.dp else 14.dp
+            val insetStart = if (icon != null) 58.dp else 14.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

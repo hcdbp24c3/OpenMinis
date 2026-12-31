@@ -22,9 +22,9 @@ class ChatTitleRowsTest {
     }
 
     @Test
-    fun `the bar is the rows plus its fixed room, 64dp for the designed rows`() {
+    fun `the bar is the rows plus its fixed room, 60dp for the designed rows`() {
         val d = Density(1f)
-        assertEquals(64.dp, chatTitleBarHeight(listOf(19f, 14f, 13f), d))
-        assertEquals(64.dp + 6.dp, chatTitleBarHeight(listOf(21f, 16f, 15f), d))
+        assertEquals(60.dp, chatTitleBarHeight(listOf(19f, 14f, 13f), d))
+        assertEquals(60.dp + 6.dp, chatTitleBarHeight(listOf(21f, 16f, 15f), d))
     }
 }
