@@ -3230,6 +3230,7 @@
     <string name="secure_vault_legacy_binding">gắn máy chủ kiểu cũ, chỉ https</string>
     <string name="secure_vault_claimed">Thông tin này đang được dùng (claim dùng một lần). Hãy chờ lượt dùng đó xong rồi sửa.</string>
     <string name="secure_vault_keystore_error">Không lưu được: khoá Android Keystore không khả dụng. Chưa lưu gì cả.</string>
+    <string name="secure_vault_limit_error">Không lưu được: tên, tên đăng nhập hoặc giá trị bí mật quá lớn, hoặc kho đã đầy. Chưa lưu gì cả.</string>
     <string name="settings_git_vault">Kho Git</string>
     <string name="settings_git_vault_subtitle">Token và khóa SSH, khớp theo máy chủ</string>
     <string name="git_vault_header">Thông tin xác thực</string>

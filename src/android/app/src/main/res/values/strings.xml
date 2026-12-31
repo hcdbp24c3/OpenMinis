@@ -2886,6 +2886,7 @@
     <string name="secure_vault_legacy_binding">legacy host binding, https only</string>
     <string name="secure_vault_claimed">This credential is in use right now (use-once claim). Wait for that use to finish, then edit.</string>
     <string name="secure_vault_keystore_error">Could not save: the Android Keystore key is unavailable. Nothing was stored.</string>
+    <string name="secure_vault_limit_error">Could not save: the name, username or secret is too large, or the vault is full. Nothing was stored.</string>
     <string name="settings_git_vault">Git vault</string>
     <string name="settings_git_vault_subtitle">Tokens and SSH keys, matched by host</string>
     <string name="git_vault_header">Credentials</string>
