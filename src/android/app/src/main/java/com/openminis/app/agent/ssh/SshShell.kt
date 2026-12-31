@@ -55,7 +55,7 @@ object SshShell {
         internal val dir: String?,
     )
 
-    private fun refuse(text: String) = Prepared(text, "", null, null, "", null, false, null)
+    private fun refuse(text: String) = Prepared(text, "", emptyMap(), null, null, "", null, false, null)
 
     /**
      * Null = this call runs in the local sandbox, unchanged. Otherwise either a
