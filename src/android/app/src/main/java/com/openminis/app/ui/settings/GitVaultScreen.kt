@@ -108,6 +108,11 @@ fun GitVaultScreen(onBack: () -> Unit) {
                 if (secret != null) GitVault.setSecret(context, updated.id, secret)
                 if (passphrase != null) GitVault.setPassphrase(context, updated.id, passphrase)
                 GitVault.save(context, updated)
+                // [audit-49182 TB-3] A rotated key/passphrase ends any
+                // pooled SSH master authenticated with the old material.
+                if (secret != null || passphrase != null) {
+                    com.openminis.app.agent.ssh.SshRunner.invalidateForGitVaultKey(context, updated.id)
+                }
                 entries = GitVault.entries(context)
                 editingId = null
                 syncNow()
@@ -115,6 +120,7 @@ fun GitVaultScreen(onBack: () -> Unit) {
             onDelete = editing?.let {
                 {
                     GitVault.delete(context, it.id)
+                    com.openminis.app.agent.ssh.SshRunner.invalidateForGitVaultKey(context, it.id)
                     GitVaultStatusStore.clear(context, it.id) // [T-coding-m13-vault]
                     entries = GitVault.entries(context)
                     editingId = null

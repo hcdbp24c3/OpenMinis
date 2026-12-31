@@ -801,7 +801,24 @@ object PRootKernel {
         cmd.add("-c")
         cmd.add(shellCommand)
 
-        Log.d(TAG, "proot cmd: ${cmd.take(cmd.size - 1).joinToString(" ")} <shellCommand ${shellCommand.length} bytes>")
+        // Bind host paths stay out of the log: the per-invocation SSH
+        // bind names the private run directory, and session binds name
+        // session directories (audit 49182 TB-2). Guest paths remain,
+        // which is what a bind problem is debugged from.
+        val logCmd = StringBuilder()
+        var i = 0
+        val argv = cmd.take(cmd.size - 1)
+        while (i < argv.size) {
+            if (i > 0) logCmd.append(' ')
+            if (argv[i] == "-b" && i + 1 < argv.size && argv[i + 1].contains(':')) {
+                logCmd.append("-b <host>:").append(argv[i + 1].substringAfterLast(':'))
+                i += 2
+            } else {
+                logCmd.append(argv[i])
+                i++
+            }
+        }
+        Log.d(TAG, "proot cmd: $logCmd <shellCommand ${shellCommand.length} bytes>")
         return cmd
     }
 

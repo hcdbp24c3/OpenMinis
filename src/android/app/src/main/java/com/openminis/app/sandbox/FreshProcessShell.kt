@@ -509,78 +509,80 @@ internal class FreshProcessShell(
         dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
     }
 
-    /**
-     * [T-android-shell-fresh-process] Kill [process] and every descendant it
-     * left behind in the guest.
-     *
-     * `Process.pid()` is the host pid of proot. Its guest children are
-     * ordinary host processes too (proot traces rather than containerises), so
-     * they are reachable by walking /proc for anything whose parent is that
-     * pid, and recursing. That walk is the reliable part; a negative-pgid
-     * signal is attempted first because it reaches the whole group in one call
-     * when the platform honours it.
-     *
-     * SIGKILL rather than SIGTERM: this runs only after the command has
-     * already missed its deadline, and a tree that ignored the clock is not
-     * owed a chance to ignore a polite signal too. Work deliberately detached
-     * with its own `setsid`/`nohup` has left this group and is untouched —
-     * verified on device for the warm path, and the mechanism is identical.
-     */
-    private fun killProcessTree(process: Process) {
-        // `Process.pid()` is Java 9+ and is NOT on Android's API 26 baseline,
-        // so read the pid the way Android has always exposed it: the private
-        // `pid` field on the platform's ProcessImpl. Defensive throughout — a
-        // failure to identify the pid must degrade to "kill only the process
-        // we hold", never mask the timeout.
-        val pid: Int = runCatching {
-            val f = process.javaClass.getDeclaredField("pid")
-            f.isAccessible = true
-            f.getInt(process)
-        }.getOrNull() ?: return
-        // One shot at the whole group. Harmless if unsupported.
-        //
-        // [T-android-mcp-detached-daemon-hang] On Android 17 this is the ONLY
-        // part that can work. /proc is mounted `hidepid=invisible` there (it
-        // was `hidepid=2` on Android 13), so an app cannot see even its own
-        // descendants' /proc entries: the walk below returns an empty list and
-        // the whole sweep silently does nothing. Verified on a Pixel 6 —
-        // logcat printed "process tree killed" while proot and every guest
-        // child were still running 6 minutes later.
-        //
-        // The group kill does not depend on /proc being readable, so it stays
-        // the primary mechanism; the walk is a best-effort supplement for
-        // platforms that still expose the tree.
-        runCatching { android.os.Process.sendSignal(-pid, 9) }
-        // Then the walk, which does not depend on pgid semantics holding.
-        for (child in descendantsOf(pid)) {
-            runCatching { android.os.Process.sendSignal(child, 9) }
-        }
-    }
-
-    /** Host pids whose ancestry reaches [root], nearest-last. */
-    private fun descendantsOf(root: Int, depth: Int = 0): List<Int> {
-        if (depth > MAX_TREE_DEPTH) return emptyList()
-        val out = mutableListOf<Int>()
-        val procDir = File("/proc")
-        val entries = procDir.listFiles() ?: return out
-        for (e in entries) {
-            val childPid = e.name.toIntOrNull() ?: continue
-            val ppid = runCatching {
-                // /proc/<pid>/stat field 4 is the parent pid. The comm field
-                // can contain spaces and parentheses, so split after the last
-                // ')' rather than tokenising the whole line.
-                val raw = File(e, "stat").readText()
-                raw.substring(raw.lastIndexOf(')') + 2).split(' ')[1].toInt()
-            }.getOrNull() ?: continue
-            if (ppid == root) {
-                out += descendantsOf(childPid, depth + 1)
-                out += childPid
-            }
-        }
-        return out
-    }
+    private fun killProcessTree(process: Process) = Companion.killProcessTree(process)
 
     companion object {
+        /**
+         * [T-android-shell-fresh-process] Kill [process] and every descendant it
+         * left behind in the guest.
+         *
+         * `Process.pid()` is the host pid of proot. Its guest children are
+         * ordinary host processes too (proot traces rather than containerises), so
+         * they are reachable by walking /proc for anything whose parent is that
+         * pid, and recursing. That walk is the reliable part; a negative-pgid
+         * signal is attempted first because it reaches the whole group in one call
+         * when the platform honours it.
+         *
+         * SIGKILL rather than SIGTERM: this runs only after the command has
+         * already missed its deadline, and a tree that ignored the clock is not
+         * owed a chance to ignore a polite signal too. Work deliberately detached
+         * with its own `setsid`/`nohup` has left this group and is untouched —
+         * verified on device for the warm path, and the mechanism is identical.
+         */
+        internal fun killProcessTree(process: Process) {
+            // `Process.pid()` is Java 9+ and is NOT on Android's API 26 baseline,
+            // so read the pid the way Android has always exposed it: the private
+            // `pid` field on the platform's ProcessImpl. Defensive throughout — a
+            // failure to identify the pid must degrade to "kill only the process
+            // we hold", never mask the timeout.
+            val pid: Int = runCatching {
+                val f = process.javaClass.getDeclaredField("pid")
+                f.isAccessible = true
+                f.getInt(process)
+            }.getOrNull() ?: return
+            // One shot at the whole group. Harmless if unsupported.
+            //
+            // [T-android-mcp-detached-daemon-hang] On Android 17 this is the ONLY
+            // part that can work. /proc is mounted `hidepid=invisible` there (it
+            // was `hidepid=2` on Android 13), so an app cannot see even its own
+            // descendants' /proc entries: the walk below returns an empty list and
+            // the whole sweep silently does nothing. Verified on a Pixel 6 —
+            // logcat printed "process tree killed" while proot and every guest
+            // child were still running 6 minutes later.
+            //
+            // The group kill does not depend on /proc being readable, so it stays
+            // the primary mechanism; the walk is a best-effort supplement for
+            // platforms that still expose the tree.
+            runCatching { android.os.Process.sendSignal(-pid, 9) }
+            // Then the walk, which does not depend on pgid semantics holding.
+            for (child in descendantsOf(pid)) {
+                runCatching { android.os.Process.sendSignal(child, 9) }
+            }
+        }
+
+        /** Host pids whose ancestry reaches [root], nearest-last. */
+        private fun descendantsOf(root: Int, depth: Int = 0): List<Int> {
+            if (depth > MAX_TREE_DEPTH) return emptyList()
+            val out = mutableListOf<Int>()
+            val procDir = File("/proc")
+            val entries = procDir.listFiles() ?: return out
+            for (e in entries) {
+                val childPid = e.name.toIntOrNull() ?: continue
+                val ppid = runCatching {
+                    // /proc/<pid>/stat field 4 is the parent pid. The comm field
+                    // can contain spaces and parentheses, so split after the last
+                    // ')' rather than tokenising the whole line.
+                    val raw = File(e, "stat").readText()
+                    raw.substring(raw.lastIndexOf(')') + 2).split(' ')[1].toInt()
+                }.getOrNull() ?: continue
+                if (ppid == root) {
+                    out += descendantsOf(childPid, depth + 1)
+                    out += childPid
+                }
+            }
+            return out
+        }
+
         /**
          * [T-android-shell-process-budget] Leads the output when the process
          * could not be spawned at all - nothing ran, so GlobalShellThrottle

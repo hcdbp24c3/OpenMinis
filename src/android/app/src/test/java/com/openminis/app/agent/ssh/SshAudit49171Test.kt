@@ -417,10 +417,15 @@ class SshAudit49171Test {
 
     @Test
     fun `control exit command targets the pooled socket without secrets`() {
-        val cmd = SshCommand.controlExitCommand(host("id-h", "H", host = "h.example.com", port = 2222))
+        // Audit 49182 TB-3: exit is addressed to the exact socket
+        // file, with a dummy destination - no endpoint, user or
+        // credential is needed or present.
+        val cmd = SshCommand.controlExitCommand("/root/.minis-ssh/cm/cm_dead_ab12_cm_xyz")
         assertTrue(cmd.contains("-O exit"))
-        assertTrue(cmd.contains("ControlPath="))
-        assertTrue(cmd.contains("-p 2222"))
+        assertTrue(cmd.contains("ControlPath='/root/.minis-ssh/cm/cm_dead_ab12_cm_xyz'"))
+        assertFalse(cmd.contains("h.example.com"))
         assertFalse(cmd.contains("vault"))
+        val check = SshCommand.controlCheckCommand("/root/.minis-ssh/cm/cm_dead_ab12_cm_xyz")
+        assertTrue(check.contains("-O check"))
     }
 }

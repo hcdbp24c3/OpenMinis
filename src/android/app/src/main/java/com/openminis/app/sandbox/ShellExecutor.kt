@@ -24,10 +24,40 @@ object ShellExecutor {
         val durationMs: Long
     )
 
-    /** The currently running process, if any. Can be destroyed to stop execution. */
-    @Volatile
-    var currentProcess: Process? = null
-        private set
+    /**
+     * Every session-less process currently running. This used to be a
+     * single `currentProcess` slot: with Test-all running four hosts
+     * in parallel through here, the slot named whichever proot wrote
+     * last, and Stop-all killed that one at random while the others
+     * (and their ssh children) ran on untraced (audit 49182 T-3).
+     * Registration is per process; [destroyCurrent] ends them all.
+     */
+    internal class RunningProcesses {
+        private val processes: MutableSet<Process> =
+            java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
+
+        fun register(process: Process) {
+            processes.add(process)
+        }
+
+        fun unregister(process: Process?) {
+            if (process != null) processes.remove(process)
+        }
+
+        fun snapshot(): List<Process> = processes.toList()
+
+        /** Kill every registered process with [kill]; returns how many there were. */
+        fun destroyAll(kill: (Process) -> Unit): Int {
+            val all = snapshot()
+            for (process in all) {
+                unregister(process)
+                runCatching { kill(process) }
+            }
+            return all.size
+        }
+    }
+
+    private val running = RunningProcesses()
 
     /**
      * Execute a command inside the PRoot sandbox.
@@ -65,7 +95,11 @@ object ShellExecutor {
                 durationMs = first.durationMs,
                 producedOutput = first.output.isNotEmpty(),
                 // [FIX-261030-09] The first run already had the workaround.
-                alreadyRetried = ProotCompatMode.useNoSeccomp,
+                // [audit-49182 TB-4] A per-invocation bind means the SSH
+                // launcher: its one-shot askpass secret may already be
+                // consumed and the remote command may already have run,
+                // so it is never re-run here either.
+                alreadyRetried = ProotCompatMode.useNoSeccomp || extraBindMounts.isNotEmpty(),
             )
         ) {
             return@withContext first
@@ -108,7 +142,10 @@ object ShellExecutor {
     ): ShellResult = withContext(Dispatchers.IO) {
         val prootCommand = PRootKernel.buildProotCommand(command, extraBindMounts)
 
-        Log.d(TAG, "Executing: $command")
+        // A command carrying per-invocation binds is the SSH launcher;
+        // its text is fixed and harmless now, but log only its shape
+        // so no future launcher detail reaches logcat (TB-2).
+        Log.d(TAG, if (extraBindMounts.isEmpty()) "Executing: $command" else "Executing: <bound command, ${command.length} bytes>")
 
         val startTime = System.currentTimeMillis()
 
@@ -167,7 +204,7 @@ object ShellExecutor {
                 // [T-shell-stall-yes-head] SIGPIPE unblocked in the child; see SpawnSignalMask.
                 val process = SpawnSignalMask.start(processBuilder)
                 ownProcess = process
-                currentProcess = process
+                running.register(process)
 
                 try {
                     // Read raw chars to preserve \r for TerminalSanitizer CR-folding.
@@ -185,7 +222,7 @@ object ShellExecutor {
                                 // Flood cap (S-T12): stop the command,
                                 // not just the reading.
                                 outputLimited = true
-                                process.destroyForcibly()
+                                killTree(process)
                                 break
                             }
                         }
@@ -198,29 +235,29 @@ object ShellExecutor {
                         process.waitFor()
                     }
                 } finally {
-                    if (currentProcess === process) currentProcess = null
+                    running.unregister(process)
                 }
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            Log.w(TAG, "Command timed out after ${timeout}ms: $command")
-            ownProcess?.destroyForcibly()
-            if (currentProcess === ownProcess) currentProcess = null
+            Log.w(TAG, "Command timed out after ${timeout}ms" + if (extraBindMounts.isEmpty()) ": $command" else "")
+            ownProcess?.let { killTree(it) }
+            running.unregister(ownProcess)
             output.append("\n[Command timed out after ${timeout / 1000}s]\n")
             exitCode = 124 // Standard timeout exit code
         } catch (oom: OutOfMemoryError) {
             // [FIX-261027-18] Last resort; the buffers above are bounded.
-            Log.e(TAG, "Out of memory after ${output.length} chars of output: $command")
-            ownProcess?.destroyForcibly()
-            if (currentProcess === ownProcess) currentProcess = null
+            Log.e(TAG, "Out of memory after ${output.length} chars of output")
+            ownProcess?.let { killTree(it) }
+            running.unregister(ownProcess)
             return@withContext ShellResult(
                 output = FreshProcessShell.outputOverflowNotice(output.length),
                 exitCode = FreshProcessShell.OUTPUT_OVERFLOW_EXIT,
                 durationMs = System.currentTimeMillis() - startTime,
             )
         } catch (e: Exception) {
-            Log.e(TAG, "Command failed: $command", e)
-            ownProcess?.destroyForcibly()
-            if (currentProcess === ownProcess) currentProcess = null
+            Log.e(TAG, "Command failed", e)
+            ownProcess?.let { killTree(it) }
+            running.unregister(ownProcess)
             output.append("\n[Error: ${e.message}]\n")
             exitCode = -1
         }
@@ -239,13 +276,26 @@ object ShellExecutor {
     }
 
     /**
-     * Forcibly destroy the currently running process.
+     * Kill [process] and its guest descendants (the ssh child of a
+     * timed-out Test, say), not just the proot wrapper - killing
+     * proot alone orphans the connection and the remote command
+     * (audit 49182 T-3). Same tree kill as the fresh-process path.
+     */
+    private fun killTree(process: Process) {
+        FreshProcessShell.killProcessTree(process)
+        runCatching { process.destroyForcibly() }
+    }
+
+    /**
+     * Forcibly destroy every session-less process currently running
+     * (Stop-all). Parallel Test-all runs are all ended, each with
+     * its whole tree, instead of one at random.
      */
     fun destroyCurrent() {
-        currentProcess?.let { process ->
-            Log.i(TAG, "Destroying current process")
-            process.destroyForcibly()
-            currentProcess = null
-        }
+        val n = running.destroyAll { killTree(it) }
+        if (n > 0) Log.i(TAG, "Destroyed $n session-less process(es)")
     }
+
+    /** Session-less processes currently running (0 when idle). */
+    val runningProcessCount: Int get() = running.snapshot().size
 }

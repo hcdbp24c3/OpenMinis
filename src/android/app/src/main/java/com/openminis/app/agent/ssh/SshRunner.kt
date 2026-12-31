@@ -12,6 +12,7 @@ import com.openminis.app.sandbox.PRootKernel
 import com.openminis.app.sandbox.RootfsManager
 import com.openminis.app.sandbox.ShellExecutor
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,8 +38,12 @@ import kotlinx.coroutines.launch
  *    for the ssh invocation alone. A local `shell_execute` is a different
  *    PRoot invocation without that bind, so it sees an empty directory:
  *    it cannot read a key or the chain config during the connection, and
- *    [cleanup] deletes the whole run directory when the connection ends, so
- *    nothing is left to read afterwards either. Turning the SSH tools off,
+ *    [cleanup] deletes the whole run directory when the connection ends -
+ *    on every exit path, including refusals and cancellation after
+ *    prepare (audit 49182 TB-1) - so nothing is left to read afterwards
+ *    either. A run directory a dead process left behind is swept by the
+ *    next prepare: this process registers every live run, so anything
+ *    unregistered is a leftover, however young. Turning the SSH tools off,
  *    deleting or forgetting a host also purges leftovers and pooled
  *    connections.
  *  - what stays guest-visible is deliberate: upload/download scratch files
@@ -46,6 +51,22 @@ import kotlinx.coroutines.launch
  *    socket — a local shell could then ask the pooled connection to run a
  *    command, though it still cannot extract a key. The Git vault's own
  *    key files in `/root/.ssh` are a separate, pre-existing exposure.
+ *  - /proc metadata (audit 49182 TB-2): the guest binds the real /proc,
+ *    so a parallel local shell (same UID) can read the cmdline of the
+ *    proot and ssh processes while a connection lives. That is reduced
+ *    to fixed guest paths, a short random run token and per-run aliases:
+ *    the endpoint, user and base64 command ride in the generated config
+ *    inside the private directory, never in argv. Two parts cannot be
+ *    removed in this model and are accepted, documented exposure: the
+ *    proot argv carries the bind source host path (PRoot takes binds
+ *    only as arguments; the path names a short random run directory
+ *    outside the rootfs, which the guest cannot open), and OpenSSH's
+ *    ProxyJump child carries `-W <inner-host>:<port>` in its cmdline.
+ *    Whether /proc/<pid>/root|environ|fd can be read across processes
+ *    is a device question (Yama ptrace_scope should refuse it); if a
+ *    device ever allows it, this whole model needs rethinking, not a
+ *    tweak. Secrets are never in argv or the environment: the askpass
+ *    manifest path in the environment is a fixed guest path.
  *  - a password or key passphrase is never part of a command line, a
  *    launcher, the generated config or a log line. Nothing in this file logs.
  *
@@ -73,7 +94,23 @@ object SshRunner {
         val bindMounts: Map<String, String>,
     )
 
-    private const val STALE_MS = 2L * 60 * 60 * 1000
+    /**
+     * Live run directories and scratch files of THIS process, by
+     * canonical path. The sweep deletes only what is not registered:
+     * a command running longer than the stale threshold keeps its
+     * directory, and a leftover from a killed process (registered
+     * nowhere) goes at the next prepare instead of lingering for
+     * hours (audit 49182 TB-1/T-3). Registration and the sweep's
+     * check share [registryLock] with directory creation, so a run
+     * being prepared is never swept from under itself.
+     */
+    private val registryLock = Any()
+    private val activeRuns = HashSet<String>()
+    private val activeScratch = HashSet<String>()
+
+    private fun unregisterRun(dir: File) {
+        synchronized(registryLock) { activeRuns.remove(dir.canonicalPath) }
+    }
 
     /**
      * Flood cap for one SSH run (S-T12): the model only ever reads
@@ -126,31 +163,75 @@ object SshRunner {
         ownerOnly(dir, executable = true)
     }
 
-    private fun sweep(dir: File) {
-        val now = System.currentTimeMillis()
-        dir.listFiles()?.forEach { f ->
-            val n = f.name
-            val age = now - f.lastModified()
-            when {
-                // Leftovers of builds that kept connection files in the
-                // rootfs (pre-S-T10, and the ProxyJump build's c_ configs,
-                // which carry every hop's address): nothing current reads
-                // them — a run's files live in its private run directory —
-                // so delete on sight.
-                n.startsWith("key_") || n.startsWith("s_") || n.startsWith("r_") ||
-                    n.startsWith("p_") || n.startsWith("c_") || n == "known_hosts" ||
-                    n == "askpass" -> f.delete()
-                n.startsWith("x_") && age > STALE_MS -> f.delete()
+    /**
+     * [dir] as a real directory, never a planted symlink: every
+     * component from [root] down that is a symlink or a plain file is
+     * replaced by a directory, so a local shell cannot redirect the
+     * sweep, the scratch files or the control sockets into another
+     * part of the rootfs (audit 49182 T-4). Components above [root]
+     * are the app's own storage and are not second-guessed - their
+     * canonical path legitimately differs on Android.
+     */
+    private fun ensureRealDir(root: File, dir: File) {
+        val rel = dir.absolutePath.removePrefix(root.absolutePath).trim('/')
+        var cur = root
+        if (rel.isNotEmpty()) {
+            for (part in rel.split('/')) {
+                cur = File(cur, part)
+                if (Files.isSymbolicLink(cur.toPath()) || (cur.exists() && !cur.isDirectory)) {
+                    cur.delete()
+                }
+                if (!cur.exists()) cur.mkdir()
+                ownerOnly(cur, executable = true)
             }
         }
     }
 
-    /** Crash leftovers: run directories a dead process never cleaned up. */
+    /** The rootfs directory the guest paths hang from, or null before install. */
+    private fun rootfsDir(context: Context): File? {
+        val rootfs = RootfsManager.getInstance(context)
+        return if (rootfs.isInstalled) rootfs.rootfsDir else null
+    }
+
+    private fun sweep(dir: File) {
+        synchronized(registryLock) {
+            // Scratch files whose caller already deleted them leave the
+            // registry here, so it cannot grow without bound.
+            activeScratch.removeAll { !File(it).exists() }
+            dir.listFiles()?.forEach { f ->
+                val n = f.name
+                when {
+                    // Leftovers of builds that kept connection files in the
+                    // rootfs (pre-S-T10, and the ProxyJump build's c_ configs,
+                    // which carry every hop's address): nothing current reads
+                    // them — a run's files live in its private run directory —
+                    // so delete on sight.
+                    n.startsWith("key_") || n.startsWith("s_") || n.startsWith("r_") ||
+                        n.startsWith("p_") || n.startsWith("c_") || n == "known_hosts" ||
+                        n == "askpass" -> f.delete()
+                    // Upload/download scratch: only while its transfer is
+                    // registered live. An unregistered x_ file is a
+                    // leftover of a dead process, however young; a
+                    // registered one is never swept, however old.
+                    n.startsWith("x_") && f.canonicalPath !in activeScratch -> f.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * Run directories no live run of this process owns: crash/kill
+     * leftovers. Deleted at prepare time whatever their age - the
+     * registry is what distinguishes them from a long-running
+     * command's directory (audit 49182 TB-1/T-3).
+     */
     private fun sweepPrivate(context: Context) {
-        val now = System.currentTimeMillis()
         try {
-            privateBase(context).listFiles()?.forEach { f ->
-                if (now - f.lastModified() > STALE_MS) f.deleteRecursively()
+            synchronized(registryLock) {
+                activeRuns.removeAll { !File(it).exists() }
+                privateBase(context).listFiles()?.forEach { f ->
+                    if (f.canonicalPath !in activeRuns) f.deleteRecursively()
+                }
             }
         } catch (_: Exception) {
         }
@@ -163,9 +244,13 @@ object SshRunner {
     /** A fresh scratch file visible to the sandbox: (host file, guest path). */
     internal fun scratch(context: Context, suffix: String): Pair<File, String>? {
         val dir = sandboxDir(context) ?: return null
-        ensureDir(dir)
+        val root = rootfsDir(context) ?: return null
+        ensureRealDir(root, dir)
         val name = "x_" + UUID.randomUUID().toString().replace("-", "") + suffix
         val file = File(dir, name)
+        // Registered before the caller can use it, so a parallel
+        // prepare's sweep never deletes a live transfer's scratch.
+        synchronized(registryLock) { activeScratch.add(file.canonicalPath) }
         writePrivate(file, "")
         return file to guest(name)
     }
@@ -241,26 +326,37 @@ object SshRunner {
         }
         val dir = sandboxDir(context) ?: return null to NOT_READY
         val placeholder = privatePlaceholder(context) ?: return null to NOT_READY
+        val root = rootfsDir(context) ?: return null to NOT_READY
         var runDir: File? = null
         return try {
-            ensureDir(dir)
+            // Real directories, never planted symlinks (T-4): the
+            // sandbox dir holds scratch and control sockets, and the
+            // bind target must exist in the rootfs or PRoot silently
+            // drops the bind. The placeholder stays empty, which is
+            // all a local shell ever sees at PRIVATE_DIR.
+            ensureRealDir(root, dir)
             sweep(dir)
-            // The bind target must exist in the rootfs or PRoot silently
-            // drops the bind; it stays empty, which is all a local shell
-            // ever sees at PRIVATE_DIR. A planted symlink or file there is
-            // replaced, never followed.
-            if (!placeholder.isDirectory ||
-                placeholder.canonicalPath != placeholder.absolutePath
-            ) {
-                placeholder.delete()
-            }
-            ensureDir(placeholder)
+            ensureRealDir(root, placeholder)
             val base = privateBase(context)
             ensureDir(base)
             sweepPrivate(context)
-            val id = UUID.randomUUID().toString().replace("-", "")
-            val run = File(base, id)
-            ensureDir(run)
+            // Short random token, not a UUID: it names the run
+            // directory (visible in the proot bind argument) and the
+            // config aliases (visible in the ssh cmdline), and it
+            // should identify nothing beyond this one connection
+            // (audit 49182 TB-2). Creation and registration are one
+            // locked step so a parallel sweep cannot take the
+            // directory before it is known live.
+            var id = UUID.randomUUID().toString().replace("-", "").take(12)
+            var run = File(base, id)
+            synchronized(registryLock) {
+                while (run.canonicalPath in activeRuns) {
+                    id = UUID.randomUUID().toString().replace("-", "").take(12)
+                    run = File(base, id)
+                }
+                ensureDir(run)
+                activeRuns.add(run.canonicalPath)
+            }
             runDir = run
             // A fresh copy per run, from the pins as they are now: a guest
             // process cannot tamper with it between connections.
@@ -270,9 +366,14 @@ object SshRunner {
             )
             writePrivate(File(run, "askpass"), SshCommand.ASKPASS_SCRIPT, executable = true)
             val reuse = mode != SshCommand.Mode.PROBE && SshHostStore.reuseConnections(context)
-            if (reuse) ensureDir(File(dir, "cm"))
+            if (reuse) ensureRealDir(root, File(dir, "cm"))
+            // Masters an earlier invalidate renamed but could not
+            // confirm dead (app killed mid-invalidate) get another
+            // exit attempt instead of lingering addressable.
+            sweepDeadControlSockets(context, dir)
 
             fun fail(message: String): Pair<Prepared?, String?> {
+                unregisterRun(run)
                 run.deleteRecursively()
                 return null to message
             }
@@ -307,10 +408,10 @@ object SshRunner {
                     }
                     val unix = key.replace("\r\n", "\n").replace('\r', '\n')
                     val body = if (unix.endsWith("\n")) unix else unix + "\n"
-                    // Random per-run name inside the private directory,
-                    // deleted with it: the key exists on disk only for
-                    // this connection, never in the rootfs.
-                    val name = "k_" + id + "_" + index
+                    // Fixed name inside the private directory, deleted
+                    // with it: the key exists on disk only for this
+                    // connection, never in the rootfs.
+                    val name = "k_" + index
                     writePrivate(File(run, name), body)
                     keyGuest = privateGuest(name)
                     secretText = GitVault.passphraseFor(context, hop.vaultKeyId)
@@ -328,11 +429,11 @@ object SshRunner {
                 }
                 controlParts.add(secretText)
                 if (secretText.isNotEmpty()) {
-                    val secretName = "s_" + id + "_" + secretEntries.size
+                    val secretName = "s_" + secretEntries.size
                     writePrivate(File(run, secretName), secretText)
                     secretEntries.add(
                         SshCommand.SecretEntry(
-                            alias = SshCommand.alias(hop),
+                            alias = SshCommand.aliasFor(id, index),
                             kind = secretKind,
                             match1 = match1,
                             match2 = match2,
@@ -347,10 +448,11 @@ object SshRunner {
             var manifestGuest: String? = null
             var secretPrefix: String? = null
             if (secretEntries.isNotEmpty()) {
-                val manifestName = "s_" + id + ".manifest"
-                writePrivate(File(run, manifestName), SshCommand.secretManifest(secretEntries))
-                manifestGuest = privateGuest(manifestName)
-                secretPrefix = privateGuest("s_" + id + "_")
+                // Fixed names inside the private directory: the guest
+                // paths in argv/environ then carry no run token at all.
+                writePrivate(File(run, "manifest"), SshCommand.secretManifest(secretEntries))
+                manifestGuest = privateGuest("manifest")
+                secretPrefix = privateGuest("s_")
             }
             val launch = SshCommand.Launch(
                 profile = profile,
@@ -364,28 +466,29 @@ object SshRunner {
                 stdoutFile = stdoutGuest,
                 reuse = reuse,
                 hops = hopLaunches,
-                configFile = if (hops.size > 1) privateGuest("c_" + id + ".conf") else null,
+                // Always generated, direct hosts included (TB-2).
+                configFile = privateGuest("c.conf"),
+                runToken = id,
                 controlPath = if (reuse) {
                     SshCommand.CONTROL_DIR + "/" + SshCommand.controlSocketName(controlParts)
                 } else {
                     null
                 },
             )
-            if (hops.size > 1) {
-                // The generated config names every hop's endpoint and key
-                // path, so it lives in the private run directory with the
-                // keys, never in the guest-visible rootfs.
-                writePrivate(File(run, "c_" + id + ".conf"), SshCommand.configText(launch))
-            }
-            val launcherName = "r_$id.sh"
-            writePrivate(File(run, launcherName), SshCommand.launcher(launch))
+            // The generated config names every hop's endpoint, key
+            // path and the remote command, so it lives in the private
+            // run directory with the keys, never in the guest-visible
+            // rootfs.
+            writePrivate(File(run, "c.conf"), SshCommand.configText(launch))
+            writePrivate(File(run, "r.sh"), SshCommand.launcher(launch))
             Prepared(
-                "sh " + privateGuest(launcherName),
+                "sh " + privateGuest("r.sh"),
                 run,
                 mapOf(SshCommand.PRIVATE_DIR to run.absolutePath),
             ) to null
         } catch (_: Exception) {
             try {
+                runDir?.let { unregisterRun(it) }
                 runDir?.deleteRecursively()
             } catch (_: Exception) {
             }
@@ -406,46 +509,146 @@ object SshRunner {
     private val invalidateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
-     * Terminate pooled ControlMaster connections for [profiles] and drop
-     * every control socket, so no later command can reuse a connection
-     * authenticated under an old endpoint/user/key (audit S-C5). Called on
-     * endpoint edit, delete, forget-key, fresh trust and reuse-off. The
-     * socket files go synchronously (reuse is impossible without them);
-     * `ssh -O exit` runs in the background to end the master processes.
-     * Returns true when a socket directory existed to clear.
+     * Terminate every pooled ControlMaster and drop its socket, so no
+     * later command can reuse a connection authenticated under an old
+     * endpoint/user/credential (audit S-C5, 49182 TB-3). Called on
+     * endpoint edit, delete, forget-key, password/key/passphrase
+     * change, fresh trust and reuse-off. [profiles] names the hosts
+     * whose change triggered this; the sockets themselves are
+     * chain-keyed hashes that cannot be attributed to one host, so -
+     * as before - every pooled master goes, not just theirs.
+     *
+     * Order matters. Each socket file is first RENAMED aside
+     * synchronously (`cm_dead_…`): the chain-keyed path a later
+     * command would reuse stops existing at once, while the master
+     * stays addressable through the renamed path (renaming a bound
+     * unix socket keeps it connectable - verified against OpenSSH
+     * 9.6). The background then sends `ssh -O exit` to that exact
+     * socket, verifies with `-O check` that the master is really
+     * dead, and only then unlinks the file. Deleting the file first
+     * (the old behaviour) left the authenticated master unreachable
+     * but alive until its ControlPersist expired. A socket whose
+     * master cannot be confirmed dead keeps its `cm_dead_` name and
+     * is retried by the next prepare ([sweepDeadControlSockets]);
+     * it is never renamed back into a reusable path.
+     *
+     * Returns true when a socket existed to clear.
      */
     fun invalidateControlMasters(context: Context, profiles: List<SshHostProfile>): Boolean {
-        var cleared = false
+        val renamed = renameControlSocketsAside(context)
+        if (renamed.isNotEmpty()) exitControlSockets(context, renamed)
+        return renamed.isNotEmpty()
+    }
+
+    /**
+     * A Git vault key or its passphrase changed (or the entry was
+     * deleted): pooled masters authenticated with the old material
+     * must die, for the hosts using that key and every host jumping
+     * through them (audit 49182 TB-3). No-op when no profile uses it.
+     */
+    fun invalidateForGitVaultKey(context: Context, vaultKeyId: String) {
+        val hosts = SshHostStore.profiles(context)
+        val users = hosts.filter { it.vaultKeyId == vaultKeyId }
+        if (users.isEmpty()) return
+        val affected = users + users.flatMap { SshHostStore.transitiveDependents(hosts, it.id) }
+        invalidateControlMasters(context, affected.distinctBy { it.id })
+    }
+
+    /** The renamed-aside name of a control socket being invalidated. */
+    internal fun deadSocketName(socketName: String, token: String): String =
+        "cm_dead_" + token + "_" + socketName
+
+    /** Rename every live control socket aside; returns the renamed guest paths. */
+    private fun renameControlSocketsAside(context: Context): List<String> {
+        val out = ArrayList<String>()
         try {
-            val dir = sandboxDir(context)
-            if (dir != null) {
-                val cm = File(dir, "cm")
-                if (cm.isDirectory) {
-                    cm.listFiles()?.forEach { f ->
-                        if (f.delete()) cleared = true
+            val dir = sandboxDir(context) ?: return out
+            val root = rootfsDir(context) ?: return out
+            val cm = File(dir, "cm")
+            if (!cm.isDirectory || Files.isSymbolicLink(cm.toPath())) return out
+            ensureRealDir(root, cm)
+            cm.listFiles()?.forEach { f ->
+                if (f.isDirectory) return@forEach
+                if (Files.isSymbolicLink(f.toPath())) {
+                    // A planted link is not a master we made; drop the
+                    // link itself, never follow it to its target.
+                    f.delete()
+                    return@forEach
+                }
+                if (f.name.startsWith("cm_dead_")) {
+                    out.add(SshCommand.CONTROL_DIR + "/" + f.name)
+                    return@forEach
+                }
+                repeat(4) {
+                    val dead = File(
+                        cm,
+                        deadSocketName(f.name, UUID.randomUUID().toString().replace("-", "").take(8)),
+                    )
+                    if (!dead.exists() && f.renameTo(dead)) {
+                        out.add(SshCommand.CONTROL_DIR + "/" + dead.name)
+                        return@forEach
                     }
                 }
+                // Rename failed repeatedly: unlinking still ends reuse;
+                // the master then only lingers until ControlPersist.
+                f.delete()
             }
         } catch (_: Exception) {
         }
-        if (profiles.isNotEmpty()) {
-            val appContext = context.applicationContext
-            val commands = profiles.distinctBy { it.host + "|" + it.port + "|" + it.user }
-                .map { SshCommand.controlExitCommand(it) }
-            invalidateScope.launch {
-                try {
-                    PRootKernel.boot(appContext)
-                    for (command in commands) {
-                        try {
-                            ShellExecutor.execute(appContext, command, 15_000L)
-                        } catch (_: Exception) {
+        return out
+    }
+
+    /** Background: `-O exit` each renamed socket, verify dead, unlink. */
+    private fun exitControlSockets(context: Context, guestPaths: List<String>) {
+        val appContext = context.applicationContext
+        invalidateScope.launch {
+            try {
+                PRootKernel.boot(appContext)
+                for (guest in guestPaths) {
+                    try {
+                        ShellExecutor.execute(appContext, SshCommand.controlExitCommand(guest), 15_000L)
+                        // Verify the master really died before the file
+                        // goes: -O check must fail (connection refused
+                        // once the listener is gone). Bounded; a master
+                        // that will not die keeps its cm_dead_ file for
+                        // the next sweep instead of being forgotten.
+                        var dead = false
+                        repeat(15) {
+                            if (!dead) {
+                                val check = ShellExecutor.execute(
+                                    appContext, SshCommand.controlCheckCommand(guest), 15_000L,
+                                )
+                                if (check.exitCode != 0) dead = true else Thread.sleep(200)
+                            }
                         }
+                        if (dead) {
+                            val dir = sandboxDir(appContext)
+                            if (dir != null) File(File(dir, "cm"), guest.substringAfterLast('/')).delete()
+                        }
+                    } catch (_: Exception) {
                     }
-                } catch (_: Exception) {
                 }
+            } catch (_: Exception) {
             }
         }
-        return cleared
+    }
+
+    /**
+     * Retry the exit of `cm_dead_` sockets an earlier invalidate
+     * renamed but never confirmed (app killed in between). Called
+     * from prepare; a no-op listing when there are none.
+     */
+    private fun sweepDeadControlSockets(context: Context, dir: File) {
+        try {
+            val cm = File(dir, "cm")
+            if (!cm.isDirectory || Files.isSymbolicLink(cm.toPath())) return
+            val dead = cm.listFiles()
+                ?.filter { it.name.startsWith("cm_dead_") && !it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
+                ?.map { SshCommand.CONTROL_DIR + "/" + it.name }
+                .orEmpty()
+            if (dead.isNotEmpty()) exitControlSockets(context, dead)
+        } catch (_: Exception) {
+        }
     }
 
     /**
@@ -458,7 +661,9 @@ object SshRunner {
     fun purgeLegacySandboxFiles(context: Context) {
         try {
             val dir = sandboxDir(context) ?: return
-            if (dir.isDirectory) sweep(dir)
+            val root = rootfsDir(context) ?: return
+            ensureRealDir(root, dir)
+            sweep(dir)
         } catch (_: Exception) {
         }
     }
@@ -480,10 +685,15 @@ object SshRunner {
     fun cleanup(prepared: Prepared?) {
         if (prepared == null) return
         try {
+            unregisterRun(prepared.runDir)
             prepared.runDir.deleteRecursively()
         } catch (_: Exception) {
         }
     }
+
+    /** [baseMs] scaled for [profile]'s jump chain (audit 49182 T-2). */
+    fun scaledTimeout(context: Context, profile: SshHostProfile, baseMs: Long): Long =
+        SshCommand.scaledTimeoutMs(baseMs, chainOrSelf(context, profile).size)
 
     // ------------------------------------------------------------------ run
 
@@ -586,7 +796,7 @@ object SshRunner {
      */
     suspend fun probe(context: Context, session: Session?, profile: SshHostProfile): Probe {
         if (sandboxDir(context) == null) return Probe.Failed(SshCommand.Failure.OTHER, NOT_READY)
-        val name = "p_" + UUID.randomUUID().toString().replace("-", "")
+        val name = "p"
         val (prepared, error) = prepare(
             context, profile, SshCommand.Mode.PROBE, "true",
             knownHostsGuest = privateGuest(name),

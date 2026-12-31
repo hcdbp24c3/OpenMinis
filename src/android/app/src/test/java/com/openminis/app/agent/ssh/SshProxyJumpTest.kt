@@ -46,16 +46,17 @@ class SshProxyJumpTest {
         profile = inner,
         mode = mode,
         remoteLine = "REMOTE",
-        secretManifest = "/root/.minis-ssh-private/s_x.manifest",
-        secretPrefix = "/root/.minis-ssh-private/s_x_",
-        knownHostsFile = if (mode == SshCommand.Mode.PROBE) "/root/.minis-ssh-private/p_x" else SshCommand.KNOWN_HOSTS_FILE,
+        secretManifest = "/root/.minis-ssh-private/manifest",
+        secretPrefix = "/root/.minis-ssh-private/s_",
+        knownHostsFile = if (mode == SshCommand.Mode.PROBE) "/root/.minis-ssh-private/p" else SshCommand.KNOWN_HOSTS_FILE,
         reuse = reuse,
         hops = listOf(
             SshCommand.HopLaunch(bastion, hasSecret = true),
-            SshCommand.HopLaunch(mid, keyFile = "/root/.minis-ssh-private/k_x_1", hasSecret = true),
+            SshCommand.HopLaunch(mid, keyFile = "/root/.minis-ssh-private/k_1", hasSecret = true),
             SshCommand.HopLaunch(inner, hasSecret = mode != SshCommand.Mode.PROBE),
         ),
-        configFile = "/root/.minis-ssh-private/c_x.conf",
+        configFile = "/root/.minis-ssh-private/c.conf",
+        runToken = "tok42",
         controlPath = "/root/.minis-ssh/cm/cm_abc",
     )
 
@@ -100,13 +101,13 @@ class SshProxyJumpTest {
         val text = SshCommand.configText(chainLaunch())
         val blocks = text.split("\nHost ").map { it.trim() }.filter { it.isNotEmpty() }
         assertEquals(4, blocks.size) // header + 3 hops
-        assertTrue(blocks[1].startsWith("minis-ssh-id-bastion"))
-        assertTrue(blocks[2].startsWith("minis-ssh-id-mid"))
-        assertTrue(blocks[3].startsWith("minis-ssh-id-inner"))
+        assertTrue(blocks[1].startsWith("minis-ssh-tok42-0"))
+        assertTrue(blocks[2].startsWith("minis-ssh-tok42-1"))
+        assertTrue(blocks[3].startsWith("minis-ssh-tok42-2"))
         // Links: outermost has none, each next jumps through the previous.
         assertFalse(blocks[1].contains("ProxyJump"))
-        assertTrue(blocks[2].contains("ProxyJump minis-ssh-id-bastion"))
-        assertTrue(blocks[3].contains("ProxyJump minis-ssh-id-mid"))
+        assertTrue(blocks[2].contains("ProxyJump minis-ssh-tok42-0"))
+        assertTrue(blocks[3].contains("ProxyJump minis-ssh-tok42-1"))
         // Per-hop endpoint/user/host-key lookup name.
         assertTrue(blocks[1].contains("HostName bastion.example.com"))
         assertTrue(blocks[1].contains("Port 2201"))
@@ -122,7 +123,7 @@ class SshProxyJumpTest {
         assertTrue(blocks[1].contains("PreferredAuthentications password,keyboard-interactive"))
         assertTrue(blocks[1].contains("PubkeyAuthentication no"))
         assertTrue(blocks[1].contains("NumberOfPasswordPrompts 1"))
-        assertTrue(blocks[2].contains("IdentityFile /root/.minis-ssh-private/k_x_1"))
+        assertTrue(blocks[2].contains("IdentityFile /root/.minis-ssh-private/k_1"))
         assertTrue(blocks[2].contains("PreferredAuthentications publickey"))
         assertTrue(blocks[2].contains("PasswordAuthentication no"))
         assertTrue(blocks[3].contains("PreferredAuthentications password,keyboard-interactive"))
@@ -137,6 +138,12 @@ class SshProxyJumpTest {
         // Prompting hops are not batch; nothing secret-shaped is in the file.
         assertEquals(3, text.split("BatchMode no").size - 1)
         assertFalse(text.contains("password123"))
+        // The remote line is the target block's RemoteCommand only,
+        // and no profile id reaches the file (per-run aliases).
+        assertEquals(1, text.split("RemoteCommand REMOTE").size - 1)
+        assertTrue(blocks[3].contains("RemoteCommand REMOTE"))
+        assertFalse(text.contains("id-bastion"))
+        assertFalse(text.contains("id-inner"))
     }
 
     @Test
@@ -147,10 +154,10 @@ class SshProxyJumpTest {
         assertTrue(blocks[1].contains("StrictHostKeyChecking yes"))
         assertTrue(blocks[1].contains("PreferredAuthentications password,keyboard-interactive"))
         assertTrue(blocks[2].contains("StrictHostKeyChecking yes"))
-        assertTrue(blocks[2].contains("IdentityFile /root/.minis-ssh-private/k_x_1"))
+        assertTrue(blocks[2].contains("IdentityFile /root/.minis-ssh-private/k_1"))
         // Target: accept-new into the throwaway file, no credential at all.
         assertTrue(blocks[3].contains("StrictHostKeyChecking accept-new"))
-        assertTrue(blocks[3].contains("UserKnownHostsFile /root/.minis-ssh-private/p_x"))
+        assertTrue(blocks[3].contains("UserKnownHostsFile /root/.minis-ssh-private/p"))
         assertTrue(blocks[3].contains("PubkeyAuthentication no"))
         assertTrue(blocks[3].contains("PasswordAuthentication no"))
         assertTrue(blocks[3].contains("KbdInteractiveAuthentication no"))
@@ -164,7 +171,7 @@ class SshProxyJumpTest {
         val launch = chainLaunch().copy(
             hops = listOf(
                 SshCommand.HopLaunch(bastion, hasSecret = true),
-                SshCommand.HopLaunch(mid, keyFile = "/root/.minis-ssh-private/k_x_1", hasSecret = false),
+                SshCommand.HopLaunch(mid, keyFile = "/root/.minis-ssh-private/k_1", hasSecret = false),
                 SshCommand.HopLaunch(inner, hasSecret = true),
             ),
         )
@@ -178,14 +185,16 @@ class SshProxyJumpTest {
     @Test
     fun `chain launcher addresses the alias through the generated config`() {
         val launch = chainLaunch()
-        assertEquals(listOf("-F", "/root/.minis-ssh-private/c_x.conf"), SshCommand.sshOptions(launch))
+        assertEquals(listOf("-F", "/root/.minis-ssh-private/c.conf"), SshCommand.sshOptions(launch))
         val text = SshCommand.launcher(launch)
-        assertTrue(text.contains("'-F' '/root/.minis-ssh-private/c_x.conf'"))
-        assertTrue(text.contains(" -tt -- 'minis-ssh-id-inner' 'REMOTE' </dev/null\n"))
-        // The inner address never appears in the launcher; it is in the config.
+        assertTrue(text.contains("'-F' '/root/.minis-ssh-private/c.conf'"))
+        assertTrue(text.contains(" -tt -- 'minis-ssh-tok42-2' </dev/null\n"))
+        // Neither address nor command appears in the launcher; both
+        // are in the config inside the private directory.
         assertFalse(text.contains("10.0.0.5"))
         assertFalse(text.contains("bastion.example.com"))
-        assertTrue(text.contains("MINIS_SSH_SECRET_MANIFEST='/root/.minis-ssh-private/s_x.manifest'"))
+        assertFalse(text.contains("REMOTE"))
+        assertTrue(text.contains("MINIS_SSH_SECRET_MANIFEST='/root/.minis-ssh-private/manifest'"))
         assertTrue(text.contains("-o ControlPath=none"))
     }
 
@@ -218,7 +227,7 @@ class SshProxyJumpTest {
     private class AskpassFixture {
         val dir: File = File.createTempFile("minis-askpass", "").apply { delete(); mkdirs() }
         val script = File(dir, "askpass")
-        val manifest = File(dir, "s_x.manifest")
+        val manifest = File(dir, "manifest")
 
         init {
             script.writeText(SshCommand.ASKPASS_SCRIPT)
@@ -232,9 +241,28 @@ class SshProxyJumpTest {
             manifest.writeText(SshCommand.secretManifest(entries))
         }
 
-        fun ask(prompt: String, keep: Boolean = false): Pair<Int, String> {
-            val pb = ProcessBuilder("/bin/sh", script.absolutePath, prompt)
-                .redirectErrorStream(true)
+        /**
+         * Run the helper as ssh would. [parentAlias] simulates the
+         * parent ssh process's cmdline (bash `exec -a`): the target
+         * process is addressed by its alias, a ProxyJump child carries
+         * the jump hop's alias. Null simulates /proc being unreadable
+         * (the parent cmdline names no manifest alias).
+         */
+        fun ask(prompt: String, keep: Boolean = false, parentAlias: String? = null): Pair<Int, String> {
+            fun q(v: String) = "'" + v.replace("'", "'\\''") + "'"
+            val pb = if (parentAlias != null) {
+                // Two levels: the exec -a process is the askpass
+                // helper's PARENT (as ssh is), so it must spawn the
+                // helper rather than become it.
+                val inner = "/bin/sh " + q(script.absolutePath) + " " + q(prompt) + "; exit \$?"
+                ProcessBuilder(
+                    "/bin/bash", "-c",
+                    "exec -a " + q("ssh -F cfg -- " + parentAlias) +
+                        " /bin/bash -c " + q(inner),
+                )
+            } else {
+                ProcessBuilder("/bin/sh", script.absolutePath, prompt)
+            }.redirectErrorStream(true)
             pb.environment()["MINIS_SSH_SECRET_MANIFEST"] = manifest.absolutePath
             if (keep) pb.environment()["MINIS_SSH_KEEP"] = "1"
             val p = pb.start()
@@ -244,80 +272,92 @@ class SshProxyJumpTest {
         }
     }
 
-    private fun pwEntry(hop: SshHostProfile, file: File): SshCommand.SecretEntry {
+    private fun pwEntry(hop: SshHostProfile, index: Int, file: File): SshCommand.SecretEntry {
         val (m1, m2) = SshCommand.passwordMatchers(hop)
-        return SshCommand.SecretEntry(SshCommand.alias(hop), "pw", m1, m2, file.absolutePath)
+        return SshCommand.SecretEntry(SshCommand.aliasFor("tok42", index), "pw", m1, m2, file.absolutePath)
     }
 
     @Test
-    fun `askpass serves each hop its own password in chain order`() {
-        assumeTrue(File("/bin/sh").canExecute())
+    fun `askpass serves each hop its own password by parent alias`() {
+        assumeTrue(File("/bin/sh").canExecute() && File("/bin/bash").canExecute())
         val f = AskpassFixture()
-        val s1 = f.secret("s_x_0", "bastion-pw")
-        val s2 = f.secret("s_x_1", "inner-pw")
-        f.writeManifest(listOf(pwEntry(bastion, s1), pwEntry(inner, s2)))
-        // OpenSSH's prompt carries the HostKeyAlias, port included.
-        assertEquals(0 to "bastion-pw", f.ask("alice@[bastion.example.com]:2201's password: "))
+        val s1 = f.secret("s_0", "bastion-pw")
+        val s2 = f.secret("s_1", "inner-pw")
+        f.writeManifest(listOf(pwEntry(bastion, 0, s1), pwEntry(inner, 2, s2)))
+        // The ProxyJump child's cmdline names the bastion alias; the
+        // target process names the inner alias. Prompt text is
+        // server-controlled and does not decide.
+        assertEquals(0 to "bastion-pw", f.ask("alice@[bastion.example.com]:2201's password: ", parentAlias = "minis-ssh-tok42-0"))
         assertFalse(s1.exists()) // one-shot: deleted as served
-        assertEquals(0 to "inner-pw", f.ask("bob@[10.0.0.5]:2222's password: "))
+        assertEquals(0 to "inner-pw", f.ask("bob@[10.0.0.5]:2222's password: ", parentAlias = "minis-ssh-tok42-2"))
         assertFalse(s2.exists())
-        // Nothing left to serve a third prompt.
-        assertEquals(1, f.ask("bob@[10.0.0.5]:2222's password: ").first)
+        // Nothing left to serve a repeat prompt from either process.
+        assertEquals(1, f.ask("bob@[10.0.0.5]:2222's password: ", parentAlias = "minis-ssh-tok42-2").first)
+        assertEquals(1, f.ask("alice@[bastion.example.com]:2201's password: ", parentAlias = "minis-ssh-tok42-0").first)
     }
 
     @Test
-    fun `askpass refuses a prompt naming a later hop without consuming`() {
+    fun `askpass outer hop mimicking the inner prompt still only gets its own secret`() {
+        assumeTrue(File("/bin/sh").canExecute() && File("/bin/bash").canExecute())
+        val f = AskpassFixture()
+        val s1 = f.secret("s_0", "bastion-pw")
+        val s2 = f.secret("s_1", "inner-pw")
+        f.writeManifest(listOf(pwEntry(bastion, 0, s1), pwEntry(inner, 2, s2)))
+        // A hostile bastion asks again in exactly the inner prompt's
+        // form: the asking process is still the bastion's, so it can
+        // only ever receive the bastion secret - and that is spent.
+        assertEquals(0 to "bastion-pw", f.ask("bob@[10.0.0.5]:2222's password: ", parentAlias = "minis-ssh-tok42-0"))
+        assertEquals(1, f.ask("bob@[10.0.0.5]:2222's password: ", parentAlias = "minis-ssh-tok42-0").first)
+        assertTrue(s2.exists())
+        assertEquals(0 to "inner-pw", f.ask("Password: ", parentAlias = "minis-ssh-tok42-2"))
+    }
+
+    @Test
+    fun `askpass with several secrets and no parent alias fails closed`() {
         assumeTrue(File("/bin/sh").canExecute())
         val f = AskpassFixture()
-        val s1 = f.secret("s_x_0", "bastion-pw")
-        val s2 = f.secret("s_x_1", "inner-pw")
-        f.writeManifest(listOf(pwEntry(bastion, s1), pwEntry(inner, s2)))
-        // The inner prompt first (or an outer server mimicking it): refused,
-        // and neither secret is consumed.
-        assertEquals(1, f.ask("bob@[10.0.0.5]:2222's password: ").first)
-        assertTrue(s1.exists() && s2.exists())
-        assertEquals(0 to "bastion-pw", f.ask("alice@[bastion.example.com]:2201's password: "))
-        // A repeat prompt for the served hop gets nothing, not the inner secret.
+        val s1 = f.secret("s_0", "bastion-pw")
+        val s2 = f.secret("s_1", "inner-pw")
+        f.writeManifest(listOf(pwEntry(bastion, 0, s1), pwEntry(inner, 2, s2)))
+        // /proc unreadable: even a prompt in exact OpenSSH form for
+        // the head hop is not served - it could be the outer hop
+        // mimicking a later one (audit 49182 T-1).
         assertEquals(1, f.ask("alice@[bastion.example.com]:2201's password: ").first)
-        assertEquals(0 to "inner-pw", f.ask("bob@[10.0.0.5]:2222's password: "))
-    }
-
-    @Test
-    fun `askpass generic prompt only serves a single secret run`() {
-        assumeTrue(File("/bin/sh").canExecute())
-        val f = AskpassFixture()
-        val s1 = f.secret("s_x_0", "bastion-pw")
-        val s2 = f.secret("s_x_1", "inner-pw")
-        f.writeManifest(listOf(pwEntry(bastion, s1), pwEntry(inner, s2)))
-        // A PAM-style generic prompt cannot be attributed to a hop; with two
-        // secrets it fails closed rather than risk the inner credential.
         assertEquals(1, f.ask("Password: ").first)
         assertTrue(s1.exists() && s2.exists())
-        // Single-secret run: the generic prompt is unambiguous.
-        f.writeManifest(listOf(pwEntry(bastion, s1)))
+        // Single-secret run: nothing to confuse, the prompt fallback
+        // still serves a generic PAM prompt.
+        f.writeManifest(listOf(pwEntry(bastion, 0, s1)))
         assertEquals(0 to "bastion-pw", f.ask("Password: "))
     }
 
     @Test
-    fun `askpass passphrase prompt is matched by key file and keep preserves the file`() {
-        assumeTrue(File("/bin/sh").canExecute())
+    fun `askpass passphrase is served to its hop and keep preserves the file`() {
+        assumeTrue(File("/bin/sh").canExecute() && File("/bin/bash").canExecute())
         val f = AskpassFixture()
-        val s1 = f.secret("s_x_0", "bastion-pw")
-        val s2 = f.secret("s_x_1", "mid-passphrase")
-        val keyPath = "/root/.minis-ssh-private/k_x_1"
+        val s1 = f.secret("s_0", "bastion-pw")
+        val s2 = f.secret("s_1", "mid-passphrase")
+        val keyPath = "/root/.minis-ssh-private/k_1"
         f.writeManifest(
             listOf(
-                pwEntry(bastion, s1),
-                SshCommand.SecretEntry(SshCommand.alias(mid), "pass", keyPath, "", s2.absolutePath),
+                pwEntry(bastion, 0, s1),
+                SshCommand.SecretEntry(SshCommand.aliasFor("tok42", 1), "pass", keyPath, "", s2.absolutePath),
             ),
         )
-        // Passphrase prompt before the bastion password: refused.
-        assertEquals(1, f.ask("Enter passphrase for key '$keyPath': ").first)
-        assertEquals(0 to "bastion-pw", f.ask("alice@[bastion.example.com]:2201's password: ", keep = true))
+        assertEquals(
+            0 to "bastion-pw",
+            f.ask("alice@[bastion.example.com]:2201's password: ", keep = true, parentAlias = "minis-ssh-tok42-0"),
+        )
         assertTrue(s1.exists()) // KEEP: master-creation fallback may need it again
         // But the marker still blocks serving it twice in one attempt.
-        assertEquals(1, f.ask("alice@[bastion.example.com]:2201's password: ", keep = true).first)
-        assertEquals(0 to "mid-passphrase", f.ask("Enter passphrase for key '$keyPath': ", keep = true))
+        assertEquals(
+            1,
+            f.ask("alice@[bastion.example.com]:2201's password: ", keep = true, parentAlias = "minis-ssh-tok42-0").first,
+        )
+        assertEquals(
+            0 to "mid-passphrase",
+            f.ask("Enter passphrase for key '$keyPath': ", keep = true, parentAlias = "minis-ssh-tok42-1"),
+        )
     }
 
     @Test
@@ -347,7 +387,12 @@ class SshProxyJumpTest {
         assertEquals(inner, SshCommand.attributeHop(out, hops))
         assertEquals(
             bastion,
-            SshCommand.attributeHop("ssh: connect to host minis-ssh-id-bastion port 2201: Connection refused", hops),
+            SshCommand.attributeHop("ssh: connect to host minis-ssh-tok42-0 port 2201: Connection refused", hops),
+        )
+        // The per-run alias is scrubbed to that hop's label.
+        assertEquals(
+            "ssh: connect to host [Bastion] port 2201",
+            SshCommand.scrub("ssh: connect to host minis-ssh-tok42-0 port 2201", hops),
         )
         assertEquals(inner, SshCommand.attributeHop("something else", hops))
     }

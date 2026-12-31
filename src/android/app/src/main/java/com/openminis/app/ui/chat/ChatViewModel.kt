@@ -18902,6 +18902,11 @@ class ChatViewModel(
         assistantId: String,
         currentText: String,
     ): ToolExecutionResult {
+        // [audit-49182 TB-1] Hoisted so the finally below can purge the
+        // SSH run directory (every hop's key/password) on EVERY exit
+        // path after prepare - vault_env refusal, Stop while preparing,
+        // exception, cancellation - not only the normal finish.
+        var m15Ssh: com.openminis.app.agent.ssh.SshShell.Prepared? = null
         return try {
             val args = JSONObject(argsJson)
             var command = args.optString("command", "")
@@ -19004,7 +19009,7 @@ class ChatViewModel(
             // host: the remote directory, the approval (asked with the host's own
             // grants) and the host-key check are done in there, and the command
             // that runs locally becomes the ssh launcher. Null = local, unchanged.
-            val m15Ssh = com.openminis.app.agent.ssh.SshShell.prepare(
+            m15Ssh = com.openminis.app.agent.ssh.SshShell.prepare(
                 context, activeSessionId, fsSessionId, args, command,
                 isSubAgent = helperConfig != null, persist = helperConfig == null,
             )
@@ -19098,7 +19103,7 @@ class ChatViewModel(
 
             projectDir.dir?.let { command = com.openminis.app.agent.SessionProject.wrapCommand(it, command) }
             // [T-coding-m15-ssh] From here on the sandbox runs the launcher.
-            if (m15Ssh != null) command = m15Ssh.localCommand
+            m15Ssh?.let { command = it.localCommand }
 
             // [T-bash-on-demand] Detect busybox-ash-incompatible bash syntax and,
             // if found, transparently install + switch to bash. Install time is
@@ -19274,8 +19279,8 @@ class ChatViewModel(
             // [T-coding-m15-ssh] Remove the launcher, remember the remote
             // directory, and put a plain explanation in place of ssh's own text
             // when the connection (not the command) failed.
-            if (m15Ssh != null) {
-                result = result.copy(output = com.openminis.app.agent.ssh.SshShell.finish(context, m15Ssh, result.output, result.exitCode))
+            m15Ssh?.let { ssh ->
+                result = result.copy(output = com.openminis.app.agent.ssh.SshShell.finish(context, ssh, result.output, result.exitCode))
             }
 
             // [T-secure-vault] The command ran with the injection; a
@@ -19341,6 +19346,10 @@ class ChatViewModel(
             )
         } catch (e: Exception) {
             ToolExecutionResult("Error: ${e.message}", false)
+        } finally {
+            // No-op after finish; the purge for every early return,
+            // exception and cancellation in between (TB-1).
+            com.openminis.app.agent.ssh.SshShell.abandon(m15Ssh)
         }
     }
 

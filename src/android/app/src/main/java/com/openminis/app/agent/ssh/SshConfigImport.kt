@@ -50,6 +50,16 @@ object SshConfigImport {
     /** Lines of changes/warnings the preview renders before "and N more". */
     const val MAX_PREVIEW_LINES = 20
 
+    /**
+     * [text] capped at the import limit, for the paste field itself:
+     * an oversized paste is truncated before it ever enters UI state,
+     * instead of sitting whole in Compose memory behind a disabled
+     * Preview button (audit 49182 T-5). The dialog says so when the
+     * field is at the cap.
+     */
+    fun capImportText(text: String): String =
+        if (text.length <= MAX_IMPORT_CHARS) text else text.substring(0, MAX_IMPORT_CHARS)
+
     /** Why [text] cannot be imported at all, or null when it fits. */
     fun importSizeError(text: String): String? =
         if (text.length > MAX_IMPORT_CHARS) {

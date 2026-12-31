@@ -3330,4 +3330,5 @@
     <string name="ssh_import_and_more">…and %1$d more.</string>
     <string name="ssh_jump_footer">This host connects through the jump host (ProxyJump), which may itself jump through another host, up to 5 hops. Every hop logs in with its own saved login and its host key must be trusted: Test connection walks the chain and asks for each fingerprint in order. It never connects directly instead.</string>
     <string name="ssh_notice_title">SSH hosts</string>
+    <string name="ssh_reuse_footer">Keeps one connection per host open for ten minutes so each command starts faster. It relies on a socket file inside the sandbox, which may not work on every device; when it does not, commands connect one by one as usual. Changing a password, key or passphrase, deleting a host, forgetting a host key or turning this off closes the pooled connections. While reuse is on, a local shell can use the socket to run commands on the host, though it cannot read the key.</string>
 </resources>

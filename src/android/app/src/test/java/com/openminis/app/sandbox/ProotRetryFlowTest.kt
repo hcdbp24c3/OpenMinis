@@ -40,6 +40,7 @@ class ProotRetryFlowTest {
         fastProbe: ProotRetryFlow.Run = run(probeEnosys, 2),
         compatProbe: ProotRetryFlow.Run = run(probeOk, 0),
         hongMeng: Boolean = false,
+        allowRerun: Boolean = true,
     ): Triple<ProotRetryFlow.Outcome, List<Boolean>, List<Boolean>> = runBlocking {
         val attemptModes = mutableListOf<Boolean>()
         val probeModes = mutableListOf<Boolean>()
@@ -47,6 +48,7 @@ class ProotRetryFlowTest {
         val o = f.run(
             command = command,
             why = "test",
+            allowRerun = allowRerun,
             attempt = { mode -> attemptModes += mode; attempts[attemptModes.size - 1] },
             probe = { mode -> probeModes += mode; if (mode) compatProbe else fastProbe },
             switchNote = { rerun -> "switch rerun=$rerun" },
@@ -186,5 +188,32 @@ class ProotRetryFlowTest {
             assertTrue("runs=${o.runs} for $f / $s", o.runs <= 2)
             assertEquals(o.runs, a.size)
         }
+    }
+
+    @Test
+    fun `a no rerun command is not re-run after a signal death`() {
+        // Audit 49182 TB-4: the SSH launcher's askpass secret is
+        // one-shot and the remote command may already have run, so
+        // the GH#186 signal retry must not fire for it.
+        val c = FakeCompat()
+        val (o, a, _) = flow("sh /root/.minis-ssh-private/r.sh", c, listOf(run("", 139, ms = 40)), allowRerun = false)
+        assertEquals(1, o.runs)
+        assertEquals(listOf(false), a)
+    }
+
+    @Test
+    fun `a no rerun command still records the compat switch but runs once`() {
+        val c = FakeCompat()
+        val (o, a, _) = flow(
+            "sh /root/.minis-ssh-private/r.sh", c,
+            listOf(run(cdFail, 2)), allowRerun = false,
+        )
+        assertEquals(1, o.runs)
+        assertEquals(listOf(false), a)
+        // The switch is recorded so the NEXT command starts in
+        // compatibility mode; only this one is not re-run.
+        assertEquals(1, c.confirmed)
+        assertTrue(c.useNoSeccomp)
+        assertEquals("switch rerun=false", o.note)
     }
 }
