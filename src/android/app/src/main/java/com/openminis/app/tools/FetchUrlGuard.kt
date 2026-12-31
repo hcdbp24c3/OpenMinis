@@ -56,6 +56,10 @@ object FetchUrlGuard {
             return "blocked host: $host"
         }
         if (isPrivateOrLoopbackIp(host)) return "blocked private/loopback address: $host"
+        // Numeric host forms that are not a dotted quad (2130706433,
+        // 127.1, 0x7f000001) are inet_aton spellings of an address, not
+        // names; refuse them rather than guess what they resolve to.
+        if (isNumericHostForm(host)) return "blocked numeric host form: $host"
         return null
     }
 
@@ -102,6 +106,8 @@ object FetchUrlGuard {
     internal class SensitiveHeaders(
         val scheme: String,
         val host: String,
+        /** Effective port of the first hop; -1 when unknown (host-only rule). */
+        val port: Int = -1,
         val names: Set<String>,
     )
 
@@ -114,19 +120,23 @@ object FetchUrlGuard {
     }
 
     /**
-     * [audit-p0a] True when this hop must not carry the tagged headers: a
-     * different host than the one they were bound to, or an https-to-http
-     * downgrade (same host or not — the secret would travel in clear).
+     * [audit-p0a] True when this hop must not carry the tagged headers:
+     * any origin change from the one they were bound to — a different
+     * host, a scheme change (https-to-http downgrade included: the
+     * secret would travel in clear), or a different port. Ports of -1
+     * (unknown) fall back to the scheme+host rule.
      */
     internal fun shouldStripSensitive(
         originalScheme: String,
         originalHost: String,
         scheme: String,
         host: String,
+        originalPort: Int = -1,
+        port: Int = -1,
     ): Boolean =
         !host.equals(originalHost, ignoreCase = true) ||
-            (originalScheme.equals("https", ignoreCase = true) &&
-                !scheme.equals("https", ignoreCase = true))
+            !scheme.equals(originalScheme, ignoreCase = true) ||
+            (originalPort >= 0 && port >= 0 && originalPort != port)
 
     /**
      * Network interceptor: runs on every hop, redirect hops included, and
@@ -138,7 +148,10 @@ object FetchUrlGuard {
         val request = chain.request()
         val tag = request.tag(SensitiveHeaders::class.java)
         if (tag == null || tag.names.isEmpty() ||
-            !shouldStripSensitive(tag.scheme, tag.host, request.url.scheme, request.url.host)
+            !shouldStripSensitive(
+                tag.scheme, tag.host, request.url.scheme, request.url.host,
+                originalPort = tag.port, port = request.url.port,
+            )
         ) {
             chain.proceed(request)
         } else {
@@ -184,18 +197,90 @@ object FetchUrlGuard {
         return true
     }
 
-    internal fun isPrivateOrLoopbackIp(host: String): Boolean {
+    /** True for inet_aton-style numeric hosts that are not a dotted quad. */
+    internal fun isNumericHostForm(host: String): Boolean {
         val h = host.removePrefix("[").removeSuffix("]")
-        if (h == "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")) {
-            return h.contains(':')
+        if (h.contains(':')) return false
+        val parts = h.split('.')
+        if (parts.size == 4 && parts.all { it.isNotEmpty() && it.all { c -> c.isDigit() } }) {
+            return false // a dotted quad; isPrivateOrLoopbackIp judges it
+        }
+        return parts.all { part ->
+            part.isNotEmpty() &&
+                (part.all { it.isDigit() } ||
+                    (part.startsWith("0x") && part.length > 2 &&
+                        part.substring(2).all { it in '0'..'9' || it in 'a'..'f' }))
+        }
+    }
+
+    private fun isNonPublicIpv4(a: Int, b: Int, c: Int): Boolean =
+        a == 0 || a == 10 || a == 127 || a >= 224 ||
+            (a == 100 && b in 64..127) ||          // CGNAT
+            (a == 168 && b == 63 && c == 129) ||   // AWS metadata
+            (a == 169 && b == 254) ||              // link-local + cloud metadata
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 192 && b == 0 && c == 0) ||
+            (a == 192 && b == 0 && c == 2) ||
+            (a == 198 && b in 18..19) ||           // benchmarking
+            (a == 198 && b == 51 && c == 100) ||
+            (a == 203 && b == 0 && c == 113)
+
+    /**
+     * Literal-host SSRF check: non-public IPv4 ranges, and IPv6 forms
+     * that are or embed a non-public address — loopback/unspecified,
+     * link-local fe80::/10, unique-local fc00::/7, multicast,
+     * documentation, IPv4-mapped/translated/compatible, 6to4, NAT64
+     * and Teredo embeddings. A public DNS name that resolves private is
+     * the DNS layer's job ([publicInternetDns]), not this one's.
+     */
+    internal fun isPrivateOrLoopbackIp(host: String): Boolean {
+        val h = host.removePrefix("[").removeSuffix("]").lowercase()
+        if (h.contains(':')) {
+            // An IP literal never triggers a DNS lookup in getByName.
+            val bytes = runCatching { InetAddress.getByName(h).address }
+                .getOrNull()?.map { it.toInt() and 0xff } ?: return true
+            if (bytes.size == 4) return isNonPublicIpv4(bytes[0], bytes[1], bytes[2])
+            if (bytes.size != 16) return true
+            if (bytes.all { it == 0 }) return true                    // ::
+            if (bytes.dropLast(1).all { it == 0 } && bytes[15] == 1) return true // ::1
+            if (bytes[0] == 0xfe && (bytes[1] and 0xc0) == 0x80) return true // fe80::/10
+            if ((bytes[0] and 0xfe) == 0xfc) return true              // fc00::/7
+            if (bytes[0] == 0xff) return true                         // multicast
+            if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d &&
+                bytes[3] == 0xb8
+            ) return true                                             // documentation
+            // IPv4-mapped ::ffff:a.b.c.d, translated ::ffff:0:a.b.c.d,
+            // compatible ::a.b.c.d: judge the embedded address.
+            val mapped = bytes.take(10).all { it == 0 } &&
+                bytes[10] == 0xff && bytes[11] == 0xff
+            val translated = bytes.take(8).all { it == 0 } &&
+                bytes[8] == 0xff && bytes[9] == 0xff && bytes[10] == 0 && bytes[11] == 0
+            val compatible = bytes.take(12).all { it == 0 }
+            if (mapped || translated || compatible) {
+                return isNonPublicIpv4(bytes[12], bytes[13], bytes[14])
+            }
+            // 6to4 2002:XXXX:XXXX:: embeds the IPv4 in bytes 2..5;
+            // NAT64 64:ff9b::/96 in the last four; Teredo 2001:0000::/32
+            // is refused as a prefix (its embedded form is XOR-obscured).
+            if (bytes[0] == 0x20 && bytes[1] == 0x02) {
+                return isNonPublicIpv4(bytes[2], bytes[3], bytes[4])
+            }
+            if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff &&
+                bytes[3] == 0x9b && bytes.subList(4, 12).all { it == 0 }
+            ) {
+                return isNonPublicIpv4(bytes[12], bytes[13], bytes[14])
+            }
+            if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0) {
+                return true
+            }
+            // Anything outside global unicast 2000::/3 is not public.
+            return (bytes[0] and 0xe0) != 0x20
         }
         val parts = h.split('.')
         if (parts.size != 4) return false
         val nums = parts.map { it.toIntOrNull() ?: return false }
         if (nums.any { it !in 0..255 }) return false
-        val a = nums[0]
-        val b = nums[1]
-        return a == 10 || a == 127 || (a == 192 && b == 168) ||
-            (a == 172 && b in 16..31) || (a == 169 && b == 254) || a == 0
+        return isNonPublicIpv4(nums[0], nums[1], nums[2])
     }
 }

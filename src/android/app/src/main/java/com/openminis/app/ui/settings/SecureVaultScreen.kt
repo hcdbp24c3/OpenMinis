@@ -17,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,6 +40,9 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.openminis.app.R
 import com.openminis.app.agent.vault.VaultRequestCenter
 import com.openminis.app.data.vault.SecureVault
+import com.openminis.app.data.vault.SecureVaultStore
+import com.openminis.app.data.vault.VaultApprovalMode
+import com.openminis.app.data.vault.VaultAuditEvent
 import com.openminis.app.data.vault.VaultEntry
 import com.openminis.app.data.vault.VaultKind
 import com.openminis.app.data.vault.VaultSecret
@@ -63,8 +67,11 @@ fun SecureVaultScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { SecureVault.store(context) }
     var entries by remember { mutableStateOf(store.entries()) }
-    var strictMode by remember { mutableStateOf(store.strictMode) }
+    var approvalMode by remember { mutableStateOf(store.approvalMode) }
     var shellAllowed by remember { mutableStateOf(store.shellAllowed) }
+    var audit by remember { mutableStateOf(store.auditEvents(limit = 30)) }
+    var confirmRotate by remember { mutableStateOf(false) }
+    var rotateResult by remember { mutableStateOf<String?>(null) }
     // null = list; "" = adding; otherwise the id being edited.
     var editingId by remember { mutableStateOf<String?>(null) }
     val editing = entries.firstOrNull { it.id == editingId }
@@ -76,21 +83,36 @@ fun SecureVaultScreen(onBack: () -> Unit) {
             entry = editing,
             onCancel = { editingId = null },
             onSave = { name, kind, host, username, secret, useOnce ->
-                if (editing == null) {
+                // A binding that does not parse is refused here instead of
+                // being stored in a form that never matches.
+                if (SecureVaultStore.normalizeBinding(host) == null) {
+                    false
+                } else if (editing == null) {
                     store.put(name, kind, host, VaultSecret(username, secret.orEmpty()), useOnce)
+                    entries = store.entries()
+                    audit = store.auditEvents(limit = 30)
+                    editingId = null
+                    true
                 } else {
-                    // Metadata edit keeps the id (and the agent's reference);
-                    // a typed secret replaces, an empty field keeps.
-                    val renamed = store.put(
-                        name, kind, host,
-                        secret?.let { VaultSecret(username, it) }
-                            ?: store.secret(editing) ?: VaultSecret(username, ""),
-                        useOnce,
+                    // Edit in place: the id (and the agent's reference)
+                    // survives a rename, a typed secret replaces, an empty
+                    // field keeps the sealed value, and renaming onto
+                    // another entry's name is refused.
+                    val updated = store.update(
+                        id = editing.id,
+                        name = name,
+                        kind = kind,
+                        host = host,
+                        secret = secret?.let { VaultSecret(username, it) },
+                        useOnce = useOnce,
                     )
-                    if (renamed.id != editing.id) store.delete(editing.id)
+                    if (updated != null) {
+                        entries = store.entries()
+                        audit = store.auditEvents(limit = 30)
+                        editingId = null
+                    }
+                    updated != null
                 }
-                entries = store.entries()
-                editingId = null
             },
             onDelete = editing?.let {
                 {
@@ -107,21 +129,54 @@ fun SecureVaultScreen(onBack: () -> Unit) {
         title = stringResource(R.string.settings_secure_vault),
         onBack = onBack,
     ) {
-        // The two use-policy toggles. Both persist in the vault store and
-        // are read fresh at every use, so flipping one applies to the next
-        // use — including over approvals already given in a conversation.
+        // Use policy. It persists in the vault store and is read fresh
+        // at every use, so changing it applies to the next use —
+        // including over approvals already given in a conversation.
+        // Boundaries that are not approval (origin binding, scrubbing,
+        // audit, sub-agent block, use-once) hold in every mode.
         SettingsSection(
             header = stringResource(R.string.secure_vault_protection_header),
         ) {
-            SettingsSwitchRow(
-                title = stringResource(R.string.secure_vault_strict_title),
-                subtitle = stringResource(R.string.secure_vault_strict_subtitle),
-                checked = strictMode,
-                onCheckedChange = {
-                    strictMode = it
-                    store.strictMode = it
-                },
-            )
+            VaultApprovalMode.entries.forEach { mode ->
+                SettingsRow(
+                    title = stringResource(
+                        when (mode) {
+                            VaultApprovalMode.NEVER ->
+                                R.string.secure_vault_approval_never_title
+                            VaultApprovalMode.FIRST_USE ->
+                                R.string.secure_vault_approval_first_title
+                            VaultApprovalMode.STRICT ->
+                                R.string.secure_vault_approval_strict_title
+                        },
+                    ),
+                    subtitle = stringResource(
+                        when (mode) {
+                            VaultApprovalMode.NEVER ->
+                                R.string.secure_vault_approval_never_subtitle
+                            VaultApprovalMode.FIRST_USE ->
+                                R.string.secure_vault_approval_first_subtitle
+                            VaultApprovalMode.STRICT ->
+                                R.string.secure_vault_approval_strict_subtitle
+                        },
+                    ),
+                    onClick = {
+                        approvalMode = mode
+                        store.approvalMode = mode
+                        audit = store.auditEvents(limit = 30)
+                    },
+                    showChevron = false,
+                    trailing = {
+                        RadioButton(
+                            selected = approvalMode == mode,
+                            onClick = {
+                                approvalMode = mode
+                                store.approvalMode = mode
+                                audit = store.auditEvents(limit = 30)
+                            },
+                        )
+                    },
+                )
+            }
             SettingsSwitchRow(
                 title = stringResource(R.string.secure_vault_allow_shell_title),
                 subtitle = stringResource(R.string.secure_vault_allow_shell_subtitle),
@@ -129,7 +184,15 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                 onCheckedChange = {
                     shellAllowed = it
                     store.shellAllowed = it
+                    audit = store.auditEvents(limit = 30)
                 },
+            )
+            SettingsRow(
+                title = stringResource(R.string.secure_vault_rotate_title),
+                subtitle = rotateResult
+                    ?: stringResource(R.string.secure_vault_rotate_subtitle),
+                onClick = { confirmRotate = true },
+                showChevron = false,
                 showDivider = false,
             )
         }
@@ -163,7 +226,65 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                 )
             }
         }
+        // Audit ledger: time, entry, scope and result — never values.
+        SettingsSection(
+            header = stringResource(R.string.secure_vault_audit_header),
+        ) {
+            if (audit.isEmpty()) {
+                SettingsRow(
+                    title = stringResource(R.string.secure_vault_audit_empty),
+                    showDivider = false,
+                    minHeight = 72.dp,
+                )
+            } else {
+                audit.forEachIndexed { index, event ->
+                    SettingsRow(
+                        title = auditTitle(event),
+                        subtitle = auditSubtitle(event),
+                        showDivider = index < audit.size - 1,
+                    )
+                }
+            }
+        }
     }
+
+    if (confirmRotate) {
+        AlertDialog(
+            onDismissRequest = { confirmRotate = false },
+            text = { Text(stringResource(R.string.secure_vault_rotate_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRotate = false
+                    val result = store.rotateKey()
+                    rotateResult = result.error
+                        ?: context.getString(
+                            R.string.secure_vault_rotate_done, result.rotated,
+                        )
+                    entries = store.entries()
+                    audit = store.auditEvents(limit = 30)
+                }) {
+                    Text(stringResource(R.string.secure_vault_rotate_title))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRotate = false }) {
+                    Text(stringResource(R.string.secure_vault_cancel))
+                }
+            },
+        )
+    }
+}
+
+private fun auditTitle(event: VaultAuditEvent): String =
+    if (event.entryName.isEmpty()) event.event else "${event.event} · ${event.entryName}"
+
+private fun auditSubtitle(event: VaultAuditEvent): String {
+    val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+        .format(Date(event.atMs))
+    val parts = listOf(
+        time, event.scope, event.result, event.approvalMode, event.target,
+    ).filter { it.isNotEmpty() }
+    return parts.joinToString(" · ")
 }
 
 @Composable
@@ -194,7 +315,7 @@ private fun vaultSubtitle(entry: VaultEntry): String {
 private fun SecureVaultEditor(
     entry: VaultEntry?,
     onCancel: () -> Unit,
-    onSave: (name: String, kind: VaultKind, host: String, username: String, secret: String?, useOnce: Boolean) -> Unit,
+    onSave: (name: String, kind: VaultKind, host: String, username: String, secret: String?, useOnce: Boolean) -> Boolean,
     onDelete: (() -> Unit)?,
 ) {
     var name by remember { mutableStateOf(entry?.name.orEmpty()) }
@@ -204,6 +325,9 @@ private fun SecureVaultEditor(
     var secret by remember { mutableStateOf("") }
     var useOnce by remember { mutableStateOf(entry?.useOnce ?: false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val duplicateError = stringResource(R.string.secure_vault_duplicate_name)
+    val bindingError = stringResource(R.string.secure_vault_invalid_binding)
 
     SettingsScaffold(
         title = stringResource(
@@ -229,6 +353,13 @@ private fun SecureVaultEditor(
                 ),
                 useOnce = useOnce, onUseOnce = { useOnce = it },
             )
+            saveError?.let { error ->
+                Text(
+                    error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (entry != null) {
                 Text(
                     stringResource(R.string.secure_vault_masked),
@@ -253,10 +384,19 @@ private fun SecureVaultEditor(
                 }
                 TextButton(
                     onClick = {
-                        onSave(
+                        val saved = onSave(
                             name.trim(), kind, host, username.trim(),
                             secret.takeIf { it.isNotEmpty() }, useOnce,
                         )
+                        if (!saved) {
+                            saveError = if (
+                                SecureVaultStore.normalizeBinding(host) == null
+                            ) {
+                                bindingError
+                            } else {
+                                duplicateError
+                            }
+                        }
                     },
                     enabled = name.isNotBlank() && (entry != null || secret.isNotEmpty()),
                 ) {
@@ -453,7 +593,8 @@ fun VaultRequestHost() {
                                     useOnce = useOnce,
                                 )
                             },
-                            enabled = name.isNotBlank() && secret.isNotEmpty(),
+                            enabled = name.isNotBlank() && secret.isNotEmpty() &&
+                                SecureVaultStore.normalizeBinding(host) != null,
                         ) {
                             Text(
                                 stringResource(

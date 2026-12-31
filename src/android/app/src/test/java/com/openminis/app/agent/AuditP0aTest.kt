@@ -277,6 +277,20 @@ class AuditP0aTest {
         assertTrue(FetchUrlGuard.shouldStripSensitive("https", "api.example.com", "https", "sub.api.example.com"))
         // https -> http downgrade, even same host: strip.
         assertTrue(FetchUrlGuard.shouldStripSensitive("https", "api.example.com", "http", "api.example.com"))
+        // Any origin change strips: scheme upgrade and port change too.
+        assertTrue(FetchUrlGuard.shouldStripSensitive("http", "api.example.com", "https", "api.example.com"))
+        assertTrue(
+            FetchUrlGuard.shouldStripSensitive(
+                "https", "api.example.com", "https", "api.example.com",
+                originalPort = 443, port = 8443,
+            ),
+        )
+        assertFalse(
+            FetchUrlGuard.shouldStripSensitive(
+                "https", "api.example.com", "https", "api.example.com",
+                originalPort = 443, port = 443,
+            ),
+        )
 
         assertTrue(FetchUrlGuard.isSensitiveHeaderName("X-Api-Key"))
         assertTrue(FetchUrlGuard.isSensitiveHeaderName("Authorization"))
@@ -296,6 +310,37 @@ class AuditP0aTest {
         assertTrue(fetch.contains("FetchUrlGuard.SensitiveHeaders"))
         val guard = ProductionSources.read("tools/FetchUrlGuard.kt")
         assertTrue(guard.contains("removeHeader"))
+    }
+
+    @Test
+    fun `vault fetch SSRF literal forms are refused`() {
+        // Non-public IPv4 beyond the classic private ranges.
+        for (host in listOf(
+            "127.0.0.1", "10.0.0.5", "172.16.0.9", "192.168.1.1",
+            "169.254.169.254", "100.64.0.1", "0.0.0.0", "192.0.0.1",
+            "198.18.0.1", "224.0.0.1",
+        )) {
+            assertTrue(host, FetchUrlGuard.isPrivateOrLoopbackIp(host))
+        }
+        assertFalse(FetchUrlGuard.isPrivateOrLoopbackIp("93.184.216.34"))
+        // IPv6 loopback/ULA/link-local and embedded-IPv4 spellings.
+        for (host in listOf(
+            "::1", "fe80::1", "fe90::1", "fd00::1", "fc00::1",
+            "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:0:7f00:0001",
+            "2002:7f00:1::1", "64:ff9b::7f00:1", "2001::1",
+        )) {
+            assertTrue(host, FetchUrlGuard.isPrivateOrLoopbackIp(host))
+        }
+        assertFalse(FetchUrlGuard.isPrivateOrLoopbackIp("2606:2800:220:1:248:1893:25c8:1946"))
+        // inet_aton spellings are not names.
+        assertTrue(FetchUrlGuard.isNumericHostForm("2130706433"))
+        assertTrue(FetchUrlGuard.isNumericHostForm("127.1"))
+        assertTrue(FetchUrlGuard.isNumericHostForm("0x7f000001"))
+        assertFalse(FetchUrlGuard.isNumericHostForm("api.example.com"))
+        assertFalse(FetchUrlGuard.isNumericHostForm("93.184.216.34"))
+        assertTrue(FetchUrlGuard.blockedReason("http://2130706433/") != null)
+        assertTrue(FetchUrlGuard.blockedReason("http://[::ffff:7f00:1]/") != null)
+        assertTrue(FetchUrlGuard.blockedReason("https://api.example.com/") == null)
     }
 
     // ---------------------------------------------------------- finding 7
