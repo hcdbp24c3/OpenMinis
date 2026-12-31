@@ -543,6 +543,10 @@ object ExecutionCoordinator {
             val envVars = standingEnv + extraEnv
             val previousKeys = lastInjectedKeys[lease.key] ?: emptySet()
             if (envVars.isNotEmpty() || previousKeys.isNotEmpty()) {
+                // A failed write recycles the shell (partial env, possibly
+                // a vault secret, must not survive on the slot); the
+                // snapshot replays into the respawn that executeCommand
+                // starts, so the key set still describes this command.
                 shell.applyEnvironment(envVars, previousKeys = previousKeys)
                 lastInjectedKeys[lease.key] = envVars.keys.toSet()
             }
@@ -555,9 +559,20 @@ object ExecutionCoordinator {
                 )
             } finally {
                 if (extraEnv.isNotEmpty()) {
-                    runCatching {
+                    // Unset the vault values. If the write fails the shell
+                    // is recycled by applyEnvironment and the respawn
+                    // replays only the standing snapshot — the secret
+                    // cannot linger for the next command on this slot.
+                    // Record no injected keys then: the new incarnation
+                    // starts from the replayed standing snapshot, and
+                    // claiming the old key set would misdescribe it.
+                    val unsetOk = runCatching {
                         shell.applyEnvironment(standingEnv, previousKeys = envVars.keys)
+                    }.getOrDefault(false)
+                    if (unsetOk) {
                         lastInjectedKeys[lease.key] = standingEnv.keys.toSet()
+                    } else {
+                        lastInjectedKeys.remove(lease.key)
                     }
                 }
             }
