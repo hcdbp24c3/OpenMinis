@@ -48,4 +48,12 @@
     <exclude domain="file" path="minis-trash/" />
     <!-- [FEAT-261125-40] Recent model picks: local to this device, not synced. -->
     <exclude domain="sharedpref" path="recent_models.xml" />
+    <!-- [audit-49171 S-T11] SSH host definitions, pinned host keys, job
+         records and per-conversation environment selections: addresses,
+         users, directories and job commands do not belong in a system
+         backup or a device transfer. -->
+    <exclude domain="sharedpref" path="ssh_hosts.xml" />
+    <exclude domain="sharedpref" path="ssh_known_hosts.xml" />
+    <exclude domain="sharedpref" path="ssh_jobs.xml" />
+    <exclude domain="sharedpref" path="ssh_env.xml" />
 </full-backup-content>

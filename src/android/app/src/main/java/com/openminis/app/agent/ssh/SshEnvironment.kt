@@ -165,7 +165,7 @@ object SshEnvironment {
         if (isLocalPath(requested)) {
             return CwdResolution(
                 dir = null,
-                error = "Error: $requested is a path on this phone, but this conversation runs on the SSH host \"${profile.name}\". " +
+                error = "Error: $requested is a path on this phone, but this conversation runs on the SSH host \"${SshHostResolver.displayName(profile)}\". " +
                     "To run a command in the local sandbox pass \"$ARG_ENVIRONMENT\": \"$ENV_LOCAL\" as well.",
             )
         }
@@ -185,7 +185,7 @@ object SshEnvironment {
 
     /** What the approval dialog shows as the place a command runs. */
     fun approvalPlace(profile: SshHostProfile, dir: String?): String =
-        "SSH host \"${profile.name}\" · " + (dir?.takeIf { it.isNotEmpty() } ?: "home directory")
+        "SSH host \"${SshHostResolver.displayName(profile)}\" · " + (dir?.takeIf { it.isNotEmpty() } ?: "home directory")
 
     /**
      * The runtime-context block of a remote conversation. Label and user only:
@@ -193,7 +193,7 @@ object SshEnvironment {
      * the model is never told about two working directories at once.
      */
     fun promptFragment(profile: SshHostProfile, dir: String?, hasProject: Boolean): String = buildString {
-        append("- Environment: REMOTE. This conversation runs on the SSH host \"").append(profile.name)
+        append("- Environment: REMOTE. This conversation runs on the SSH host \"").append(SshHostResolver.displayName(profile))
         append("\" as user ").append(profile.user).append(", not on this phone. ")
         append("shell_execute, file_read, file_write, file_edit, file_undo, grep and glob act on that host.\n")
         append("- Remote working directory: ").append(dir?.takeIf { it.isNotEmpty() } ?: "the remote home directory")
@@ -250,7 +250,7 @@ object SshEnvironment {
         val told = toldEnvironment[sessionId] ?: return null
         val profile = current(context, sessionId)
         val now = profile?.id ?: ENV_LOCAL
-        val message = switchMessage(told, now, profile?.name) ?: return null
+        val message = switchMessage(told, now, profile?.let { SshHostResolver.displayName(it) }) ?: return null
         toldEnvironment[sessionId] = now
         return message
     }

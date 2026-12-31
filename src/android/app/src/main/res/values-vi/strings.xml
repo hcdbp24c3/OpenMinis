@@ -3281,4 +3281,10 @@
     <string name="sub_agent_builtin_architect_description">Quyết định cách xây dựng một thay đổi trước khi có bất kỳ mã nào: đọc những gì đã có, cân nhắc hai hoặc ba phương án và trả về một kế hoạch kèm các đánh đổi và điểm chưa rõ của nó.</string>
     <string name="chat_copy_all_short">TẤT CẢ</string>
     <string name="chat_link_session_missing">Cuộc trò chuyện này không còn tồn tại</string>
+    <!-- [audit-49171 SSH] Cảnh báo Settings > SSH hosts. -->
+    <string name="ssh_forget_affected">Việc này cũng gỡ tin cậy của mọi profile dùng cùng endpoint: %1$s. Quyền phê duyệt và lần test gần nhất của chúng bị đặt lại, và các kết nối dùng chung bị đóng.</string>
+    <string name="ssh_editor_endpoint_changed">Endpoint hoặc user đã đổi: thông tin đăng nhập đã lưu được giữ lại và sẽ được gửi tới endpoint mới. Khóa host đã tin cậy của endpoint cũ, quyền phê duyệt và lần test gần nhất bị đặt lại — hãy Test host và xác nhận fingerprint mới trước khi dùng.</string>
+    <string name="ssh_export_orphan_warning">Cảnh báo: %1$s nhảy qua một host không còn tồn tại. Chúng được xuất ra với trạng thái thiếu jump host, không phải kết nối trực tiếp, và sẽ bị bỏ qua khi nhập cho tới khi jump host tồn tại.</string>
+    <string name="ssh_import_changes_header">Thay đổi:</string>
+    <string name="ssh_notice_title">SSH hosts</string>
 </resources>

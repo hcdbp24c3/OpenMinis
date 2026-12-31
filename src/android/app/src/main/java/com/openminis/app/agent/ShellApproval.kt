@@ -70,11 +70,15 @@ object ShellApproval {
 
     fun caption(command: String): String {
         val trimmed = command.trim()
-        return if (trimmed.length <= CAPTION_MAX_CHARS) {
-            trimmed
-        } else {
-            trimmed.take(CAPTION_MAX_CHARS) + "\n… (${trimmed.length - CAPTION_MAX_CHARS} more characters)"
-        }
+        if (trimmed.length <= CAPTION_MAX_CHARS) return trimmed
+        // Head AND tail: a long harmless-looking head must not hide the
+        // command that actually runs at the end (audit S-T9).
+        val head = CAPTION_MAX_CHARS * 3 / 5
+        val tail = CAPTION_MAX_CHARS - head
+        val omitted = trimmed.length - head - tail
+        return trimmed.take(head) +
+            "\n… ($omitted more characters) …\n" +
+            trimmed.takeLast(tail)
     }
 
     /** [T-coding-m13-grants] Row ids, so the answer is read by row and not by position. */

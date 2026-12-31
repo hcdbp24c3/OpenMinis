@@ -78,7 +78,7 @@ object SshTools {
      */
     fun adjustTools(context: Context, sessionId: String, tools: List<AgentToolDefinition>): List<AgentToolDefinition> {
         val profile = SshEnvironment.current(context, sessionId) ?: return tools
-        return adjust(tools, profile.name)
+        return adjust(tools, SshHostResolver.displayName(profile))
     }
 
     fun adjust(tools: List<AgentToolDefinition>, label: String): List<AgentToolDefinition> = tools.map { tool ->
@@ -302,8 +302,8 @@ object SshTools {
             failure != null -> SshRunner.failureText(failure, profile).replace("the command did NOT run on the host", "nothing was read or written on the host")
             r.exitCode == -1 && r.output.startsWith("Error: ") -> r.output
             r.exitCode == EXIT_TOO_LARGE -> null
-            else -> fileError(r.exitCode, path, profile.name)
-                ?: "Error: reading $path on \"${profile.name}\" failed (status ${r.exitCode})."
+            else -> fileError(r.exitCode, path, SshHostResolver.displayName(profile))
+                ?: "Error: reading $path on \"${SshHostResolver.displayName(profile)}\" failed (status ${r.exitCode})."
         }
         return Fetched(r.exitCode, null, size, error)
     }
@@ -320,15 +320,15 @@ object SshTools {
         val r = SshRunner.runScript(context, session, profile, script, TRANSFER_TIMEOUT_MS, stdinGuest = sourceGuest)
         if (r.exitCode == 0) {
             val bytes = parseOk(r.output)
-            return if (bytes != null) bytes to null else null to "Error: writing $path on \"${profile.name}\" did not confirm; read the file to check it."
+            return if (bytes != null) bytes to null else null to "Error: writing $path on \"${SshHostResolver.displayName(profile)}\" did not confirm; read the file to check it."
         }
         val failure = SshCommand.classify(r.exitCode, r.output)
         val error = when {
             failure != null -> SshRunner.failureText(failure, profile).replace("the command did NOT run on the host", "the write did not complete on the host") +
                 " Read the file before writing again."
             r.exitCode == -1 && r.output.startsWith("Error: ") -> r.output
-            else -> fileError(r.exitCode, path, profile.name)
-                ?: "Error: writing $path on \"${profile.name}\" failed (status ${r.exitCode})."
+            else -> fileError(r.exitCode, path, SshHostResolver.displayName(profile))
+                ?: "Error: writing $path on \"${SshHostResolver.displayName(profile)}\" failed (status ${r.exitCode})."
         }
         return null to error
     }
@@ -370,7 +370,7 @@ object SshTools {
             if (!listing) SshEnvironment.switchNotice(context, fsSessionId)?.let { return fail(it) }
         }
         val profile = SshEnvironment.current(context, fsSessionId) ?: return null
-        val label = profile.name
+        val label = SshHostResolver.displayName(profile)
         val path = argPath(args)
 
         when (name) {
@@ -463,7 +463,7 @@ object SshTools {
         val got = fetch(context, session, profile, path, expr, MAX_READ_BYTES)
         val file = got.file ?: return ToolExecutionResult(
             got.error ?: (
-                "Error: $path on \"${profile.name}\" is ${if (got.size >= 0) "${got.size} bytes" else "too large"}; file_read fetches remote files up to " +
+                "Error: $path on \"${SshHostResolver.displayName(profile)}\" is ${if (got.size >= 0) "${got.size} bytes" else "too large"}; file_read fetches remote files up to " +
                     "$MAX_READ_BYTES bytes. Use shell_execute (head, tail, sed -n, rg) to read part of it."
                 ),
             false, toolTitle = title,
@@ -500,7 +500,7 @@ object SshTools {
         val absent = before.code == EXIT_ABSENT
         val tooLarge = before.code == EXIT_TOO_LARGE
         if (before.file == null && !absent && !tooLarge) {
-            return ToolExecutionResult(before.error ?: "Error: $path could not be checked on \"${profile.name}\".", false, toolTitle = title)
+            return ToolExecutionResult(before.error ?: "Error: $path could not be checked on \"${SshHostResolver.displayName(profile)}\".", false, toolTitle = title)
         }
         val source = SshRunner.scratch(context, ".in")
         if (source == null) {
@@ -514,7 +514,7 @@ object SshTools {
                 ToolExecutionResult(error.orEmpty(), false, toolTitle = title)
             } else {
                 recordBefore(journalDir(context, fsSessionId, profile.id), path, before.file, tooLarge)
-                ToolExecutionResult("Wrote to $path on \"${profile.name}\" ($bytes bytes)", true, toolTitle = title)
+                ToolExecutionResult("Wrote to $path on \"${SshHostResolver.displayName(profile)}\" ($bytes bytes)", true, toolTitle = title)
             }
         } finally {
             source.first.delete()
@@ -541,7 +541,7 @@ object SshTools {
         val before = fetch(context, session, profile, path, expr, FileToolIO.MAX_EDIT_BYTES)
         val original = before.file ?: return ToolExecutionResult(
             before.error ?: (
-                "Error: $path on \"${profile.name}\" is larger than ${FileToolIO.MAX_EDIT_BYTES} bytes; file_edit cannot handle it. " +
+                "Error: $path on \"${SshHostResolver.displayName(profile)}\" is larger than ${FileToolIO.MAX_EDIT_BYTES} bytes; file_edit cannot handle it. " +
                     "Use shell_execute (e.g. sed or a script) for larger files."
                 ),
             false, toolTitle = title,
@@ -572,7 +572,7 @@ object SshTools {
                 ToolExecutionResult(error.orEmpty(), false, toolTitle = title)
             } else {
                 recordBefore(journalDir(context, fsSessionId, profile.id), path, original, tooLarge = false)
-                edited.copy(output = edited.output.replace("Edited $path", "Edited $path on \"${profile.name}\""))
+                edited.copy(output = edited.output.replace("Edited $path", "Edited $path on \"${SshHostResolver.displayName(profile)}\""))
             }
         } finally {
             work.first.delete()
@@ -613,7 +613,7 @@ object SshTools {
         val result = FileJournal.undo(root, path)
         File(root, "pre").delete()
         return ToolExecutionResult(
-            if (result.success) result.message + " (on \"${profile.name}\")" else result.message,
+            if (result.success) result.message + " (on \"${SshHostResolver.displayName(profile)}\")" else result.message,
             result.success, toolTitle = title,
         )
     }
@@ -634,15 +634,15 @@ object SshTools {
         if (r.exitCode == EXIT_NO_RG) {
             val fallback = (if (isGlob) globFallbackScript(args, dir) else grepFallbackScript(args, dir))
                 ?: return ToolExecutionResult(
-                    "Error: ripgrep (rg) is not installed on \"${profile.name}\" and this pattern has no simple stand-in. " +
+                    "Error: ripgrep (rg) is not installed on \"${SshHostResolver.displayName(profile)}\" and this pattern has no simple stand-in. " +
                         "Use `find` / `grep -rn` through shell_execute, or install ripgrep on the host.",
                     false, toolTitle = title,
                 )
             r = SshRunner.runScript(context, session, profile, fallback, SEARCH_TIMEOUT_MS)
             note = if (isGlob) {
-                "\n[ripgrep is not installed on \"${profile.name}\": used find -name, which ignores .gitignore]"
+                "\n[ripgrep is not installed on \"${SshHostResolver.displayName(profile)}\": used find -name, which ignores .gitignore]"
             } else {
-                "\n[ripgrep is not installed on \"${profile.name}\": used grep -E, whose regex syntax differs slightly and which ignores .gitignore]"
+                "\n[ripgrep is not installed on \"${SshHostResolver.displayName(profile)}\": used grep -E, whose regex syntax differs slightly and which ignores .gitignore]"
             }
         }
         SshCommand.classify(r.exitCode, r.output)?.let {
@@ -650,9 +650,9 @@ object SshTools {
         }
         if (r.exitCode == -1 && r.output.startsWith("Error: ")) return ToolExecutionResult(r.output, false, toolTitle = title)
         if (r.exitCode == SshCommand.EXIT_CD_FAILED) {
-            return ToolExecutionResult("Error: the remote working directory ${dir ?: "~"} is not available on \"${profile.name}\".", false, toolTitle = title)
+            return ToolExecutionResult("Error: the remote working directory ${dir ?: "~"} is not available on \"${SshHostResolver.displayName(profile)}\".", false, toolTitle = title)
         }
-        if (r.exitCode == 124) return ToolExecutionResult("Error: the search on \"${profile.name}\" timed out; narrow the path or pattern.", false, toolTitle = title)
+        if (r.exitCode == 124) return ToolExecutionResult("Error: the search on \"${SshHostResolver.displayName(profile)}\" timed out; narrow the path or pattern.", false, toolTitle = title)
         val body = SshCommand.scrub(r.output, profile).lines().filterNot { it.trim().startsWith("(exit code:") }.joinToString("\n")
         return ToolExecutionResult(SearchTools.render(body, limit, empty) + note, true, toolTitle = title)
     }

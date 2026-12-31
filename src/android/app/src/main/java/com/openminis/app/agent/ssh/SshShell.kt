@@ -160,13 +160,13 @@ object SshShell {
             val started = kept.isNotEmpty() && failure != SshCommand.Failure.NO_CLIENT && failure != SshCommand.Failure.NO_BASE64
             return if (started) {
                 "$kept\n\n[SSH] The connection ended while the command was running: " +
-                    SshCommand.describe(failure, profile.name) + " Whether the command finished on the host is unknown; check before repeating it."
+                    SshCommand.describe(failure, SshHostResolver.displayName(profile)) + " Whether the command finished on the host is unknown; check before repeating it."
             } else {
                 head
             }
         }
         if (exitCode == SshCommand.EXIT_CD_FAILED) {
-            return "$clean\n\n[SSH] The remote working directory ${dir ?: "~"} is not available on \"${profile.name}\"; the command did not run. " +
+            return "$clean\n\n[SSH] The remote working directory ${dir ?: "~"} is not available on \"${SshHostResolver.displayName(profile)}\"; the command did not run. " +
                 "Pass `cwd` with an existing directory, or `cwd: \"${SshEnvironment.HOME_TOKEN}\"` for the home directory."
         }
         return clean
