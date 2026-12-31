@@ -89,7 +89,7 @@ class VaultAudit49182Test {
     private fun aesKey(): SecretKey =
         KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
-    private class RotatingStore(
+    private inner class RotatingStore(
         val metadata: FakePrefs = FakePrefs(),
         val secrets: FakePrefs = FakePrefs(),
         val keys: HashMap<String, SecretKey> = HashMap(),
