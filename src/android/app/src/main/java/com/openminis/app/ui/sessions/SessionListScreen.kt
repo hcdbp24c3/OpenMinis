@@ -2447,14 +2447,6 @@ private fun DualFabRow(
                     // group menu and drag-to-swap are unchanged.
                     .height(56.dp)
                     .then(if (isSearchActive) Modifier.size(56.dp) else Modifier)
-                    .chatGlass(
-                        backdrop,
-                        DesignD.PillShape,
-                        GLASS_OUTLINED_TINTED_BUTTON,
-                        floor = MaterialTheme.colorScheme.background,
-                        tintColor = minisFabColor(),
-                        tintAlpha = GLASS_STRONG_TINT_ALPHA,
-                    )
                     .background(minisFabColor(), DesignD.PillShape)
                     // Clip BEFORE combinedClickable so the ripple takes the
                     // pill shape (see the old circular FAB note).
