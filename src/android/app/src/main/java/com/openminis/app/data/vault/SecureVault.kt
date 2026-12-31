@@ -38,11 +38,16 @@ import javax.crypto.spec.GCMParameterSpec
  * vault's ~/.git-credentials): there is no file for file_read or a shell
  * command to cat. The only way out is app-side injection into one command
  * or fetch, and that is a deliberate, honest limit: a command can print its
- * own environment, which is why use is origin-bound where a binding is
- * named, output-scrubbed, audited, and blocked for sub agents. Approval is
- * the user's choice in Settings › Secure vault (see [VaultApprovalMode]):
- * Never ask by default, First use or Strict opt-in. Turning shell use off
- * leaves only origin-bound web_fetch headers.
+ * own environment. Origin binding therefore pins web_fetch only — it does
+ * not constrain a shell command, which is why shell use of a bound entry
+ * asks once per conversation even in Never-ask mode, and why an entry with
+ * no binding at all is refused for web_fetch (there is no origin it is
+ * known to belong to). Use is output-scrubbed, audited, and blocked for
+ * sub agents and headless runs. Approval is the user's choice in
+ * Settings › Secure vault (see [VaultApprovalMode]): Never ask by default
+ * for a new vault, First use or Strict opt-in, and an explicitly chosen
+ * First-use/Strict mode is not waived by the FULL_ACCESS preset. Turning
+ * shell use off leaves only origin-bound web_fetch headers.
  */
 enum class VaultKind(val wire: String) {
     API_KEY("api_key"),
@@ -86,14 +91,15 @@ data class VaultEntry(
     val name: String,
     val kind: VaultKind = VaultKind.API_KEY,
     /**
-     * Where this credential may be sent. Either an origin binding
-     * ("https://api.example.com", "https://api.example.com:8443",
+     * Where this credential may be sent by web_fetch. Either an origin
+     * binding ("https://api.example.com", "https://api.example.com:8443",
      * "https://<star>.example.com" — scheme + host + port all pinned) or a
      * legacy host-only binding ("api.example.com", "<star>.example.com" —
-     * host pinned, any scheme/port, as stored by older versions).
-     * Empty = not bound. A bound entry is refused for web_fetch anywhere
-     * else. Pre-bind an origin when creating the entry to pin it before
-     * any use.
+     * host pinned, https only, as stored by older versions).
+     * Empty = not bound: web_fetch refuses it outright (bind an origin in
+     * Settings first); shell use is still possible under the approval
+     * mode, because a binding never constrained shell commands anyway.
+     * Pre-bind an origin when creating the entry to pin it before any use.
      */
     val host: String = "",
     /** Deleted by the app after its first dispatched use. */
@@ -142,20 +148,34 @@ data class VaultAuditEvent(
     val target: String = "",
 )
 
-/** A fetch target's origin: scheme + host + effective port. */
+/**
+ * A fetch target's origin: scheme + host + effective port. [host] is
+ * stored unbracketed even for IPv6 literals ("2001:db8::1"), matching
+ * OkHttp's `url.host`; brackets are added back only when rendering.
+ */
 data class VaultOrigin(val scheme: String, val host: String, val port: Int) {
-    override fun toString(): String =
-        if (port == defaultPort(scheme)) "$scheme://$host" else "$scheme://$host:$port"
+    override fun toString(): String {
+        val shown = if (host.contains(':')) "[$host]" else host
+        return if (port == defaultPort(scheme)) {
+            "$scheme://$shown"
+        } else {
+            "$scheme://$shown:$port"
+        }
+    }
 
     companion object {
         fun defaultPort(scheme: String): Int = if (scheme == "http") 80 else 443
+
+        /** Host comparison form: lowercase, no brackets, no trailing dot. */
+        fun normalizeHostName(host: String): String =
+            host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
 
         /** Parse an http(s) URL into its origin, or null when it has none. */
         fun ofUrl(url: String): VaultOrigin? = runCatching {
             val uri = java.net.URI(url.trim())
             val scheme = uri.scheme?.lowercase() ?: return null
             if (scheme != "http" && scheme != "https") return null
-            val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+            val host = uri.host?.let { normalizeHostName(it) } ?: return null
             if (host.isEmpty()) return null
             val port = if (uri.port > 0) uri.port else defaultPort(scheme)
             VaultOrigin(scheme, host, port)
@@ -191,10 +211,26 @@ object VaultCrypto {
         String(cipher.doFinal(raw.copyOfRange(IV_BYTES, raw.size)), Charsets.UTF_8)
     }.getOrNull()
 
-    /** This vault's own Keystore key for [alias], created on first use. */
-    fun keystoreKey(alias: String = KEY_ALIAS): SecretKey {
+    /** True when a Keystore key already exists under [alias]. */
+    fun keyExists(alias: String): Boolean = runCatching {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(alias)
+    }.getOrDefault(false)
+
+    /**
+     * This vault's own Keystore key for [alias]. Created on first use only
+     * when [createIfMissing]: a caller that knows entries are sealed under
+     * this alias must pass false, so a lost alias fails loudly instead of
+     * silently minting a fresh key that opens nothing already stored.
+     */
+    fun keystoreKey(alias: String = KEY_ALIAS, createIfMissing: Boolean = true): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        if (!createIfMissing) {
+            throw IllegalStateException(
+                "The vault's Keystore key ($alias) is missing; stored credentials " +
+                    "cannot be opened on this device.",
+            )
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(
@@ -247,12 +283,27 @@ object VaultScrubber {
         val b64Url = java.util.Base64.getUrlEncoder().encodeToString(bytes)
         out += b64
         out += b64Url
+        out += b64.trimEnd('=')
+        out += b64Url.trimEnd('=')
+        // `echo $KEY | base64` encodes the trailing newline too, which is
+        // a different string from base64(secret) whenever the length is
+        // not a multiple of three. Cover both line endings, both alphabets.
+        for (suffix in listOf("\n", "\r\n")) {
+            val withEol = (value + suffix).toByteArray(Charsets.UTF_8)
+            val eolB64 = java.util.Base64.getEncoder().encodeToString(withEol)
+            val eolUrl = java.util.Base64.getUrlEncoder().encodeToString(withEol)
+            out += eolB64
+            out += eolB64.trimEnd('=')
+            out += eolUrl
+            out += eolUrl.trimEnd('=')
+        }
         out += percentEncode(value, form = false, upperHex = true)
         if (bytes.size >= DERIVED_MIN_BYTES) {
-            out += b64.trimEnd('=')
-            out += b64Url.trimEnd('=')
+            // Wrapped base64 at the widths common tools emit. The flexible
+            // patterns cover arbitrary widths for forms up to their cap;
+            // these literal wraps keep longer secrets covered too.
             for (form in listOf(b64, b64.trimEnd('='))) {
-                for (width in listOf(76, 64)) {
+                for (width in listOf(32, 40, 48, 56, 64, 76, 80, 100, 120)) {
                     out += wrapColumns(form, width, "\n")
                     out += wrapColumns(form, width, "\r\n")
                 }
@@ -280,9 +331,14 @@ object VaultScrubber {
         if (bytes.size < DERIVED_MIN_BYTES) return emptyList()
         val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
         val hex = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        // The newline-appended form (`echo $KEY | base64`) wrapped at an
+        // arbitrary width is covered the same way.
+        val eolB64 = java.util.Base64.getEncoder()
+            .encodeToString((value + "\n").toByteArray(Charsets.UTF_8))
         val forms = listOf(
             b64, b64.trimEnd('='),
             java.util.Base64.getUrlEncoder().encodeToString(bytes),
+            eolB64, eolB64.trimEnd('='),
             hex, hex.uppercase(),
         ).distinct().filter { it.length in 12..512 }
         return forms.sortedByDescending { it.length }.map { form ->
@@ -438,6 +494,12 @@ class SecureVaultStore(
     private val clock: () -> Long = System::currentTimeMillis,
     private val keyForAlias: ((String) -> SecretKey)? = null,
     private val deleteKeyAlias: ((String) -> Unit)? = null,
+    /**
+     * Whether a Keystore alias still exists, when the platform can say.
+     * With it, a vanished current alias while entries exist fails loudly
+     * instead of silently minting a key that opens nothing stored.
+     */
+    private val keyExists: ((String) -> Boolean)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
@@ -455,7 +517,16 @@ class SecureVaultStore(
             ?: all.firstOrNull { it.name.equals(needle, ignoreCase = true) }
     }
 
-    /** Create or replace by name (case-insensitive). Returns the stored entry. */
+    /**
+     * Create a new entry. A name that already exists (case-insensitive)
+     * is refused with [IllegalArgumentException] instead of silently
+     * overwriting that entry's secret, binding and use-once state —
+     * editing goes through [update]/[replaceSecret], where the user can
+     * see what they are replacing. An unparseable binding is refused the
+     * same way rather than degraded to a legacy host. Keystore failures
+     * propagate as exceptions for the caller to surface; nothing is
+     * written before the seal succeeds.
+     */
     fun put(
         name: String,
         kind: VaultKind,
@@ -464,24 +535,34 @@ class SecureVaultStore(
         useOnce: Boolean = false,
         auditScope: String = "settings",
     ): VaultEntry = synchronized(lock) {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "A vault entry needs a name." }
+        val binding = normalizeBinding(host)
+            ?: throw IllegalArgumentException(
+                "That bound origin is not valid. Use https://api.example.com or a bare host.",
+            )
+        require(entries().none { it.name.equals(trimmed, ignoreCase = true) }) {
+            "Another credential already uses the name \"$trimmed\"."
+        }
+        // First entry in a vault that never configured an approval mode:
+        // stamp the Never-ask default now, so the legacy migration in
+        // [approvalMode] never mistakes this new vault for a pre-mode one.
+        stampApprovalModeIfUnconfiguredLocked(entriesExist = entries().isNotEmpty())
         val now = clock()
-        val existing = entries().firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
         val entry = VaultEntry(
-            id = existing?.id ?: UUID.randomUUID().toString(),
-            name = name.trim(),
+            id = UUID.randomUUID().toString(),
+            name = trimmed,
             kind = kind,
-            host = normalizeBinding(host) ?: normalizeHost(host),
+            host = binding,
             useOnce = useOnce,
-            createdAtMs = existing?.createdAtMs ?: now,
+            createdAtMs = now,
             updatedAtMs = now,
-            lastUsedAtMs = existing?.lastUsedAtMs ?: 0L,
         )
-        writeEntries(entries().filterNot { it.id == entry.id } + entry)
-        secrets.edit()
-            .putString(entry.id, VaultCrypto.seal(currentKey(), json.encodeToString(secret)))
-            .commit()
+        val sealed = VaultCrypto.seal(currentKey(), json.encodeToString(secret))
+        writeEntries(entries() + entry)
+        secrets.edit().putString(entry.id, sealed).commit()
         recordAuditLocked(
-            event = if (existing == null) "created" else "updated",
+            event = "created",
             entry = entry, scope = auditScope, result = "ok",
         )
         entry
@@ -507,18 +588,40 @@ class SecureVaultStore(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
         if (all.any { it.id != id && it.name.equals(trimmed, ignoreCase = true) }) return null
+        // An unparseable binding is refused, never degraded to a legacy host.
+        val binding = normalizeBinding(host) ?: return null
+        // Replacing the value under an in-flight use-once claim would
+        // reset the claim and let a parallel use dispatch the new value.
+        if (secret != null && claimActive(existing)) return null
+        // Login merge: a blank username keeps the stored one, and a blank
+        // secret with a typed username keeps the stored password — the
+        // editor starts both fields empty, so blank means "unchanged".
+        val merged = if (secret != null && kind == VaultKind.LOGIN &&
+            (secret.username.isEmpty() || secret.secret.isEmpty())
+        ) {
+            val old = secret(existing)
+            if (old == null) {
+                secret
+            } else {
+                VaultSecret(
+                    username = secret.username.ifEmpty { old.username },
+                    secret = secret.secret.ifEmpty { old.secret },
+                )
+            }
+        } else {
+            secret
+        }
         val entry = existing.copy(
             name = trimmed,
             kind = kind,
-            host = normalizeBinding(host) ?: normalizeHost(host),
+            host = binding,
             useOnce = useOnce,
             updatedAtMs = clock(),
-            claimedAtMs = if (secret != null) 0L else existing.claimedAtMs,
+            claimedAtMs = if (merged != null) 0L else existing.claimedAtMs,
         )
-        if (secret != null) {
-            secrets.edit()
-                .putString(entry.id, VaultCrypto.seal(currentKey(), json.encodeToString(secret)))
-                .commit()
+        if (merged != null) {
+            val sealed = VaultCrypto.seal(currentKey(), json.encodeToString(merged))
+            secrets.edit().putString(entry.id, sealed).commit()
         }
         writeEntries(all.map { if (it.id == id) entry else it })
         recordAuditLocked(event = "updated", entry = entry, scope = "settings", result = "ok")
@@ -528,15 +631,19 @@ class SecureVaultStore(
     /** Replace only the secret payload of an existing entry (Settings "replace"). */
     fun replaceSecret(id: String, secret: VaultSecret): Boolean = synchronized(lock) {
         val entry = entry(id) ?: return false
-        secrets.edit()
-            .putString(entry.id, VaultCrypto.seal(currentKey(), json.encodeToString(secret)))
-            .commit()
+        if (claimActive(entry)) return false
+        val sealed = VaultCrypto.seal(currentKey(), json.encodeToString(secret))
+        secrets.edit().putString(entry.id, sealed).commit()
         writeEntries(entries().map {
             if (it.id == entry.id) it.copy(updatedAtMs = clock(), claimedAtMs = 0L) else it
         })
         recordAuditLocked(event = "updated", entry = entry, scope = "settings", result = "ok")
         true
     }
+
+    /** True while a use-once claim is live (younger than the claim TTL). */
+    fun claimActive(entry: VaultEntry): Boolean =
+        entry.claimedAtMs > 0 && clock() - entry.claimedAtMs < USE_ONCE_CLAIM_TTL_MS
 
     fun delete(idOrRefOrName: String): Boolean = synchronized(lock) {
         val entry = entry(idOrRefOrName) ?: return false
@@ -556,11 +663,17 @@ class SecureVaultStore(
     fun secret(entry: VaultEntry): VaultSecret? {
         val sealed = secrets.getString(entry.id, null) ?: return null
         val keys = ArrayList<SecretKey>()
-        keys += currentKey()
+        // A Keystore failure (key invalidated, alias gone) reads as
+        // "cannot open", never as a crash on the use path.
+        runCatching { keys += currentKey() }
         rotateJournal()?.let { (oldAlias, newAlias) ->
             keyForAlias?.let { forAlias ->
-                runCatching { keys += forAlias(newAlias) }
-                runCatching { keys += forAlias(oldAlias) }
+                // Never mint a replacement for a journal alias that is
+                // gone: it would open nothing and hide the loss.
+                for (alias in listOf(newAlias, oldAlias)) {
+                    if (keyExists?.invoke(alias) == false) continue
+                    runCatching { keys += forAlias(alias) }
+                }
             }
         }
         for (key in keys) {
@@ -672,8 +785,20 @@ class SecureVaultStore(
         metadata.getString(KEY_KEY_ALIAS, null)?.takeIf { it.isNotBlank() }
             ?: VaultCrypto.KEY_ALIAS
 
-    private fun currentKey(): SecretKey =
-        keyForAlias?.invoke(currentAlias()) ?: keyProvider()
+    private fun currentKey(): SecretKey {
+        val alias = currentAlias()
+        // Entries sealed under an alias that no longer exists: fail
+        // loudly instead of letting keyForAlias mint a fresh key that
+        // silently orphans everything already stored. With no entries
+        // there is nothing to orphan, so first creation proceeds.
+        if (keyExists?.invoke(alias) == false && entries().isNotEmpty()) {
+            throw IllegalStateException(
+                "The vault's Keystore key is missing; stored credentials " +
+                    "cannot be opened on this device.",
+            )
+        }
+        return keyForAlias?.invoke(alias) ?: keyProvider()
+    }
 
     /** (oldAlias, newAlias) while a rotation is in flight, else null. */
     private fun rotateJournal(): Pair<String, String>? {
@@ -726,8 +851,16 @@ class SecureVaultStore(
             return RotateResult(0, "Could not start rotation; nothing was rotated.")
         }
         val editor = secrets.edit()
-        for ((entry, secret) in opened) {
-            editor.putString(entry.id, VaultCrypto.seal(newKey, json.encodeToString(secret)))
+        val sealedAll = runCatching {
+            for ((entry, secret) in opened) {
+                editor.putString(entry.id, VaultCrypto.seal(newKey, json.encodeToString(secret)))
+            }
+        }.isSuccess
+        if (!sealedAll) {
+            // Journal stays: recovery rolls forward per entry, or aborts
+            // keeping the old key if something cannot be opened.
+            recoverRotateLocked()
+            return RotateResult(0, "Rotation was interrupted and recovered; check the audit list.")
         }
         if (!editor.commit()) {
             // Journal stays: recovery rolls forward per entry.
@@ -755,14 +888,38 @@ class SecureVaultStore(
         val (oldAlias, newAlias) = rotateJournal() ?: return false
         val forAlias = keyForAlias ?: return false
         val newKey = runCatching { forAlias(newAlias) }.getOrNull() ?: return false
-        val oldKey = runCatching { forAlias(oldAlias) }.getOrNull()
+        // A missing old alias is not recreated: entries still sealed
+        // under it are unopenable, and recovery must say so instead of
+        // committing the new alias and deleting the old key's record.
+        val oldKey = if (keyExists?.invoke(oldAlias) == false) {
+            null
+        } else {
+            runCatching { forAlias(oldAlias) }.getOrNull()
+        }
         val editor = secrets.edit()
         var changed = false
         for (entry in entries()) {
-            val sealed = secrets.getString(entry.id, null) ?: continue
-            if (VaultCrypto.open(newKey, sealed) != null) continue
-            val plain = oldKey?.let { VaultCrypto.open(it, sealed) } ?: continue
-            editor.putString(entry.id, VaultCrypto.seal(newKey, plain))
+            val sealed = secrets.getString(entry.id, null)
+            if (sealed == null || VaultCrypto.open(newKey, sealed) != null) {
+                if (sealed != null) continue
+                // No sealed payload at all: already broken, and deleting
+                // the old key cannot make it worse — but do not paper
+                // over it by declaring recovery complete.
+                recordAuditLocked("rotate_failed", entry, "settings", "failed")
+                return false
+            }
+            val plain = oldKey?.let { VaultCrypto.open(it, sealed) }
+            if (plain == null) {
+                // Opens under neither key. Keep the journal and the old
+                // key: a transient failure must not become permanent
+                // loss. The user can replace/delete the entry, after
+                // which recovery can finish.
+                recordAuditLocked("rotate_failed", entry, "settings", "failed")
+                return false
+            }
+            val resealed = runCatching { VaultCrypto.seal(newKey, plain) }.getOrNull()
+                ?: return false
+            editor.putString(entry.id, resealed)
             changed = true
         }
         if (changed && !editor.commit()) return false
@@ -781,21 +938,29 @@ class SecureVaultStore(
     // including mid-conversation, over grants already given.
 
     /**
-     * Approval mode. Default [VaultApprovalMode.NEVER]: an existing entry
-     * is used without asking, and only a missing entry prompts (the fill
-     * form). Migration from the shipped behaviour: a legacy strict toggle
-     * that was on becomes [VaultApprovalMode.STRICT]; anything else
-     * becomes NEVER — a deliberate change from the old
-     * first-use-per-conversation default. Tighten it any time in
-     * Settings › Secure vault › Protection.
+     * Approval mode. An explicitly configured mode always wins and is
+     * never rewritten by migration. When nothing was ever configured,
+     * the effective mode is decided once and stamped into prefs:
+     *  - a legacy strict toggle that was on becomes
+     *    [VaultApprovalMode.STRICT]; a toggle present but off means the
+     *    user lived with the old first-use default, so it becomes
+     *    [VaultApprovalMode.FIRST_USE] — upgrading must not silently
+     *    drop the prompt they had;
+     *  - no toggle but entries already stored (a vault from before
+     *    approval modes existed) likewise keeps FIRST_USE;
+     *  - a genuinely new, empty vault gets the [VaultApprovalMode.NEVER]
+     *    default: existing entries are used without asking, and only a
+     *    missing entry prompts (the fill form). [put] stamps the same
+     *    decision when the first entry is created, so a new vault is
+     *    never mistaken for a legacy one on the next read.
+     * Change it any time in Settings › Secure vault › Protection; the
+     * current mode is shown there.
      */
     var approvalMode: VaultApprovalMode
-        get() = VaultApprovalMode.fromWire(metadata.getString(KEY_APPROVAL_MODE, null))
-            ?: if (metadata.getBoolean(KEY_STRICT_MODE, false)) {
-                VaultApprovalMode.STRICT
-            } else {
-                VaultApprovalMode.NEVER
-            }
+        get() = synchronized(lock) {
+            VaultApprovalMode.fromWire(metadata.getString(KEY_APPROVAL_MODE, null))
+                ?: stampApprovalModeIfUnconfiguredLocked(entries().isNotEmpty())
+        }
         set(value) = synchronized(lock) {
             val previous = approvalMode
             metadata.edit()
@@ -808,6 +973,34 @@ class SecureVaultStore(
             }
             Unit
         }
+
+    /**
+     * Decide and persist the approval mode for a vault that never
+     * configured one (see [approvalMode]). Caller holds [lock]. Returns
+     * the mode now in force; an already-configured mode is returned
+     * untouched.
+     */
+    private fun stampApprovalModeIfUnconfiguredLocked(
+        entriesExist: Boolean,
+    ): VaultApprovalMode {
+        VaultApprovalMode.fromWire(metadata.getString(KEY_APPROVAL_MODE, null))
+            ?.let { return it }
+        val decided = when {
+            metadata.contains(KEY_STRICT_MODE) ->
+                if (metadata.getBoolean(KEY_STRICT_MODE, false)) {
+                    VaultApprovalMode.STRICT
+                } else {
+                    VaultApprovalMode.FIRST_USE
+                }
+            entriesExist -> VaultApprovalMode.FIRST_USE
+            else -> VaultApprovalMode.NEVER
+        }
+        metadata.edit()
+            .putString(KEY_APPROVAL_MODE, decided.wire)
+            .putBoolean(KEY_STRICT_MODE, decided == VaultApprovalMode.STRICT)
+            .commit()
+        return decided
+    }
 
     /** Legacy shim: strict on/off. Setting false selects Never ask. */
     var strictMode: Boolean
@@ -850,7 +1043,15 @@ class SecureVaultStore(
         const val KEY_KEY_ALIAS = "key_alias"
         const val KEY_ROTATE_JOURNAL = "rotate_journal"
         const val MAX_AUDIT_EVENTS = 200
-        const val USE_ONCE_CLAIM_TTL_MS: Long = 15 * 60_000L
+
+        /**
+         * How long a use-once claim blocks a parallel use. Must outlive
+         * the longest dispatched use: a shell command may run 60 minutes
+         * (the shell_execute timeout cap), plus bash install/queue time
+         * between resolving and starting. A shorter TTL let a parallel
+         * call reclaim and dispatch the same credential mid-run.
+         */
+        const val USE_ONCE_CLAIM_TTL_MS: Long = 75 * 60_000L
 
         /** "https://API.Example.com:8443/path" -> "api.example.com"; "*.example.com" stays. */
         fun normalizeHost(raw: String): String {
@@ -880,8 +1081,8 @@ class SecureVaultStore(
          * Parse a binding as typed in Settings or passed to vault_request.
          * "https://api.example.com[:port]" pins scheme + host + port (the
          * default port when omitted); a bare "api.example.com" /
-         * "*.example.com" stays a legacy host-only binding so existing
-         * entries keep their meaning; a bare "api.example.com:8443" pins
+         * "*.example.com" is a legacy host-only binding (host pinned,
+         * https only); a bare "api.example.com:8443" pins
          * https + that port. Null when the text is not a usable binding
          * (bad scheme, userinfo, spaces, out-of-range port, empty host) —
          * callers refuse it instead of storing something that never
@@ -969,30 +1170,48 @@ class SecureVaultStore(
         }
 
         private fun hostMatches(boundHost: String, targetHost: String): Boolean {
-            val target = targetHost.lowercase().trimEnd('.')
+            val target = VaultOrigin.normalizeHostName(targetHost)
             if (target.isEmpty()) return false
             return if (boundHost.startsWith("*.")) {
                 val suffix = boundHost.substring(1) // ".example.com"
                 target.endsWith(suffix) && target.length > suffix.length
             } else {
-                target == boundHost
+                // Binding hosts keep IPv6 brackets; targets do not.
+                target == VaultOrigin.normalizeHostName(boundHost)
             }
         }
 
         /**
-         * May an entry bound to [bound] be sent to [target]?
-         * Unbound entries may go anywhere; a legacy host-only binding
-         * pins the host (any scheme/port, as older versions stored it);
-         * an origin binding pins scheme + host + port exactly, so an
-         * https credential is refused over http or on another port.
-         * Wildcards cover subdomains only, not the apex.
+         * May an entry bound to [bound] be sent to [target] by web_fetch?
+         * An unbound entry may be sent nowhere: without a binding there
+         * is no origin the credential is known to belong to, and
+         * Never-ask must not turn that into "any public origin". A
+         * legacy host-only binding pins the host and reads https-only
+         * (never plaintext http, whatever port https is on); an origin
+         * binding pins scheme + host + port exactly. Wildcards cover
+         * subdomains only, not the apex.
          */
         fun originAllowed(bound: String, target: VaultOrigin): Boolean {
             val binding = parseBinding(bound) ?: return false
-            if (binding.host.isEmpty()) return true
+            if (binding.host.isEmpty()) return false
             if (!hostMatches(binding.host, target.host)) return false
-            val scheme = binding.scheme ?: return true
+            val scheme = binding.scheme ?: return target.scheme == "https"
             if (scheme != target.scheme) return false
+            val port = binding.port ?: VaultOrigin.defaultPort(scheme)
+            return port == target.port
+        }
+
+        /**
+         * True when [bound] explicitly pins scheme + port and [target]
+         * is exactly that origin — the only case where web_fetch may use
+         * a non-standard port (the user bound that port on purpose).
+         * A legacy host-only binding pins neither, so it never qualifies.
+         */
+        fun bindingPinsOrigin(bound: String, target: VaultOrigin): Boolean {
+            val binding = parseBinding(bound) ?: return false
+            val scheme = binding.scheme ?: return false
+            if (scheme != target.scheme) return false
+            if (!hostMatches(binding.host, target.host)) return false
             val port = binding.port ?: VaultOrigin.defaultPort(scheme)
             return port == target.port
         }
@@ -1001,10 +1220,11 @@ class SecureVaultStore(
          * Host-only view of [originAllowed], kept for callers that only
          * know a host: an origin binding still answers by its host here,
          * so prefer [originAllowed] wherever the scheme/port are known.
+         * Unbound answers false, matching [originAllowed].
          */
         fun hostAllowed(boundHost: String, targetHost: String): Boolean {
             val binding = parseBinding(boundHost) ?: return false
-            if (binding.host.isEmpty()) return true
+            if (binding.host.isEmpty()) return false
             return hostMatches(binding.host, normalizeHost(targetHost))
         }
     }
@@ -1026,6 +1246,7 @@ object SecureVault {
                 keyProvider = { VaultCrypto.keystoreKey() },
                 keyForAlias = { alias -> VaultCrypto.keystoreKey(alias) },
                 deleteKeyAlias = { alias -> VaultCrypto.deleteKey(alias) },
+                keyExists = { alias -> VaultCrypto.keyExists(alias) },
             ).also {
                 // Roll an interrupted key rotation forward before any use.
                 runCatching { it.recoverRotate() }

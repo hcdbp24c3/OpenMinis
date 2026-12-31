@@ -79,21 +79,84 @@ object FetchUrlGuard {
      * the hop URL (fragment ignored: it is never sent) plus the port rule the
      * fetch tool applies to the final URL, so an odd port is refused before the
      * request rather than after the response.
+     *
+     * [allowedOrigin] is the one exception to the port rule: a vault entry
+     * explicitly bound to that exact origin (scheme + host + port) may be
+     * fetched on its bound non-standard port. The exception matches the
+     * whole origin, so a redirect to another host or port is judged by the
+     * plain rule again (and its sensitive headers are stripped).
      */
-    internal fun hopBlockedReason(url: String, port: Int): String? {
+    internal fun hopBlockedReason(
+        url: String,
+        port: Int,
+        allowedOrigin: AllowedOrigin? = null,
+    ): String? {
         val hash = url.indexOf('#')
         val bare = if (hash >= 0) url.substring(0, hash) else url
         blockedReason(bare)?.let { return it }
-        if (port != 80 && port != 443) return "non-standard port $port"
+        if (port != 80 && port != 443) {
+            val uri = runCatching { URI(bare) }.getOrNull()
+            val matchesBound = allowedOrigin != null && uri != null &&
+                uri.scheme?.lowercase() == allowedOrigin.scheme &&
+                normalizeHost(uri.host.orEmpty()) == normalizeHost(allowedOrigin.host) &&
+                port == allowedOrigin.port
+            if (!matchesBound) return "non-standard port $port"
+        }
         return null
+    }
+
+    /** An origin a vault entry explicitly pinned, port included. */
+    internal data class AllowedOrigin(val scheme: String, val host: String, val port: Int)
+
+    /** Host comparison form: lowercase, no IPv6 brackets, no trailing dot. */
+    internal fun normalizeHost(host: String): String =
+        host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+
+    /**
+     * Application interceptor: validates the initial URL (host rules,
+     * port rule, bound-origin exception) before any socket is opened.
+     * Redirect hops still pass the network [hopGuard] before their
+     * request is written, but a redirect target is connected to before
+     * that check — closing that last gap needs manual redirect handling,
+     * which this guard deliberately does not pretend to do.
+     */
+    internal fun applicationGuard(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        val tag = request.tag(SensitiveHeaders::class.java)
+        val reason = hopBlockedReason(
+            request.url.toString(), request.url.port, tag?.allowedOrigin,
+        )
+        if (reason != null) throw IOException("Blocked request: $reason")
+        chain.proceed(request)
     }
 
     /** OkHttp network interceptor applying [hopBlockedReason] to every hop, redirects included. */
     internal fun hopGuard(): Interceptor = Interceptor { chain ->
         val request = chain.request()
-        val reason = hopBlockedReason(request.url.toString(), request.url.port)
+        val tag = request.tag(SensitiveHeaders::class.java)
+        val reason = hopBlockedReason(
+            request.url.toString(), request.url.port, tag?.allowedOrigin,
+        )
         if (reason != null) throw IOException("Blocked request hop: $reason")
         chain.proceed(request)
+    }
+
+    /**
+     * Network interceptor that records that the request reached the wire
+     * (connection + TLS done, request about to be written). A vault
+     * use-once entry is consumed only when this fired; a DNS/connect/TLS
+     * failure before it releases the claim instead of losing the entry.
+     */
+    internal fun dispatchMarkGuard(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        request.tag(SensitiveHeaders::class.java)?.dispatch?.sent = true
+        chain.proceed(request)
+    }
+
+    /** Set by [dispatchMarkGuard] when the first hop reaches the wire. */
+    internal class DispatchMark {
+        @Volatile
+        var sent: Boolean = false
     }
 
     /**
@@ -109,6 +172,10 @@ object FetchUrlGuard {
         /** Effective port of the first hop; -1 when unknown (host-only rule). */
         val port: Int = -1,
         val names: Set<String>,
+        /** Vault-bound origin allowed a non-standard port, if any. */
+        val allowedOrigin: AllowedOrigin? = null,
+        /** Records whether the request actually reached the wire. */
+        val dispatch: DispatchMark? = null,
     )
 
     /** Header names that carry credentials by convention. */
@@ -134,7 +201,7 @@ object FetchUrlGuard {
         originalPort: Int = -1,
         port: Int = -1,
     ): Boolean =
-        !host.equals(originalHost, ignoreCase = true) ||
+        normalizeHost(host) != normalizeHost(originalHost) ||
             !scheme.equals(originalScheme, ignoreCase = true) ||
             (originalPort >= 0 && port >= 0 && originalPort != port)
 
@@ -197,13 +264,23 @@ object FetchUrlGuard {
         return true
     }
 
-    /** True for inet_aton-style numeric hosts that are not a dotted quad. */
+    /**
+     * True for inet_aton-style numeric hosts that are not a plain dotted
+     * quad. A quad with a leading-zero octet ("0177.0.0.1") counts:
+     * inet_aton reads it as octal (127.0.0.1) while a decimal parse sees
+     * a public 177, so it must never reach a resolver that might
+     * canonicalise it differently. Out-of-range octets count too.
+     */
     internal fun isNumericHostForm(host: String): Boolean {
         val h = host.removePrefix("[").removeSuffix("]")
         if (h.contains(':')) return false
         val parts = h.split('.')
         if (parts.size == 4 && parts.all { it.isNotEmpty() && it.all { c -> c.isDigit() } }) {
-            return false // a dotted quad; isPrivateOrLoopbackIp judges it
+            val plainQuad = parts.all { part ->
+                (part.length == 1 || !part.startsWith("0")) &&
+                    (part.toIntOrNull() ?: 256) in 0..255
+            }
+            return !plainQuad // a plain dotted quad; isPrivateOrLoopbackIp judges it
         }
         return parts.all { part ->
             part.isNotEmpty() &&
