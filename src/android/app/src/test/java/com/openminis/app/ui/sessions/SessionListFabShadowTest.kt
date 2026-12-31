@@ -6,11 +6,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * [UI-261101-11] Both home buttons are glass with no outer shadow, as on iOS: the
- * rim lifts them, and a shadow reads as a halo. This replaces T-newchat-fab-shadow,
- * which pinned a shadow on both. Its ordering lesson still holds for the glass: it
- * must precede the clip, or the clip cuts the rim, and the clip must still precede
- * the long-press clickable so the ripple stays round.
+ * [UI-261101-11] Both home buttons have no outer shadow: a shadow reads as a
+ * halo. [T-android-design-d] New chat is now a solid cyan pill (mockup D)
+ * instead of tinted glass; search keeps its glass. The ordering lesson
+ * still holds: the surface (glass or fill) precedes the clip, and the clip
+ * precedes the long-press clickable so the ripple takes the button shape.
  */
 class SessionListFabShadowTest {
     private val src = ProductionSources.read("ui/sessions/SessionListScreen.kt")
@@ -19,27 +19,30 @@ class SessionListFabShadowTest {
 
     private val noElevation = "FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp)"
 
-    @Test fun `new chat glass is drawn before the clip, clip still before the long-press clickable`() {
-        val glass = chatFab.indexOf(".chatGlass(")
-        val clip = chatFab.indexOf(".clip(CircleShape)\n") // the modifier line, not a comment mentioning it
+    @Test fun `new chat pill fill is drawn before the clip, clip still before the long-press clickable`() {
+        // [T-android-design-d] Solid pill, no glass under the fill.
+        val fill = chatFab.indexOf(".background(minisFabColor(), DesignD.PillShape)")
+        val clip = chatFab.indexOf(".clip(DesignD.PillShape)\n") // the modifier line, not a comment mentioning it
         val click = chatFab.indexOf(".combinedClickable(")
-        assertTrue("glass present", glass >= 0)
-        assertTrue("glass before clip", glass < clip)
-        assertTrue("clip before combinedClickable (round ripple)", clip in 0 until click)
+        assertTrue("pill fill present", fill >= 0)
+        assertTrue("no glass under the solid pill", !chatFab.contains(".chatGlass("))
+        assertTrue("fill before clip", fill < clip)
+        assertTrue("clip before combinedClickable (pill ripple)", clip in 0 until click)
     }
 
     @Test fun `neither button has a shadow, and their containers leave the glass showing`() {
         for ((name, fab) in listOf("chat" to chatFab, "search" to searchFab)) {
-            assertTrue("$name glass", fab.contains(".chatGlass("))
             assertEquals("$name shadow", 1, fab.split(".shadow(").size)
         }
+        assertTrue("search glass", searchFab.contains(".chatGlass("))
         // Search is still a FloatingActionButton: its elevation and container
         // must stay off so only the glass shows.
         assertTrue("search elevation", searchFab.contains(noElevation))
         assertTrue("search container", searchFab.contains("containerColor = Color.Transparent"))
         // [PAR-261104-02] New chat is a plain Box (a FAB's own click swallowed
-        // the long press): no elevation to zero, and no fill of its own over the glass.
+        // the long press): no elevation to zero. [T-android-design-d] Its
+        // only fill is the solid pill colour.
         assertTrue("chat has no FAB elevation", !chatFab.contains("elevation ="))
-        assertTrue("chat has no fill over the glass", !chatFab.contains(".background("))
+        assertEquals("chat fills", 2, chatFab.split(".background(").size)
     }
 }
