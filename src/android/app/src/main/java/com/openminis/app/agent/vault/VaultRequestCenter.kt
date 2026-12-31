@@ -7,8 +7,10 @@ import com.openminis.app.config.confirm.ConfirmOutcome
 import com.openminis.app.config.confirm.PendingConfigChange
 import com.openminis.app.config.confirm.PendingConfigChangeItem
 import com.openminis.app.data.vault.SecureVaultStore
+import com.openminis.app.data.vault.VaultApprovalMode
 import com.openminis.app.data.vault.VaultEntry
 import com.openminis.app.data.vault.VaultKind
+import com.openminis.app.data.vault.VaultOrigin
 import com.openminis.app.data.vault.VaultSecret
 import com.openminis.app.data.vault.VaultSessionSecrets
 import kotlinx.coroutines.CancellableContinuation
@@ -30,12 +32,16 @@ import kotlin.coroutines.resume
  * a second concurrent call queues behind the first rather than stacking
  * dialogs.
  *
- * Use: the first use of an entry in a conversation (per host, for fetch)
- * asks through [ConfigConfirmationGate], the same one-dialog approval the
- * shell uses, naming the entry — never the value. Later uses in that
- * conversation proceed; a new conversation asks again. Strict mode
- * (Settings › Secure vault) removes the remembered grant: every use asks,
- * and a strict approval is one-shot — it records no grant for later.
+ * Use: governed by the approval mode in Settings › Secure vault
+ * ([VaultApprovalMode]). Never ask (default) uses an existing entry at
+ * once — the only prompt is the fill form for a missing entry. First use
+ * asks once per conversation + entry + scope through
+ * [ConfigConfirmationGate], the same one-dialog approval the shell uses,
+ * naming the entry — never the value. Strict asks on every use and a
+ * strict approval is one-shot — it records no grant for later.
+ * Boundaries that are not approval hold in every mode: origin binding,
+ * scrubbing, the audit ledger, the sub-agent block, Allow-in-shell off,
+ * and use-once claiming.
  */
 object VaultRequestCenter {
 
@@ -120,6 +126,7 @@ object VaultRequestCenter {
             host = host,
             secret = VaultSecret(username = username.trim(), secret = secret),
             useOnce = useOnce,
+            auditScope = "request",
         )
         resolve(requestId, Outcome.Saved(entry, alreadyExisted = false))
     }
@@ -158,19 +165,34 @@ object VaultRequestCenter {
     }
 
     /**
-     * The whole strict-mode rule in one place: a remembered grant only
-     * waives the dialog when strict mode is off. Turning strict on therefore
-     * re-asks even where this conversation was already approved.
+     * The whole approval-mode rule in one place: Never ask never asks;
+     * First use asks until this conversation+entry+scope is granted;
+     * Strict always asks, so a remembered grant never waives it.
      */
+    internal fun needsApproval(granted: Boolean, mode: VaultApprovalMode): Boolean =
+        when (mode) {
+            VaultApprovalMode.NEVER -> false
+            VaultApprovalMode.FIRST_USE -> !granted
+            VaultApprovalMode.STRICT -> true
+        }
+
+    /** Legacy strict-toggle form of [needsApproval]. */
     internal fun needsApproval(granted: Boolean, strict: Boolean): Boolean =
-        strict || !granted
+        needsApproval(
+            granted,
+            if (strict) VaultApprovalMode.STRICT else VaultApprovalMode.FIRST_USE,
+        )
+
+    internal const val SUB_AGENT_BLOCKED =
+        "a sub agent cannot use the secure vault. Report what is needed to the " +
+            "parent agent, which can run it itself. Do not work around it."
 
     /**
-     * May [entry] be used for [scope] ("shell env NAME", "fetch api.host")
-     * in this conversation? Asks once per conversation+entry+scope through
-     * the shared confirmation gate — or on every use when [strict] — the
-     * dialog names the entry and where it goes, never the value. Returns
-     * null when allowed, else the tool-result text explaining the refusal.
+     * May [entry] be used for [scope] ("shell env NAME", "fetch <origin>")
+     * in this conversation, under approval [mode]? The dialog names the
+     * entry and where it goes, never the value. Returns null when
+     * allowed, else the tool-result text explaining the refusal.
+     * Sub agents are refused in every mode, Never ask included.
      */
     suspend fun approveUse(
         sessionId: String?,
@@ -178,20 +200,18 @@ object VaultRequestCenter {
         scope: String,
         detail: String,
         isSubAgent: Boolean,
-        strict: Boolean = false,
+        mode: VaultApprovalMode = VaultApprovalMode.NEVER,
         bypass: Boolean = false,
     ): String? {
-        // [T-full-access-preset] An explicitly selected FULL_ACCESS preset
-        // waives the use dialog for entries that are ALREADY stored. It does
-        // not create secrets or bypass the host binding below — those checks
-        // are rules, not prompts.
-        if (bypass) return null
-        if (!needsApproval(isGranted(sessionId, entry.id, scope), strict)) return null
         if (isSubAgent) {
-            return "Error: using vault entry \"${entry.name}\" needs the user's approval, " +
-                "and a sub agent cannot ask. Report this to the parent agent, which can " +
-                "run it with the user's approval. Do not work around it."
+            return "Error: using vault entry \"${entry.name}\" is refused: $SUB_AGENT_BLOCKED"
         }
+        // [T-full-access-preset] An explicitly selected FULL_ACCESS preset
+        // waives the use dialog for entries that are ALREADY stored. It
+        // does not create secrets or bypass the origin binding, the
+        // sub-agent block above, or any other rule — those are not prompts.
+        if (bypass) return null
+        if (!needsApproval(isGranted(sessionId, entry.id, scope), mode)) return null
         val change = PendingConfigChange(
             items = listOf(
                 PendingConfigChangeItem(
@@ -205,7 +225,7 @@ object VaultRequestCenter {
             ),
             caption = "The value stays inside the app: it is injected where shown and " +
                 "scrubbed from output. It is not shown to the model." +
-                if (strict) {
+                if (mode == VaultApprovalMode.STRICT) {
                     " Strict vault mode is on, so approval is asked for every use."
                 } else {
                     ""
@@ -214,10 +234,11 @@ object VaultRequestCenter {
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(change)) {
             is ConfirmOutcome.Approved -> {
                 if (outcome.items.any { it.isApproved }) {
-                    // A strict approval covers this one use only; recording a
-                    // grant would let a later non-strict use skip the dialog
-                    // on the strength of an approval given under strict rules.
-                    if (!strict) grant(sessionId, entry.id, scope)
+                    // A strict approval covers this one use only; recording
+                    // a grant would let a later first-use use skip the
+                    // dialog on the strength of an approval given under
+                    // strict rules.
+                    if (mode == VaultApprovalMode.FIRST_USE) grant(sessionId, entry.id, scope)
                     null
                 } else {
                     DECLINED
@@ -235,10 +256,16 @@ object VaultRequestCenter {
             "Do not retry it or reach the same result another way; ask the user how to proceed."
 
     /**
-     * Resolve an entry for use: approval, host binding, secret open, session
-     * scrub registration, last-used stamp. Returns the secret, or the error
-     * text the model should read. The caller deletes a use-once entry after
-     * the use actually happens ([consumeIfUseOnce]).
+     * Resolve an entry for use: sub-agent block, origin binding,
+     * approval, use-once claim, secret open, session scrub registration,
+     * last-used stamp, audit. Returns the secret, or the error text the
+     * model should read. The caller deletes a use-once entry after the
+     * use is dispatched ([consumeIfUseOnce]); a use that never dispatches
+     * because resolving failed releases its claim here.
+     *
+     * [scopeKind] is "shell" or "fetch" (the audit scope); [target] is
+     * the fetch origin, null for shell use; [auditTarget] names where the
+     * credential goes (origin or env name) without any value.
      */
     suspend fun resolveForUse(
         store: SecureVaultStore,
@@ -246,26 +273,62 @@ object VaultRequestCenter {
         entry: VaultEntry,
         scope: String,
         detail: String,
-        targetHost: String?,
+        target: VaultOrigin?,
         isSubAgent: Boolean,
         bypass: Boolean = false,
+        scopeKind: String = if (target != null) "fetch" else "shell",
+        auditTarget: String = target?.toString().orEmpty(),
     ): Pair<VaultSecret?, String?> {
-        if (targetHost != null && !SecureVaultStore.hostAllowed(entry.host, targetHost)) {
-            return null to "Error: vault entry \"${entry.name}\" is bound to host " +
-                "\"${entry.host}\" and cannot be sent to \"$targetHost\". " +
-                "Ask the user for a credential for that host with vault_request."
-        }
-        // Strict read fresh from the store at each use: toggling it in
+        // Mode read fresh from the store at each use: changing it in
         // Settings applies to the very next use, grants notwithstanding.
-        approveUse(sessionId, entry, scope, detail, isSubAgent, strict = store.strictMode, bypass = bypass)
-            ?.let { return null to it }
+        val mode = store.approvalMode
+        fun denied(error: String): Pair<VaultSecret?, String?> {
+            store.recordAudit(
+                event = "use_denied", entry = entry, scope = scopeKind,
+                result = "denied", approvalMode = mode, target = auditTarget,
+            )
+            return null to error
+        }
+        if (isSubAgent) {
+            return denied(
+                "Error: using vault entry \"${entry.name}\" is refused: $SUB_AGENT_BLOCKED",
+            )
+        }
+        if (target != null && !SecureVaultStore.originAllowed(entry.host, target)) {
+            return denied(
+                "Error: vault entry \"${entry.name}\" is bound to " +
+                    "\"${entry.host}\" and cannot be sent to \"$target\". " +
+                    "Ask the user for a credential for that origin with vault_request.",
+            )
+        }
+        approveUse(sessionId, entry, scope, detail, isSubAgent, mode = mode, bypass = bypass)
+            ?.let { return denied(it) }
+        // Claim before opening: a parallel second use of a use-once entry
+        // is refused here instead of both dispatching the credential.
+        val claim = store.claimUseOnce(entry)
+        if (claim < 0L) {
+            return denied(
+                "Error: vault entry \"${entry.name}\" is use-once and is already " +
+                    "being used by a parallel call, or no longer exists. It was NOT " +
+                    "used again. Ask the user for a new credential if one is still needed.",
+            )
+        }
         val secret = store.secret(entry)
-            ?: return null to "Error: vault entry \"${entry.name}\" exists but its value " +
-                "cannot be opened on this device (the keystore key is gone, e.g. after a " +
-                "device transfer). Ask the user to enter it again with vault_request " +
-                "under a new name, or replace it in Settings > Secure vault."
+        if (secret == null) {
+            store.releaseUseOnceClaim(entry, claim)
+            return denied(
+                "Error: vault entry \"${entry.name}\" exists but its value " +
+                    "cannot be opened on this device (the keystore key is gone, e.g. after a " +
+                    "device transfer). Ask the user to enter it again with vault_request " +
+                    "under a new name, or replace it in Settings > Secure vault.",
+            )
+        }
         VaultSessionSecrets.register(secret)
         store.markUsed(entry)
+        store.recordAudit(
+            event = "use", entry = entry, scope = scopeKind,
+            result = "allowed", approvalMode = mode, target = auditTarget,
+        )
         return secret to null
     }
 

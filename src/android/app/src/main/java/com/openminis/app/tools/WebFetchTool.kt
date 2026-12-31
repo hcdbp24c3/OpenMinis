@@ -74,8 +74,8 @@ object WebFetchTool {
             // `http://169.254.169.254/` was only caught after the fact.
             .addNetworkInterceptor(FetchUrlGuard.hopGuard())
             // [audit-p0a] Vault/credential headers are bound to the first
-            // host: strip them on any redirect hop to another host (or an
-            // https->http downgrade) instead of forwarding the secret.
+            // origin: strip them on any redirect hop to another origin
+            // (scheme, host or port) instead of forwarding the secret.
             .addNetworkInterceptor(FetchUrlGuard.sensitiveHeaderGuard())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
@@ -121,7 +121,7 @@ object WebFetchTool {
             ),
             "headers" to AgentToolParam(
                 "string",
-                "Extra request headers, as a JSON object ({\"X-Api-Key\":\"…\"}) or as `Name: value` lines. Use this for Accept, Accept-Language, Referer. For a credential, put a secure-vault reference instead of the value — {\"Authorization\":\"Bearer vault:<id>\"} from vault_request/vault_list; the app substitutes it for that host only and you never see it. Never paste a literal secret here.",
+                "Extra request headers, as a JSON object ({\"X-Api-Key\":\"…\"}) or as `Name: value` lines. Use this for Accept, Accept-Language, Referer. For a credential, put a secure-vault reference instead of the value — {\"Authorization\":\"Bearer vault:<id>\"} from vault_request/vault_list; the app substitutes it for that origin only and you never see it. Never paste a literal secret here.",
             ),
             "body" to AgentToolParam("string", "Request body for POST."),
             "content_type" to AgentToolParam("string", "Content-Type for `body` (default application/json)."),
@@ -235,9 +235,13 @@ object WebFetchTool {
                     false, toolTitle = toolTitle,
                 )
             }
-            val targetHost = runCatching { java.net.URI(url).host }.getOrNull().orEmpty()
+            val target = com.openminis.app.data.vault.VaultOrigin.ofUrl(url)
+                ?: return ToolExecutionResult(
+                    "Error: vault headers need an http(s) URL with a host.",
+                    false, toolTitle = toolTitle,
+                )
             val (resolved, used, error) = VaultTools.resolveFetchHeaders(
-                context, sessionId, rawHeaders, targetHost, isSubAgent,
+                context, sessionId, rawHeaders, target, isSubAgent,
             )
             if (error != null || resolved == null) {
                 return ToolExecutionResult(error ?: "Error: vault use refused.", false, toolTitle = toolTitle)
@@ -673,6 +677,8 @@ object WebFetchTool {
                     FetchUrlGuard.SensitiveHeaders(
                         scheme = uri.scheme.orEmpty(),
                         host = uri.host.orEmpty(),
+                        port = if (uri.port > 0) uri.port
+                        else if (uri.scheme.equals("http", ignoreCase = true)) 80 else 443,
                         names = sensitiveHeaders,
                     ),
                 )

@@ -8,6 +8,7 @@ import com.openminis.app.data.vault.SecureVault
 import com.openminis.app.data.vault.SecureVaultStore
 import com.openminis.app.data.vault.VaultEntry
 import com.openminis.app.data.vault.VaultKind
+import com.openminis.app.data.vault.VaultOrigin
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,7 +21,7 @@ import org.json.JSONObject
  * reference (`vault:<id>`), then use the reference — `shell_execute`'s
  * `vault_env` binds it to an environment variable for one command, and a
  * web_fetch header value of `vault:<id>` (or `Bearer vault:<id>`) is
- * substituted by the app for that host only. Results carry metadata only.
+ * substituted by the app for that origin only. Results carry metadata only.
  */
 object VaultTools {
     const val REQUEST_NAME = "vault_request"
@@ -37,10 +38,11 @@ object VaultTools {
             "To USE the reference: pass shell_execute `vault_env` as a JSON object mapping an " +
             "environment variable name to the reference, e.g. {\"API_KEY\":\"vault:<id>\"}, then read " +
             "\$API_KEY in that one command; or set a web_fetch header value to the reference (or " +
-            "\"Bearer vault:<id>\") and the app substitutes it for that host. Use asks the user's " +
-            "approval, naming the entry — the first use in a conversation, or every use when the " +
-            "user has strict vault mode on. The user can also turn shell use off entirely in " +
-            "Settings; then vault_env is refused and only host-bound web_fetch headers work. " +
+            "\"Bearer vault:<id>\") and the app substitutes it for that origin. An existing entry " +
+            "is used without asking by default; the user may have set first-use or strict " +
+            "approval in Settings, in which case use asks, naming the entry. The user can also " +
+            "turn shell use off entirely in " +
+            "Settings; then vault_env is refused and only origin-bound web_fetch headers work. " +
             "If an entry with the suggested " +
             "name already exists, its reference is returned at once without bothering the user. " +
             "Check vault_list first when you are unsure what is already stored.",
@@ -49,7 +51,7 @@ object VaultTools {
             "purpose" to AgentToolParam("string", "Why you need this credential, one or two sentences shown to the user in the dialog (e.g. 'Deploy the site to Coolify from this chat'). Be specific; the user decides from this."),
             "name" to AgentToolParam("string", "Suggested entry name, short and recognisable (e.g. 'Coolify API key'). If an entry with this name already exists, its reference is returned immediately."),
             "kind" to AgentToolParam("string", "What to ask for: api_key, password, login (username + password), or token.", enumValues = listOf("api_key", "password", "login", "token")),
-            "host" to AgentToolParam("string", "Optional host this credential belongs to (e.g. 'api.example.com'). When set, the app refuses to send it to any other host. Set it whenever the credential is for one service."),
+            "host" to AgentToolParam("string", "Optional origin this credential belongs to, e.g. 'https://api.example.com' or 'https://api.example.com:8443' (scheme, host and port are pinned; a bare 'api.example.com' pins the host only). When set, the app refuses to send it anywhere else. Set it whenever the credential is for one service."),
         ),
         required = listOf("tool_title", "purpose", "name"),
         propertyOrdering = listOf("tool_title", "purpose", "name", "kind", "host"),
@@ -92,12 +94,18 @@ object VaultTools {
                 false, toolTitle = title,
             )
         }
+        val host = SecureVaultStore.normalizeBinding(args.optString("host", ""))
+            ?: return ToolExecutionResult(
+                "Error: `host` must be an origin like 'https://api.example.com' " +
+                    "(or a bare host like 'api.example.com'). It was not stored.",
+                false, toolTitle = title,
+            )
         val request = VaultRequestCenter.Request(
             sessionId = sessionId,
             purpose = purpose,
             suggestedName = name,
             kind = VaultKind.fromWire(args.optString("kind", "api_key")),
-            host = SecureVaultStore.normalizeHost(args.optString("host", "")),
+            host = host,
         )
         return when (val outcome = VaultRequestCenter.request(context, SecureVault.store(context), request)) {
             is VaultRequestCenter.Outcome.Saved -> ToolExecutionResult(
@@ -119,9 +127,21 @@ object VaultTools {
         }
     }
 
-    fun executeList(argsJson: String, context: Context): ToolExecutionResult {
+    fun executeList(
+        argsJson: String,
+        context: Context,
+        isSubAgent: Boolean = false,
+    ): ToolExecutionResult {
         val title = runCatching { JSONObject(argsJson).optString("tool_title", LIST_NAME) }
             .getOrDefault(LIST_NAME)
+        // Sub agents get nothing, not even names — in every approval mode.
+        if (isSubAgent) {
+            return ToolExecutionResult(
+                "Error: a sub agent cannot list the secure vault. Report what is " +
+                    "needed to the parent agent, which can call vault_list.",
+                false, toolTitle = title,
+            )
+        }
         val store = SecureVault.store(context)
         val entries = store.entries()
         val array = JSONArray()
@@ -132,6 +152,7 @@ object VaultTools {
                 .put("count", entries.size)
                 // The user's use policy, so the agent plans around it instead
                 // of discovering it from a refusal.
+                .put("approval_mode", store.approvalMode.wire)
                 .put("strict_mode", store.strictMode)
                 .put("shell_allowed", store.shellAllowed)
                 .toString(),
@@ -158,6 +179,46 @@ object VaultTools {
     // ── shell env binding ───────────────────────────────────────────────────
 
     private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
+
+    /**
+     * Names a vault binding may never take over. A secret-looking name
+     * (API_KEY, GH_TOKEN) is the point of a binding and stays allowed;
+     * what is refused is overriding a variable that controls execution
+     * or the sandbox itself — PATH/LD_PRELOAD-style hijack, interpreter
+     * option injection, CA-bundle redirection, app-internal markers.
+     * (The shell inherits no host process environment, so there is no
+     * pass-through allowlist to police here; the user's standing sandbox
+     * variables are theirs.)
+     */
+    private val RESERVED_ENV_NAMES = setOf(
+        "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "TERM", "TZ",
+        "LANG", "LANGUAGE", "PWD", "OLDPWD", "HOSTNAME", "IFS", "CDPATH",
+        "BASH_ENV", "ENV", "ZDOTDIR",
+        "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+        "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS",
+        "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONBREAKPOINT",
+        "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB",
+        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    )
+    private val RESERVED_ENV_PREFIXES = listOf(
+        "LD_", "DYLD_", "LC_", "GIT_CONFIG_", "PROOT_", "MINIS_", "OPENMINIS_",
+    )
+
+    /** Non-null when [envName] may not receive a vault value. */
+    internal fun envNameRefusal(envName: String): String? {
+        val upper = envName.uppercase()
+        return if (upper in RESERVED_ENV_NAMES ||
+            RESERVED_ENV_PREFIXES.any { upper.startsWith(it) }
+        ) {
+            "Error: `vault_env` name \"$envName\" is reserved: a vault value may " +
+                "not override a variable that controls execution or the sandbox. " +
+                "Bind it to a credential name instead, e.g. \"API_KEY\"."
+        } else {
+            null
+        }
+    }
 
     /**
      * Parse shell_execute's `vault_env`: a JSON object (or JSON-in-a-string)
@@ -188,6 +249,7 @@ object VaultTools {
                 return emptyMap<String, String>() to
                     "Error: `vault_env` key \"$envName\" is not a valid environment variable name."
             }
+            envNameRefusal(envName)?.let { return emptyMap<String, String>() to it }
             val ref = node.optString(envName, "").trim()
             if (!ref.startsWith(VaultEntry.REF_PREFIX)) {
                 return emptyMap<String, String>() to
@@ -195,6 +257,15 @@ object VaultTools {
                     "(\"vault:<id>\" from vault_request/vault_list), never a literal secret."
             }
             out[envName] = ref
+        }
+        // A login entry also sets <NAME>_USERNAME; a second binding under
+        // that name would be silently overwritten by the username.
+        for (envName in out.keys) {
+            if ((envName + "_USERNAME") in out) {
+                return emptyMap<String, String>() to
+                    "Error: `vault_env` binds both $envName and ${envName}_USERNAME; " +
+                    "a login entry sets ${envName}_USERNAME itself. Rename one binding."
+            }
         }
         return out to null
     }
@@ -214,7 +285,7 @@ object VaultTools {
     internal const val SHELL_DISABLED_ERROR =
         "Error: vault use in shell commands is turned off in Settings > Secure vault " +
             "(\"Allow vault in shell commands\" is off), so `vault_env` was refused and " +
-            "nothing was injected. A credential may only be sent as a host-bound " +
+            "nothing was injected. A credential may only be sent as an origin-bound " +
             "web_fetch header, where the value never enters a command's environment. " +
             "Do not work around this; use web_fetch, or ask the user to turn shell " +
             "use back on."
@@ -233,7 +304,7 @@ object VaultTools {
         }
 
     /**
-     * Resolve `vault_env` bindings to actual env values, asking approval per
+     * Resolve `vault_env` bindings to actual env values, under the approval mode per
      * entry. The values exist only in the returned map, handed to the shell
      * process environment — never written into the command text.
      */
@@ -262,24 +333,35 @@ object VaultTools {
         if (!store.shellAllowed) return null to SHELL_DISABLED_ERROR
         val env = LinkedHashMap<String, String>()
         val used = ArrayList<VaultEntry>()
+        // One resolution per entry per command: the same entry bound to
+        // two names is one use (and one use-once claim), not two.
+        val resolved = HashMap<String, com.openminis.app.data.vault.VaultSecret>()
         for ((envName, ref) in bindings) {
             val entry = store.entry(ref)
                 ?: return null to "Error: no vault entry for reference \"$ref\". " +
                     "Call vault_list to see what exists, or vault_request to ask the user."
-            val (secret, error) = VaultRequestCenter.resolveForUse(
-                store = store,
-                sessionId = sessionId,
-                entry = entry,
-                scope = "shell env \$$envName",
-                detail = "Injected as \$$envName into one shell command: $commandCaption",
-                targetHost = null,
-                isSubAgent = isSubAgent,
-                bypass = bypass,
-            )
-            if (error != null || secret == null) return null to (error ?: "Error: vault use refused.")
+            val secret = resolved[entry.id] ?: run {
+                val (fresh, error) = VaultRequestCenter.resolveForUse(
+                    store = store,
+                    sessionId = sessionId,
+                    entry = entry,
+                    scope = "shell env \$$envName",
+                    detail = "Injected as \$$envName into one shell command: $commandCaption",
+                    target = null,
+                    isSubAgent = isSubAgent,
+                    bypass = bypass,
+                    scopeKind = "shell",
+                    auditTarget = envName,
+                )
+                if (error != null || fresh == null) {
+                    return null to (error ?: "Error: vault use refused.")
+                }
+                resolved[entry.id] = fresh
+                used += entry
+                fresh
+            }
             env[envName] = secret.secret
             if (secret.username.isNotEmpty()) env[envName + "_USERNAME"] = secret.username
-            used += entry
         }
         return ShellInjection(env, used) to null
     }
@@ -304,20 +386,21 @@ object VaultTools {
 
     /**
      * Substitute `vault:<ref>` inside header values (whole value or after a
-     * scheme like `Bearer `), enforcing the entry's host binding against the
-     * fetch target and asking approval per entry+host. Returns the resolved
-     * headers plus entries to consume, or an error for the model. The
-     * unresolved headers (references only) are what may be cached/logged.
+     * scheme like `Bearer `), enforcing the entry's origin binding against
+     * the fetch target and the approval mode per entry+origin. Returns the
+     * resolved headers plus entries to consume, or an error for the model.
+     * The unresolved headers (references only) are what may be
+     * cached/logged.
      */
     suspend fun resolveFetchHeaders(
         context: Context,
         sessionId: String?,
         headers: Map<String, String>,
-        targetHost: String,
+        target: VaultOrigin,
         isSubAgent: Boolean,
     ): Triple<Map<String, String>?, List<VaultEntry>, String?> =
         resolveFetchHeaders(
-            SecureVault.store(context), sessionId, headers, targetHost, isSubAgent,
+            SecureVault.store(context), sessionId, headers, target, isSubAgent,
             bypass = com.openminis.app.agent.PermissionRules.currentPreset(context) ==
                 com.openminis.app.agent.PermissionRules.Preset.FULL_ACCESS,
         )
@@ -326,13 +409,16 @@ object VaultTools {
         store: SecureVaultStore,
         sessionId: String?,
         headers: Map<String, String>,
-        targetHost: String,
+        target: VaultOrigin,
         isSubAgent: Boolean,
         bypass: Boolean = false,
     ): Triple<Map<String, String>?, List<VaultEntry>, String?> {
         if (!headersUseVault(headers)) return Triple(headers, emptyList(), null)
         val used = ArrayList<VaultEntry>()
         val out = LinkedHashMap<String, String>()
+        // One resolution per entry per fetch: the same reference in two
+        // headers is one use (and one use-once claim), not two.
+        val resolvedSecrets = HashMap<String, com.openminis.app.data.vault.VaultSecret>()
         for ((name, value) in headers) {
             var resolved = value
             for (match in HEADER_REF.findAll(value)) {
@@ -343,21 +429,27 @@ object VaultTools {
                         "Error: no vault entry for reference \"$ref\" in header $name. " +
                             "Call vault_list or vault_request first.",
                     )
-                val (secret, error) = VaultRequestCenter.resolveForUse(
-                    store = store,
-                    sessionId = sessionId,
-                    entry = entry,
-                    scope = "web_fetch header $name to $targetHost",
-                    detail = "Sent as the $name header to $targetHost only.",
-                    targetHost = targetHost,
-                    isSubAgent = isSubAgent,
-                    bypass = bypass,
-                )
-                if (error != null || secret == null) {
-                    return Triple(null, emptyList(), error ?: "Error: vault use refused.")
+                val secret = resolvedSecrets[entry.id] ?: run {
+                    val (fresh, error) = VaultRequestCenter.resolveForUse(
+                        store = store,
+                        sessionId = sessionId,
+                        entry = entry,
+                        scope = "web_fetch header $name to $target",
+                        detail = "Sent as the $name header to $target only.",
+                        target = target,
+                        isSubAgent = isSubAgent,
+                        bypass = bypass,
+                        scopeKind = "fetch",
+                        auditTarget = target.toString(),
+                    )
+                    if (error != null || fresh == null) {
+                        return Triple(null, emptyList(), error ?: "Error: vault use refused.")
+                    }
+                    resolvedSecrets[entry.id] = fresh
+                    used += entry
+                    fresh
                 }
                 resolved = resolved.replace(ref, secret.secret)
-                if (used.none { it.id == entry.id }) used += entry
             }
             out[name] = resolved
         }
