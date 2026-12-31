@@ -344,6 +344,12 @@ object ShadowGit {
         }
     }
 
+    /** Clear chat: drop the turn record so the changes chip resets with the conversation. */
+    fun forget(sessionId: String) {
+        if (sessionId.isEmpty()) return
+        _turns.update { it - sessionId }
+    }
+
     /** The user sent a message: the next change in this conversation gets a fresh snapshot. */
     fun onUserTurn(sessionId: String) {
         if (sessionId.isEmpty()) return

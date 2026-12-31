@@ -9587,6 +9587,31 @@ class ChatViewModel(
         // newly cleared chat doesn't briefly flash a stale tool's sheet
         // before the existence-guard catches up.
         _selectedToolDetailId.value = null
+        // [T-clear-chat-reset-status] Every conversation-scoped status
+        // resets NOW, not on the next message. The context ring/usage line
+        // derive from _lastTurnContextTokens, which clearChat never zeroed:
+        // the ring kept showing the wiped conversation's quota until a new
+        // turn reported fresh usage. Zeroing the measurement makes
+        // ContextUsage.from return null (empty ring) immediately; the hint
+        // line and tier tracker go with it so no stale percent reappears.
+        _lastTurnContextTokens.value = 0
+        _contextUsedIsEstimate.value = false
+        _contextUsageHint.value = null
+        contextTierTracker.reset()
+        // In-flight calibration pairing belonged to the wiped turns; the
+        // learned ratios stay (they describe the tokenizer, not the chat).
+        lastDispatchEstimate = 0
+        lastDispatchPredicted = 0
+        lastCalibratedPair = null
+        sentPastExtrapolatedLimitThisLoop = false
+        warmUpDropByMarker.clear()
+        // Goal/plan/changes chips are conversation state too.
+        if (helperConfig == null) {
+            com.openminis.app.agent.GoalLoop.forget(context, sid)
+            com.openminis.app.agent.PlanMode.set(context, sid, false)
+            com.openminis.app.agent.ShadowGit.forget(sid)
+            SessionActivityTracker.setInactive(sid)
+        }
         // [T-coding-m10-todo] The task list belonged to the conversation that
         // was just wiped.
         if (helperConfig == null) com.openminis.app.tools.TodoStore.remove(context, sid)
