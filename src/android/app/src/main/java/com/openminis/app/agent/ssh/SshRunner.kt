@@ -27,14 +27,25 @@ import kotlinx.coroutines.launch
  * command: it streams, times out, is counted against the process budget and is
  * killed by Stop exactly like a local `shell_execute`.
  *
- * Secrets:
- *  - a private key is written to `/root/.minis-ssh/key_<profile>` (0600, in a
- *    0700 directory) — the same exposure as the Git vault's own key files in
- *    `/root/.ssh`;
- *  - a password or key passphrase is written to a one-shot file that the
- *    askpass helper prints and deletes; [cleanup] deletes it again in case ssh
- *    never asked. It is never part of a command line, a launcher or a log line.
- *  Nothing in this file logs.
+ * Secrets (audit S-T10):
+ *  - everything one connection needs — private key, one-shot password or
+ *    passphrase file, launcher, known_hosts copy, askpass helper — is
+ *    written to a fresh per-run directory OUTSIDE the rootfs
+ *    (`filesDir/minis-ssh-private/<uuid>`, 0700, files 0600, random names)
+ *    and bind-mounted over the empty placeholder [SshCommand.PRIVATE_DIR]
+ *    for the ssh invocation alone. A local `shell_execute` is a different
+ *    PRoot invocation without that bind, so it sees an empty directory:
+ *    it cannot read the key during the connection, and [cleanup] deletes
+ *    the whole run directory when the connection ends, so nothing is left
+ *    to read afterwards either. Turning the SSH tools off, deleting or
+ *    forgetting a host also purges leftovers and pooled connections.
+ *  - what stays guest-visible is deliberate: upload/download scratch files
+ *    and, when connection reuse is on (off by default), the ControlMaster
+ *    socket — a local shell could then ask the pooled connection to run a
+ *    command, though it still cannot extract the key. The Git vault's own
+ *    key files in `/root/.ssh` are a separate, pre-existing exposure.
+ *  - a password or key passphrase is never part of a command line, a
+ *    launcher or a log line. Nothing in this file logs.
  */
 object SshRunner {
 
@@ -43,15 +54,18 @@ object SshRunner {
 
     data class Result(val exitCode: Int, val output: String, val durationMs: Long)
 
-    /** Files of one prepared run. [command] is what the sandbox executes. */
+    /**
+     * Files of one prepared run. [command] is what the sandbox executes;
+     * [bindMounts] must ride along with that execution or the launcher path
+     * does not exist in the guest. [runDir] is deleted by [cleanup].
+     */
     class Prepared internal constructor(
         val command: String,
-        internal val launcher: File,
-        internal val secret: File?,
+        internal val runDir: File,
+        val bindMounts: Map<String, String>,
     )
 
     private const val STALE_MS = 2L * 60 * 60 * 1000
-    private const val STALE_SECRET_MS = 10L * 60 * 1000
 
     const val NOT_READY = "Error: the local sandbox is not installed yet, and SSH runs through it. Open a chat once so it is set up, then try again."
 
@@ -63,6 +77,17 @@ object SshRunner {
         if (!rootfs.isInstalled) return null
         return File(rootfs.rootfsDir, SshCommand.SANDBOX_DIR.trimStart('/'))
     }
+
+    /** Empty placeholder the private bind mounts over; null before the rootfs exists. */
+    private fun privatePlaceholder(context: Context): File? {
+        val rootfs = RootfsManager.getInstance(context)
+        if (!rootfs.isInstalled) return null
+        return File(rootfs.rootfsDir, SshCommand.PRIVATE_DIR.trimStart('/'))
+    }
+
+    /** Host-side base of the per-run private directories, outside the rootfs. */
+    private fun privateBase(context: Context): File =
+        File(context.filesDir, "minis-ssh-private")
 
     private fun ownerOnly(file: File, executable: Boolean) {
         file.setReadable(false, false)
@@ -80,15 +105,6 @@ object SshRunner {
         file.writeText(content)
     }
 
-    private fun writeIfChanged(file: File, content: String, executable: Boolean) {
-        val same = try {
-            file.isFile && file.readText() == content
-        } catch (_: Exception) {
-            false
-        }
-        if (same) ownerOnly(file, executable) else writePrivate(file, content, executable)
-    }
-
     private fun ensureDir(dir: File) {
         dir.mkdirs()
         ownerOnly(dir, executable = true)
@@ -100,13 +116,29 @@ object SshRunner {
             val n = f.name
             val age = now - f.lastModified()
             when {
-                n.startsWith("s_") && age > STALE_SECRET_MS -> f.delete()
-                (n.startsWith("r_") || n.startsWith("p_") || n.startsWith("x_")) && age > STALE_MS -> f.delete()
+                // Leftovers of builds that kept secrets in the rootfs
+                // (pre-S-T10): nothing current reads them, delete on sight.
+                n.startsWith("key_") || n.startsWith("s_") || n.startsWith("r_") ||
+                    n.startsWith("p_") || n == "known_hosts" || n == "askpass" -> f.delete()
+                n.startsWith("x_") && age > STALE_MS -> f.delete()
             }
         }
     }
 
+    /** Crash leftovers: run directories a dead process never cleaned up. */
+    private fun sweepPrivate(context: Context) {
+        val now = System.currentTimeMillis()
+        try {
+            privateBase(context).listFiles()?.forEach { f ->
+                if (now - f.lastModified() > STALE_MS) f.deleteRecursively()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     internal fun guest(name: String): String = SshCommand.SANDBOX_DIR + "/" + name
+
+    private fun privateGuest(name: String): String = SshCommand.PRIVATE_DIR + "/" + name
 
     /** A fresh scratch file visible to the sandbox: (host file, guest path). */
     internal fun scratch(context: Context, suffix: String): Pair<File, String>? {
@@ -154,13 +186,35 @@ object SshRunner {
                 "SSH hosts and confirm the fingerprint."
         }
         val dir = sandboxDir(context) ?: return null to NOT_READY
+        val placeholder = privatePlaceholder(context) ?: return null to NOT_READY
+        var runDir: File? = null
         return try {
             ensureDir(dir)
             sweep(dir)
-            // Rewritten only when it differs, so a connection that is starting in
-            // another conversation never reads a half-written file.
-            writeIfChanged(File(dir, "known_hosts"), SshKnownHosts.render(SshKnownHosts.all(context)), executable = false)
-            writeIfChanged(File(dir, "askpass"), SshCommand.ASKPASS_SCRIPT, executable = true)
+            // The bind target must exist in the rootfs or PRoot silently
+            // drops the bind; it stays empty, which is all a local shell
+            // ever sees at PRIVATE_DIR. A planted symlink or file there is
+            // replaced, never followed.
+            if (!placeholder.isDirectory ||
+                placeholder.canonicalPath != placeholder.absolutePath
+            ) {
+                placeholder.delete()
+            }
+            ensureDir(placeholder)
+            val base = privateBase(context)
+            ensureDir(base)
+            sweepPrivate(context)
+            val id = UUID.randomUUID().toString().replace("-", "")
+            val run = File(base, id)
+            ensureDir(run)
+            runDir = run
+            // A fresh copy per run, from the pins as they are now: a guest
+            // process cannot tamper with it between connections.
+            writePrivate(
+                File(run, "known_hosts"),
+                SshKnownHosts.render(SshKnownHosts.all(context)),
+            )
+            writePrivate(File(run, "askpass"), SshCommand.ASKPASS_SCRIPT, executable = true)
             val reuse = mode != SshCommand.Mode.PROBE && SshHostStore.reuseConnections(context)
             if (reuse) ensureDir(File(dir, "cm"))
 
@@ -170,43 +224,41 @@ object SshRunner {
                 if (profile.auth == SshHostProfile.AUTH_KEY) {
                     val key = GitVault.secretFor(context, profile.vaultKeyId)
                     if (key.isEmpty()) {
+                        run.deleteRecursively()
                         return null to "Error: the SSH key chosen for \"${SshHostResolver.displayName(profile)}\" is no longer in the Git vault. Choose a key in Settings > Agent Tools > SSH hosts."
                     }
                     val unix = key.replace("\r\n", "\n").replace('\r', '\n')
                     val body = if (unix.endsWith("\n")) unix else unix + "\n"
-                    val name = "key_" + profile.id
-                    val file = File(dir, name)
-                    val same = try {
-                        file.isFile && file.readText() == body
-                    } catch (_: Exception) {
-                        false
-                    }
-                    if (!same) writePrivate(file, body) else ownerOnly(file, executable = false)
-                    keyGuest = guest(name)
+                    // Random name, deleted with the run directory: the key
+                    // exists on disk only for this connection.
+                    val name = "k_" + UUID.randomUUID().toString().replace("-", "")
+                    writePrivate(File(run, name), body)
+                    keyGuest = privateGuest(name)
                     secretText = GitVault.passphraseFor(context, profile.vaultKeyId)
                 } else {
                     secretText = SshHostStore.passwordFor(context, profile.id)
                     if (secretText.isEmpty()) {
-                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(profile)}\". Enter it in Settings > Agent Tools > SSH hosts."
+                        run.deleteRecursively()
+                        return null to "Error: no password is saved for the SSH host \"${SshHostResolver.displayName(profile)}". Enter it in Settings > Agent Tools > SSH hosts."
                     }
                 }
             }
-            val id = UUID.randomUUID().toString().replace("-", "")
-            var secretFile: File? = null
+            var secretGuest: String? = null
             if (secretText.isNotEmpty()) {
-                secretFile = File(dir, "s_$id")
-                writePrivate(secretFile, secretText)
+                val name = "s_" + UUID.randomUUID().toString().replace("-", "")
+                writePrivate(File(run, name), secretText)
+                secretGuest = privateGuest(name)
             }
-            val launcher = File(dir, "r_$id.sh")
+            val launcherName = "r_$id.sh"
             writePrivate(
-                launcher,
+                File(run, launcherName),
                 SshCommand.launcher(
                     SshCommand.Launch(
                         profile = profile,
                         mode = mode,
                         remoteLine = remoteLine,
                         keyFile = keyGuest,
-                        secretFile = secretFile?.let { guest(it.name) },
+                        secretFile = secretGuest,
                         knownHostsFile = knownHostsGuest,
                         stdinFile = stdinGuest,
                         stdoutFile = stdoutGuest,
@@ -214,8 +266,16 @@ object SshRunner {
                     ),
                 ),
             )
-            Prepared("sh " + guest(launcher.name), launcher, secretFile) to null
+            Prepared(
+                "sh " + privateGuest(launcherName),
+                run,
+                mapOf(SshCommand.PRIVATE_DIR to run.absolutePath),
+            ) to null
         } catch (_: Exception) {
+            try {
+                runDir?.deleteRecursively()
+            } catch (_: Exception) {
+            }
             // No exception text: it could quote a path or a value.
             null to "Error: could not prepare the SSH connection files in the local sandbox."
         }
@@ -241,7 +301,7 @@ object SshRunner {
             "Clear the jump host in Settings > Agent Tools > SSH hosts if the host is reachable directly."
     }
 
-    /** Cascade of a host delete: remove its key copy from the sandbox. */
+    /** Cascade of a host delete: remove any pre-S-T10 key copy from the rootfs. */
     fun deleteKeyFile(context: Context, profileId: String) {
         try {
             val dir = sandboxDir(context) ?: return
@@ -295,26 +355,38 @@ object SshRunner {
         return cleared
     }
 
-    /** Rewrite the sandbox known_hosts projection from the current pins. */
-    fun refreshKnownHostsProjection(context: Context) {
+    /**
+     * Delete pre-S-T10 leftovers from the rootfs (key copies, the shared
+     * known_hosts projection, launchers, secrets). Current runs keep all
+     * of that in a per-run private directory, so this is migration cleanup
+     * called wherever trust or a profile changes.
+     */
+    fun purgeLegacySandboxFiles(context: Context) {
         try {
             val dir = sandboxDir(context) ?: return
-            ensureDir(dir)
-            writeIfChanged(
-                File(dir, "known_hosts"),
-                SshKnownHosts.render(SshKnownHosts.all(context)),
-                executable = false,
-            )
+            if (dir.isDirectory) sweep(dir)
         } catch (_: Exception) {
         }
     }
 
-    /** Remove the launcher and the one-shot secret. Safe to call twice. */
+    /**
+     * The SSH tools were switched off: no key material, secret, launcher
+     * or pooled connection may stay reachable from the local shell.
+     */
+    fun purgeAllPrivate(context: Context) {
+        purgeLegacySandboxFiles(context)
+        try {
+            privateBase(context).listFiles()?.forEach { it.deleteRecursively() }
+        } catch (_: Exception) {
+        }
+        invalidateControlMasters(context, SshHostStore.profiles(context))
+    }
+
+    /** Remove the whole per-run private directory. Safe to call twice. */
     fun cleanup(prepared: Prepared?) {
         if (prepared == null) return
         try {
-            prepared.secret?.delete()
-            prepared.launcher.delete()
+            prepared.runDir.deleteRecursively()
         } catch (_: Exception) {
         }
     }
@@ -324,23 +396,27 @@ object SshRunner {
     private suspend fun exec(
         context: Context,
         session: Session?,
-        command: String,
+        prepared: Prepared,
         timeoutMs: Long,
         lineCallback: ((String) -> Unit)? = null,
     ): Result {
         if (session != null) {
             val r = ExecutionCoordinator.execute(
                 sessionId = session.activeId,
-                command = command,
+                command = prepared.command,
                 timeout = timeoutMs,
                 lineCallback = lineCallback,
                 fsSessionId = session.fsId,
+                extraBindMounts = prepared.bindMounts,
             )
             return Result(r.exitCode, r.output, r.durationMs)
         }
         // Settings has no conversation: the session-less executor.
         PRootKernel.boot(context)
-        val r = ShellExecutor.execute(context, command, timeoutMs)
+        val r = ShellExecutor.execute(
+            context, prepared.command, timeoutMs,
+            extraBindMounts = prepared.bindMounts,
+        )
         return Result(r.exitCode, r.output, r.durationMs)
     }
 
@@ -366,7 +442,7 @@ object SshRunner {
         )
         if (prepared == null) return Result(-1, error ?: NOT_READY, 0)
         return try {
-            exec(context, session, prepared.command, timeoutMs)
+            exec(context, session, prepared, timeoutMs)
         } finally {
             cleanup(prepared)
         }
@@ -390,7 +466,7 @@ object SshRunner {
         )
         if (prepared == null) return Result(-1, error ?: NOT_READY, 0)
         return try {
-            exec(context, session, prepared.command, timeoutMs)
+            exec(context, session, prepared, timeoutMs)
         } finally {
             cleanup(prepared)
         }
@@ -408,17 +484,16 @@ object SshRunner {
      * lands in a throwaway file; nothing is trusted by this call.
      */
     suspend fun probe(context: Context, session: Session?, profile: SshHostProfile): Probe {
-        val dir = sandboxDir(context) ?: return Probe.Failed(SshCommand.Failure.OTHER)
-        ensureDir(dir)
+        if (sandboxDir(context) == null) return Probe.Failed(SshCommand.Failure.OTHER)
         val name = "p_" + UUID.randomUUID().toString().replace("-", "")
-        val candidate = File(dir, name)
         val (prepared, _) = prepare(
             context, profile, SshCommand.Mode.PROBE, "true",
-            knownHostsGuest = guest(name),
+            knownHostsGuest = privateGuest(name),
         )
         if (prepared == null) return Probe.Failed(SshCommand.Failure.OTHER)
         try {
-            val r = exec(context, session, prepared.command, (SshCommand.CONNECT_TIMEOUT_SEC + 15) * 1000L)
+            val r = exec(context, session, prepared, (SshCommand.CONNECT_TIMEOUT_SEC + 15) * 1000L)
+            val candidate = File(prepared.runDir, name)
             val text = try {
                 if (candidate.isFile && candidate.length() < 64_000) candidate.readText() else ""
             } catch (_: Exception) {
@@ -429,10 +504,6 @@ object SshRunner {
             return Probe.Failed(SshCommand.classify(r.exitCode, r.output) ?: SshCommand.Failure.OTHER)
         } finally {
             cleanup(prepared)
-            try {
-                candidate.delete()
-            } catch (_: Exception) {
-            }
         }
     }
 
@@ -475,7 +546,7 @@ object SshRunner {
                 // A pooled connection from before this trust decision must
                 // not be reused for the newly trusted key (S-C5).
                 invalidateControlMasters(context, listOf(profile))
-                refreshKnownHostsProjection(context)
+                purgeLegacySandboxFiles(context)
                 null
             } else {
                 DECLINED_TRUST

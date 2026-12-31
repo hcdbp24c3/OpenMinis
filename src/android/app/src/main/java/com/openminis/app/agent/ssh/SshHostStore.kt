@@ -89,7 +89,7 @@ object SshHostStore {
                 ) {
                     SshKnownHosts.forget(context, prior.host, prior.port)
                 }
-                SshRunner.refreshKnownHostsProjection(context)
+                SshRunner.purgeLegacySandboxFiles(context)
             }
         }
         bump()
@@ -118,7 +118,7 @@ object SshHostStore {
             clearLastTest(context, p.id)
         }
         SshRunner.invalidateControlMasters(context, affected.ifEmpty { listOf(profile) })
-        SshRunner.refreshKnownHostsProjection(context)
+        SshRunner.purgeLegacySandboxFiles(context)
         bump()
         return affected.map { it.name }
     }
@@ -180,7 +180,7 @@ object SshHostStore {
         PermissionRules.clearSessionGrantsForScopePrefix("ssh:$id:")
         SshRunner.invalidateControlMasters(context, listOf(target))
         SshRunner.deleteKeyFile(context, id)
-        SshRunner.refreshKnownHostsProjection(context)
+        SshRunner.purgeLegacySandboxFiles(context)
         deleteJournals(context, id)
         bump()
         return DeleteResult.Deleted(jobsRemoved, jobIds, grantsRemoved)

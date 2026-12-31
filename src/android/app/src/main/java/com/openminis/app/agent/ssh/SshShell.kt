@@ -11,7 +11,8 @@ import org.json.JSONObject
  * local command — streaming lines into the tool card, the timeout, Stop, live
  * and final secret masking, the exit-code suffix. This object only changes WHAT
  * runs: [prepare] turns the model's command into one local command
- * (`sh /root/.minis-ssh/r_<id>.sh`, a launcher that execs ssh), and [finish]
+ * (`sh /root/.minis-ssh-private/r_<id>.sh`, a launcher that execs ssh),
+ * and [finish]
  * cleans up and explains a connection failure.
  *
  * What still applies, and where:
@@ -44,6 +45,8 @@ object SshShell {
         val refusal: String?,
         /** The sandbox command to run instead of the model's command. */
         val localCommand: String,
+        /** Per-invocation binds the execution must carry (audit S-T10). */
+        val bindMounts: Map<String, String> = emptyMap(),
         internal val profile: SshHostProfile?,
         internal val run: SshRunner.Prepared?,
         internal val sessionId: String,
@@ -112,6 +115,7 @@ object SshShell {
         return Prepared(
             refusal = null,
             localCommand = run.command,
+            bindMounts = run.bindMounts,
             profile = profile,
             run = run,
             sessionId = fsSessionId,

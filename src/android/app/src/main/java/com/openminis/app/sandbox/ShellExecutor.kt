@@ -44,11 +44,13 @@ object ShellExecutor {
         command: String,
         timeout: Long = DEFAULT_TIMEOUT_MS,
         environment: Map<String, String> = emptyMap(),
-        lineCallback: ((String) -> Unit)? = null
+        lineCallback: ((String) -> Unit)? = null,
+        /** Per-invocation PRoot binds (linux -> host); see PRootKernel.buildProotCommand. */
+        extraBindMounts: Map<String, String> = emptyMap(),
     ): ShellResult = withContext(Dispatchers.IO) {
         check(PRootKernel.isBooted) { "PRootKernel must be booted before executing commands" }
 
-        val first = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = false)
+        val first = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = false, extraBindMounts = extraBindMounts)
         // [FIX-261030-14] Pick up proot's seccomp evidence lines for the log.
         ProotSeccompDiag.collect()
 
@@ -74,7 +76,7 @@ object ShellExecutor {
         // The retry deliberately reuses the caller's lineCallback: the first
         // attempt produced no output (that is a precondition of retrying), so
         // there is nothing to duplicate.
-        val retried = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = true)
+        val retried = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = true, extraBindMounts = extraBindMounts)
         if (retried.exitCode == 0) {
             com.openminis.app.logging.AppLogger.warning(
                 TAG,
@@ -99,8 +101,9 @@ object ShellExecutor {
         environment: Map<String, String>,
         lineCallback: ((String) -> Unit)?,
         noSeccomp: Boolean,
+        extraBindMounts: Map<String, String> = emptyMap(),
     ): ShellResult = withContext(Dispatchers.IO) {
-        val prootCommand = PRootKernel.buildProotCommand(command)
+        val prootCommand = PRootKernel.buildProotCommand(command, extraBindMounts)
 
         Log.d(TAG, "Executing: $command")
 

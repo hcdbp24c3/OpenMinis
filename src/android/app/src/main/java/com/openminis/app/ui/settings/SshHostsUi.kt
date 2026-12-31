@@ -314,6 +314,9 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 onCheckedChange = {
                                     sshTools = it
                                     AgentToolSwitch.SSH.setEnabled(context, it)
+                                    // Off means off: no key material or pooled
+                                    // connection stays reachable (S-T10).
+                                    if (!it) SshRunner.purgeAllPrivate(context)
                                 },
                                 showDivider = false,
                             )
@@ -374,7 +377,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                     } else {
                         SshKnownHosts.pin(context, fresh.host, fresh.port, key)
                         SshRunner.invalidateControlMasters(context, listOf(fresh))
-                        SshRunner.refreshKnownHostsProjection(context)
+                        SshRunner.purgeLegacySandboxFiles(context)
                         runTest(fresh)
                     }
                 }) { Text("Trust") }
@@ -790,7 +793,7 @@ private fun SshHostEditor(
                     "No SSH key in the Git vault yet. Add or generate one in Settings › Git vault, put its public key in " +
                         "the server's ~/.ssh/authorized_keys, then come back."
                 } else {
-                    "The private key stays in the vault and is copied into the sandbox (owner-only) for connections, like the vault's git keys."
+                    "The private key stays in the vault. For a connection it is copied to a private folder only that SSH process can see, and deleted when the connection ends."
                 },
             ) {
                 if (keys.isEmpty()) SettingsRow(title = "No keys", showDivider = false)
