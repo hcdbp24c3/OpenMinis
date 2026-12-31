@@ -312,7 +312,6 @@ object SshRunner {
             cleanup(prepared)
         }
     }
-    }
 
     // ------------------------------------------------------------ host keys
 

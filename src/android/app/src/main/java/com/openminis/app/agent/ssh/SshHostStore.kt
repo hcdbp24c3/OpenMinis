@@ -120,7 +120,7 @@ object SshHostStore {
         return DeleteResult.Deleted(jobsRemoved)
     }
 
-    /** Undo journals of every conversation on this host (cacheDir/file_journal_ssh/*__id). */
+    /** Undo journals of every conversation on this host (cacheDir/file_journal_ssh, suffix __id). */
     private fun deleteJournals(context: Context, profileId: String) {
         try {
             val root = File(context.cacheDir, "file_journal_ssh")
