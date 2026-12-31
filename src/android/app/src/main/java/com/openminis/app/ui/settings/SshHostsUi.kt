@@ -46,6 +46,7 @@ import com.openminis.app.agent.ssh.SshJobs
 import com.openminis.app.agent.ssh.SshKnownHosts
 import com.openminis.app.agent.ssh.SshProfileRules
 import com.openminis.app.agent.ssh.SshRunner
+import com.openminis.app.agent.ssh.SshTestAll
 import com.openminis.app.tools.AgentToolSwitch
 import com.openminis.app.ui.components.DialogTextField
 import java.util.UUID
@@ -95,7 +96,9 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
 
     // null = the list; otherwise the profile being added or edited.
     var editing by remember { mutableStateOf<SshHostProfile?>(null) }
-    var testing by remember { mutableStateOf<String?>(null) }
+    var testingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // (done, total) while Test all runs; null otherwise.
+    var testAllProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var results by remember { mutableStateOf<Map<String, TestLine>>(emptyMap()) }
     var trust by remember { mutableStateOf<Pair<SshHostProfile, SshKnownHosts.HostKey>?>(null) }
     var confirmDelete by remember { mutableStateOf<SshHostProfile?>(null) }
@@ -107,8 +110,8 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
     var sshTools by remember { mutableStateOf(AgentToolSwitch.SSH.isEnabled(context)) }
 
     fun runTest(profile: SshHostProfile) {
-        if (testing != null) return
-        testing = profile.id
+        if (testingIds.isNotEmpty()) return
+        testingIds = setOf(profile.id)
         results = results - profile.id
         scope.launch {
             val outcome = try {
@@ -118,7 +121,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
             } catch (_: Exception) {
                 SshRunner.TestOutcome.Failed("The test could not be run.")
             }
-            testing = null
+            testingIds = emptySet()
             when (outcome) {
                 is SshRunner.TestOutcome.Ok ->
                     results = results + (profile.id to TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true))
@@ -128,33 +131,52 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         }
     }
 
-    // Test every host in turn. An untrusted host is reported, never silently
-    // trusted: trusting stays the one-host Test + fingerprint dialog.
+    // Test every host, a few at a time with a total budget (S-T12). An
+    // untrusted host is reported, never silently trusted: trusting stays
+    // the one-host Test + fingerprint dialog.
     fun runTestAll() {
-        if (testing != null) return
+        if (testingIds.isNotEmpty()) return
         val queue = profiles
         if (queue.isEmpty()) return
-        testing = queue.first().id
+        results = results - queue.map { it.id }.toSet()
+        testAllProgress = 0 to queue.size
         scope.launch {
-            for (profile in queue) {
-                testing = profile.id
-                results = results - profile.id
-                val outcome = try {
-                    withContext(Dispatchers.IO) { SshRunner.test(context, profile) }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    SshRunner.TestOutcome.Failed("The test could not be run.")
+            var done = 0
+            try {
+                SshTestAll.run(
+                    items = queue,
+                    onDone = { profile, outcome ->
+                        testingIds = testingIds - profile.id
+                        done++
+                        testAllProgress = done to queue.size
+                        results = results + (profile.id to when (outcome) {
+                            null -> TestLine(
+                                "Not tested: Test all reached its " +
+                                    "${SshTestAll.DEADLINE_MS / 60_000}-minute budget before this host started. " +
+                                    "Test it on its own.",
+                                false,
+                            )
+                            is SshRunner.TestOutcome.Ok ->
+                                TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true)
+                            is SshRunner.TestOutcome.NeedsTrust ->
+                                TestLine("Host key not trusted yet. Use Test connection on this host to see and trust its fingerprint.", false)
+                            is SshRunner.TestOutcome.Failed -> TestLine(outcome.message, false)
+                        })
+                    },
+                ) { profile ->
+                    testingIds = testingIds + profile.id
+                    try {
+                        withContext(Dispatchers.IO) { SshRunner.test(context, profile) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        SshRunner.TestOutcome.Failed("The test could not be run.")
+                    }
                 }
-                results = results + (profile.id to when (outcome) {
-                    is SshRunner.TestOutcome.Ok ->
-                        TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true)
-                    is SshRunner.TestOutcome.NeedsTrust ->
-                        TestLine("Host key not trusted yet. Use Test connection on this host to see and trust its fingerprint.", false)
-                    is SshRunner.TestOutcome.Failed -> TestLine(outcome.message, false)
-                })
+            } finally {
+                testingIds = emptySet()
+                testAllProgress = null
             }
-            testing = null
         }
     }
 
@@ -182,7 +204,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             onClick = {
                                 editing = SshHostProfile(id = UUID.randomUUID().toString(), name = "", host = "", user = "")
                             },
-                            enabled = testing == null && deleting == null,
+                            enabled = testingIds.isEmpty() && deleting == null,
                         ) { Text("Add") }
                         TextButton(onClick = onDismiss) { Text("Done") }
                     }
@@ -215,7 +237,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             SettingsSection(
                                 header = profile.name,
                                 footer = when {
-                                    testing == profile.id -> "Testing…"
+                                    profile.id in testingIds -> "Testing…"
                                     line != null -> line.text
                                     pinned.isEmpty() -> "Host key not trusted yet. Test the connection to see and trust its fingerprint."
                                     else -> "Host key: " + pinned.joinToString(", ") {
@@ -238,7 +260,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                     // Locked while a Test runs: editing or
                                     // deleting from a stale snapshot is how
                                     // trust lands on the wrong endpoint.
-                                    onClick = if (testing == null && deleting == null) {
+                                    onClick = if (testingIds.isEmpty() && deleting == null) {
                                         ({ editing = profile })
                                     } else {
                                         null
@@ -246,14 +268,14 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 )
                                 SettingsRow(
                                     title = "Test connection",
-                                    onClick = if (testing == null) ({ runTest(profile) }) else null,
+                                    onClick = if (testingIds.isEmpty()) ({ runTest(profile) }) else null,
                                     showChevron = false,
                                     titleColor = MaterialTheme.colorScheme.primary,
                                 )
                                 if (pinned.isNotEmpty()) {
                                     SettingsRow(
                                         title = "Forget host key",
-                                        onClick = if (testing == null && deleting == null) {
+                                        onClick = if (testingIds.isEmpty() && deleting == null) {
                                             ({ confirmForget = profile })
                                         } else {
                                             null
@@ -263,7 +285,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 }
                                 SettingsRow(
                                     title = if (deleting == profile.id) "Deleting…" else "Delete",
-                                    onClick = if (testing == null && deleting == null) {
+                                    onClick = if (testingIds.isEmpty() && deleting == null) {
                                         ({ confirmDelete = profile })
                                     } else {
                                         null
@@ -281,15 +303,22 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                         ) {
                             if (profiles.isNotEmpty()) {
                                 SettingsRow(
-                                    title = if (testing == null) "Test all hosts" else "Testing…",
-                                    onClick = if (testing == null) ({ runTestAll() }) else null,
+                                    title = testAllProgress?.let { "Testing… ${it.first}/${it.second}" }
+                                        ?: if (testingIds.isEmpty()) "Test all hosts" else "Testing…",
+                                    subtitle = if (testAllProgress != null) {
+                                        "Up to ${SshTestAll.CONCURRENCY} hosts at a time; no new test starts after " +
+                                            "${SshTestAll.DEADLINE_MS / 60_000} minutes."
+                                    } else {
+                                        null
+                                    },
+                                    onClick = if (testingIds.isEmpty()) ({ runTestAll() }) else null,
                                     showChevron = false,
                                     titleColor = MaterialTheme.colorScheme.primary,
                                 )
                             }
                             SettingsRow(
                                 title = "Import hosts…",
-                                onClick = if (testing == null && deleting == null) {
+                                onClick = if (testingIds.isEmpty() && deleting == null) {
                                     ({ showImport = true })
                                 } else {
                                     null
@@ -298,7 +327,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             )
                             SettingsRow(
                                 title = "Export hosts JSON…",
-                                onClick = if (profiles.isEmpty() || testing != null || deleting != null) null else ({ showExport = true }),
+                                onClick = if (profiles.isEmpty() || testingIds.isNotEmpty() || deleting != null) null else ({ showExport = true }),
                                 showChevron = false,
                                 showDivider = false,
                             )

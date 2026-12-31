@@ -67,6 +67,14 @@ object SshRunner {
 
     private const val STALE_MS = 2L * 60 * 60 * 1000
 
+    /**
+     * Flood cap for one SSH run (S-T12): the model only ever reads
+     * 65 536 chars, so a command printing past this is stopped instead
+     * of streaming over the network until its timeout. File transfer
+     * redirects to a scratch file and is not affected.
+     */
+    const val OUTPUT_LIMIT_CHARS = 1_000_000L
+
     const val NOT_READY = "Error: the local sandbox is not installed yet, and SSH runs through it. Open a chat once so it is set up, then try again."
 
     // ---------------------------------------------------------------- files
@@ -408,6 +416,7 @@ object SshRunner {
                 lineCallback = lineCallback,
                 fsSessionId = session.fsId,
                 extraBindMounts = prepared.bindMounts,
+                outputLimitChars = OUTPUT_LIMIT_CHARS,
             )
             return Result(r.exitCode, r.output, r.durationMs)
         }
@@ -416,6 +425,7 @@ object SshRunner {
         val r = ShellExecutor.execute(
             context, prepared.command, timeoutMs,
             extraBindMounts = prepared.bindMounts,
+            outputLimitChars = OUTPUT_LIMIT_CHARS,
         )
         return Result(r.exitCode, r.output, r.durationMs)
     }
