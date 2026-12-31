@@ -9587,6 +9587,9 @@ class ChatViewModel(
         // newly cleared chat doesn't briefly flash a stale tool's sheet
         // before the existence-guard catches up.
         _selectedToolDetailId.value = null
+        // [T-coding-m10-todo] The task list belonged to the conversation that
+        // was just wiped.
+        if (helperConfig == null) com.openminis.app.tools.TodoStore.remove(context, sid)
         // [T-clear-chat-reset-status] Every conversation-scoped status
         // resets NOW, not on the next message. The context ring/usage line
         // derive from _lastTurnContextTokens, which clearChat never zeroed:
@@ -9612,9 +9615,6 @@ class ChatViewModel(
             com.openminis.app.agent.ShadowGit.forget(sid)
             SessionActivityTracker.setInactive(sid)
         }
-        // [T-coding-m10-todo] The task list belonged to the conversation that
-        // was just wiped.
-        if (helperConfig == null) com.openminis.app.tools.TodoStore.remove(context, sid)
         // Drop any browser tabs the agent spawned for this session, and
         // delete the persisted tab snapshot so a future open starts clean.
         // iOS calls BrowserTabPool.deletePersistedData(for:) +

@@ -310,8 +310,9 @@ class SshUpgradeTest {
         assertTrue(kill.contains("/proc/\$PID/cmdline"))
         assertTrue(kill.contains("ID=job-abcdef012345"))
         assertTrue(kill.contains("\$ID/run.sh"))
-        assertTrue(kill.contains("kill -KILL"))
-        assertTrue(SshJobs.killScript("job-abcdef012345", "HUP; rm -rf /").contains("kill -TERM"))
+        assertTrue(kill.contains("kill -KILL \"\$_p\""))
+        assertTrue(SshJobs.killScript("job-abcdef012345", "HUP; rm -rf /").contains("kill -TERM \"\$_p\""))
+        assertFalse(SshJobs.killScript("job-abcdef012345", "HUP; rm -rf /").contains("rm -rf"))
         assertEquals("killed", SshJobs.parseKillState("state=killed pid=5 signal=TERM"))
         assertTrue(SshJobs.removeScript("job-abcdef012345").contains("case"))
     }
