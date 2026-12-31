@@ -602,8 +602,10 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         var text by remember { mutableStateOf("") }
         var plan by remember { mutableStateOf<SshConfigImport.Plan?>(null) }
         var applied by remember { mutableStateOf<String?>(null) }
+        var importBusy by remember { mutableStateOf(false) }
+        val sizeError = SshConfigImport.importSizeError(text)
         AlertDialog(
-            onDismissRequest = { showImport = false },
+            onDismissRequest = { if (!importBusy) showImport = false },
             title = { Text("Import hosts") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -622,6 +624,10 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                         maxLines = 10,
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     )
+                    sizeError?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                    }
                     plan?.let { p ->
                         Spacer(Modifier.height(8.dp))
                         Text(
@@ -636,12 +642,28 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            p.changes.forEach { change ->
+                            val (shownChanges, moreChanges) = SshConfigImport.previewLines(p.changes)
+                            shownChanges.forEach { change ->
                                 Text("• $change", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                             }
+                            if (moreChanges > 0) {
+                                Text(
+                                    stringResource(R.string.ssh_import_and_more, moreChanges),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
                         }
-                        p.warnings.forEach { warning ->
+                        val (shownWarnings, moreWarnings) = SshConfigImport.previewLines(p.warnings)
+                        shownWarnings.forEach { warning ->
                             Text("• $warning", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        if (moreWarnings > 0) {
+                            Text(
+                                stringResource(R.string.ssh_import_and_more, moreWarnings),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
                         }
                         // A new endpoint that another profile already
                         // pinned stays trusted: say so before Import.
@@ -674,44 +696,68 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                 if (current == null) {
                     TextButton(
                         onClick = {
-                            val parsed = SshConfigImport.parseAnyDetailed(text)
-                            plan = SshConfigImport.planImport(
-                                existing = SshHostStore.profiles(context),
-                                entries = parsed.entries,
-                                vaultKeyIds = SshHostStore.vaultKeys(context).map { it.id }.toSet(),
-                                newId = { UUID.randomUUID().toString() },
-                                parseWarnings = parsed.warnings,
-                            )
+                            // Parse and plan off the UI thread (S-N5): a
+                            // large paste must not freeze the dialog.
+                            importBusy = true
+                            val pasted = text
+                            scope.launch {
+                                plan = withContext(Dispatchers.IO) {
+                                    val parsed = SshConfigImport.parseAnyDetailed(pasted)
+                                    SshConfigImport.planImport(
+                                        existing = SshHostStore.profiles(context),
+                                        entries = parsed.entries,
+                                        vaultKeyIds = SshHostStore.vaultKeys(context).map { it.id }.toSet(),
+                                        newId = { UUID.randomUUID().toString() },
+                                        parseWarnings = parsed.warnings,
+                                    )
+                                }
+                                importBusy = false
+                            }
                         },
-                        enabled = text.isNotBlank(),
-                    ) { Text("Preview") }
+                        enabled = text.isNotBlank() && sizeError == null && !importBusy,
+                    ) { Text(if (importBusy) "Checking…" else "Preview") }
                 } else {
                     TextButton(
                         onClick = {
-                            var saved = 0
-                            val failed = ArrayList<String>()
-                            for (profile in current.saves) {
-                                if (SshHostStore.save(context, profile)) {
-                                    saved++
-                                } else {
-                                    failed.add(profile.name)
+                            importBusy = true
+                            scope.launch {
+                                val (saved, failed) = withContext(Dispatchers.IO) {
+                                    var savedCount = 0
+                                    val failures = ArrayList<String>()
+                                    for (profile in current.saves) {
+                                        // Name and reason per failure (S-N6),
+                                        // never a bare count.
+                                        val error = SshHostStore.saveError(context, profile)
+                                        when {
+                                            error != null ->
+                                                failures.add("\"${profile.name}\": $error")
+                                            SshHostStore.save(context, profile) -> savedCount++
+                                            else ->
+                                                failures.add("\"${profile.name}\": could not be saved")
+                                        }
+                                    }
+                                    savedCount to failures
                                 }
+                                applied = "Imported $saved host(s). Test each one to trust its host key before use." +
+                                    if (failed.isEmpty()) {
+                                        ""
+                                    } else {
+                                        val (shown, more) = SshConfigImport.previewLines(failed, cap = 10)
+                                        " Could not save: " + shown.joinToString("; ") +
+                                            if (more > 0) "; and $more more." else "."
+                                    }
+                                plan = null
+                                text = ""
+                                importBusy = false
                             }
-                            applied = "Imported $saved host(s). Test each one to trust its host key before use." +
-                                if (failed.isEmpty()) {
-                                    ""
-                                } else {
-                                    " Could not save: " + failed.joinToString(", ") { "\"" + it + "\"" } +
-                                        " (name conflict or the host limit)."
-                                }
-                            plan = null
-                            text = ""
                         },
-                        enabled = current.saves.isNotEmpty(),
-                    ) { Text("Import") }
+                        enabled = current.saves.isNotEmpty() && !importBusy,
+                    ) { Text(if (importBusy) "Importing…" else "Import") }
                 }
             },
-            dismissButton = { TextButton(onClick = { showImport = false }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = { showImport = false }, enabled = !importBusy) { Text("Cancel") }
+            },
         )
     }
 }
