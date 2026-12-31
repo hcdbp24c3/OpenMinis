@@ -128,6 +128,7 @@ object SshRunner {
         knownHostsGuest: String = SshCommand.KNOWN_HOSTS_FILE,
     ): Pair<Prepared?, String?> {
         if (!SshProfileRules.isValid(profile)) return null to "Error: the SSH host \"${profile.name}\" is not configured correctly. Fix it in Settings > Agent Tools > SSH hosts."
+        jumpRefusal(context, profile)?.let { return null to it }
         val dir = sandboxDir(context) ?: return null to NOT_READY
         return try {
             ensureDir(dir)
@@ -196,6 +197,35 @@ object SshRunner {
         }
     }
 
+    /**
+     * Why [profile] cannot connect because of its jump host, or null for a
+     * direct host. Connecting THROUGH a jump host is not wired yet (it needs
+     * a generated OpenSSH config with per-hop auth and trust, as dsh-ssh
+     * does); until then a profile with a jump host refuses here, in the one
+     * place every transport passes through, instead of silently connecting
+     * directly to a host that was only ever meant to be reached via the hop.
+     */
+    fun jumpRefusal(context: Context, profile: SshHostProfile): String? {
+        if (profile.jumpHostId.isEmpty()) return null
+        val hosts = SshHostStore.profiles(context)
+        val chain = SshHostResolver.jumpChain(hosts, profile)
+        if (chain is SshHostResolver.Chain.Bad) return "Error: " + chain.message
+        val via = (chain as SshHostResolver.Chain.Ok).hops.dropLast(1)
+            .joinToString(" then ") { "\"${it.name}\"" }
+        return "Error: \"${profile.name}\" is configured to connect through the jump host $via, " +
+            "which this app cannot do yet, so nothing was sent — it will not connect directly instead. " +
+            "Clear the jump host in Settings > Agent Tools > SSH hosts if the host is reachable directly."
+    }
+
+    /** Cascade of a host delete: remove its key copy from the sandbox. */
+    fun deleteKeyFile(context: Context, profileId: String) {
+        try {
+            val dir = sandboxDir(context) ?: return
+            File(dir, "key_" + profileId).delete()
+        } catch (_: Exception) {
+        }
+    }
+
     /** Remove the launcher and the one-shot secret. Safe to call twice. */
     fun cleanup(prepared: Prepared?) {
         if (prepared == null) return
@@ -257,6 +287,31 @@ object SshRunner {
         } finally {
             cleanup(prepared)
         }
+    }
+
+    /**
+     * Run [script] with a pseudo-terminal ([SshCommand.Mode.TTY]), like a
+     * remote `shell_execute`: killing the local ssh (Stop, timeout) hangs up
+     * the remote command instead of leaving it running unwatched.
+     */
+    internal suspend fun runTty(
+        context: Context,
+        session: Session?,
+        profile: SshHostProfile,
+        script: String,
+        timeoutMs: Long,
+    ): Result {
+        SshCommand.scriptError(script)?.let { return Result(-1, it, 0) }
+        val (prepared, error) = prepare(
+            context, profile, SshCommand.Mode.TTY, SshCommand.remoteLine(script),
+        )
+        if (prepared == null) return Result(-1, error ?: NOT_READY, 0)
+        return try {
+            exec(context, session, prepared.command, timeoutMs)
+        } finally {
+            cleanup(prepared)
+        }
+    }
     }
 
     // ------------------------------------------------------------ host keys
@@ -322,6 +377,7 @@ object SshRunner {
      * answer for a first connection.
      */
     suspend fun ensureTrusted(context: Context, session: Session?, profile: SshHostProfile, isSubAgent: Boolean): String? {
+        jumpRefusal(context, profile)?.let { return it }
         if (SshKnownHosts.isPinned(context, profile.host, profile.port)) return null
         if (isSubAgent) {
             return "Error: this call was NOT run. " + SshCommand.describe(SshCommand.Failure.HOST_KEY_UNKNOWN, profile.name)
@@ -368,7 +424,22 @@ object SshRunner {
      * command. The latency is the whole round trip including the handshake.
      */
     suspend fun test(context: Context, profile: SshHostProfile): TestOutcome {
+        val outcome = testOnce(context, profile)
+        // Persist the health snapshot for the host list (never for a
+        // needs-trust outcome: nothing was tested yet).
+        when (outcome) {
+            is TestOutcome.Ok -> SshHostStore.recordTest(context, profile.id, ok = true, outcome.millis, outcome.system)
+            is TestOutcome.Failed -> SshHostStore.recordTest(context, profile.id, ok = false, 0L, "")
+            is TestOutcome.NeedsTrust -> Unit
+        }
+        return outcome
+    }
+
+    private suspend fun testOnce(context: Context, profile: SshHostProfile): TestOutcome {
         if (sandboxDir(context) == null) return TestOutcome.Failed(NOT_READY.removePrefix("Error: ").replaceFirstChar { it.uppercase() })
+        jumpRefusal(context, profile)?.let {
+            return TestOutcome.Failed(it.removePrefix("Error: ").replaceFirstChar { c -> c.uppercase() })
+        }
         if (!SshKnownHosts.isPinned(context, profile.host, profile.port)) {
             return when (val p = probe(context, null, profile)) {
                 is Probe.Key -> TestOutcome.NeedsTrust(p.key)

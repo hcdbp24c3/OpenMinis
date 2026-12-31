@@ -74,6 +74,12 @@ object AgentTools {
         // as user_ask): the entry dialog needs a user who can answer, and a
         // sub agent must go through its parent.
         vaultEnabled: Boolean = false,
+        // ssh_hosts / ssh_exec / ssh_job_*: offload to a saved SSH host.
+        // False here so every other caller is unchanged; the chat passes
+        // switch-on AND at least one host configured. A sub agent keeps them
+        // (it already inherits the parent's SSH environment for shell_execute;
+        // the trust gate refuses an unpinned host without prompting).
+        sshEnabled: Boolean = false,
     ): List<AgentToolDefinition> = buildList {
         add(shellExecuteDefinition())
         add(FileReadTool.definition())
@@ -137,6 +143,7 @@ object AgentTools {
             add(VaultTools.listDefinition())
             add(VaultTools.requestDefinition())
         }
+        if (sshEnabled) addAll(com.openminis.app.agent.ssh.SshAgentTools.definitions())
         if (userAskExposed && !isHelper) add(com.openminis.app.agent.userask.UserAskPromptText.definition())
     }
 

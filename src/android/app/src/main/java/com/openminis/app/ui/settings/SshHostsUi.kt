@@ -27,7 +27,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -36,11 +38,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.openminis.app.agent.ssh.SshConfigImport
 import com.openminis.app.agent.ssh.SshHostProfile
+import com.openminis.app.agent.ssh.SshHostResolver
 import com.openminis.app.agent.ssh.SshHostStore
 import com.openminis.app.agent.ssh.SshKnownHosts
 import com.openminis.app.agent.ssh.SshProfileRules
 import com.openminis.app.agent.ssh.SshRunner
+import com.openminis.app.tools.AgentToolSwitch
 import com.openminis.app.ui.components.DialogTextField
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +99,9 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
     var trust by remember { mutableStateOf<Pair<SshHostProfile, SshKnownHosts.HostKey>?>(null) }
     var confirmDelete by remember { mutableStateOf<SshHostProfile?>(null) }
     var confirmForget by remember { mutableStateOf<SshHostProfile?>(null) }
+    var showImport by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
+    var sshTools by remember { mutableStateOf(AgentToolSwitch.SSH.isEnabled(context)) }
 
     fun runTest(profile: SshHostProfile) {
         if (testing != null) return
@@ -114,6 +122,36 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                 is SshRunner.TestOutcome.NeedsTrust -> trust = profile to outcome.key
                 is SshRunner.TestOutcome.Failed -> results = results + (profile.id to TestLine(outcome.message, false))
             }
+        }
+    }
+
+    // Test every host in turn. An untrusted host is reported, never silently
+    // trusted: trusting stays the one-host Test + fingerprint dialog.
+    fun runTestAll() {
+        if (testing != null) return
+        val queue = profiles
+        if (queue.isEmpty()) return
+        testing = queue.first().id
+        scope.launch {
+            for (profile in queue) {
+                testing = profile.id
+                results = results - profile.id
+                val outcome = try {
+                    withContext(Dispatchers.IO) { SshRunner.test(context, profile) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    SshRunner.TestOutcome.Failed("The test could not be run.")
+                }
+                results = results + (profile.id to when (outcome) {
+                    is SshRunner.TestOutcome.Ok ->
+                        TestLine("Connected in ${outcome.millis} ms · ${outcome.system.ifEmpty { "unknown system" }}", true)
+                    is SshRunner.TestOutcome.NeedsTrust ->
+                        TestLine("Host key not trusted yet. Use Test connection on this host to see and trust its fingerprint.", false)
+                    is SshRunner.TestOutcome.Failed -> TestLine(outcome.message, false)
+                })
+            }
+            testing = null
         }
     }
 
@@ -165,6 +203,8 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             val pinned = remember(pinsVersion, profile.host, profile.port) {
                                 SshKnownHosts.pinned(context, profile.host, profile.port)
                             }
+                            val lastTest = remember(version, profile.id) { SshHostStore.lastTest(context, profile.id) }
+                            val jumpName = profiles.firstOrNull { it.id == profile.jumpHostId }?.name
                             val line = results[profile.id]
                             SettingsSection(
                                 header = profile.name,
@@ -174,13 +214,20 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                     pinned.isEmpty() -> "Host key not trusted yet. Test the connection to see and trust its fingerprint."
                                     else -> "Host key: " + pinned.joinToString(", ") {
                                         SshKnownHosts.typeLabel(it.type) + " " + SshKnownHosts.fingerprint(it)
-                                    }
+                                    } + (lastTest?.let {
+                                        "\nLast test: " + if (it.ok) {
+                                            "connected in ${it.millis} ms" + if (it.system.isEmpty()) "" else " · ${it.system}"
+                                        } else {
+                                            "failed"
+                                        }
+                                    } ?: "")
                                 },
                             ) {
                                 SettingsRow(
                                     title = SshProfileRules.address(profile),
                                     subtitle = (if (profile.auth == SshHostProfile.AUTH_KEY) "SSH key" else "Password") +
-                                        (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir),
+                                        (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir) +
+                                        (if (jumpName == null) "" else " · via \"$jumpName\""),
                                     onClick = { editing = profile },
                                 )
                                 SettingsRow(
@@ -204,6 +251,46 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                                     titleColor = MaterialTheme.colorScheme.error,
                                 )
                             }
+                        }
+                        SettingsSection(
+                            footer = "Import pastes an OpenSSH client config (Host entries; only HostName, Port, User, " +
+                                "IdentityFile name and ProxyJump are read, never a secret) or an exported hosts JSON. " +
+                                "Export contains no password and no key material.",
+                        ) {
+                            if (profiles.isNotEmpty()) {
+                                SettingsRow(
+                                    title = if (testing == null) "Test all hosts" else "Testing…",
+                                    onClick = if (testing == null) ({ runTestAll() }) else null,
+                                    showChevron = false,
+                                    titleColor = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            SettingsRow(
+                                title = "Import hosts…",
+                                onClick = { showImport = true },
+                                showChevron = false,
+                            )
+                            SettingsRow(
+                                title = "Export hosts JSON…",
+                                onClick = if (profiles.isEmpty()) null else ({ showExport = true }),
+                                showChevron = false,
+                                showDivider = false,
+                            )
+                        }
+                        SettingsSection(
+                            footer = "Lets the agent list these hosts, run short commands on them (ssh_exec) and " +
+                                "offload long jobs that keep running on the host (ssh_job_start). Hosts whose key is " +
+                                "not trusted yet are refused until you Test them here.",
+                        ) {
+                            SettingsSwitchRow(
+                                title = "SSH tools for the agent",
+                                checked = sshTools,
+                                onCheckedChange = {
+                                    sshTools = it
+                                    AgentToolSwitch.SSH.setEnabled(context, it)
+                                },
+                                showDivider = false,
+                            )
                         }
                         SettingsSection(
                             footer = "Keeps one connection per host open for ten minutes so each command starts faster. " +
@@ -280,21 +367,144 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
     }
 
     confirmDelete?.let { profile ->
+        val dependents = SshHostResolver.dependents(profiles, profile.id).map { it.name }
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Delete \"${profile.name}\"?") },
-            text = { Text("Conversations that use this host go back to the local sandbox. Its saved password is removed; the Git vault key is kept.") },
+            text = {
+                Text(
+                    if (dependents.isNotEmpty()) {
+                        "This host is the jump host of " + dependents.joinToString(", ") { "\"$it\"" } +
+                            ". Change their jump host first, then delete it."
+                    } else {
+                        "Conversations that use this host go back to the local sandbox. Its saved password, " +
+                            "trusted host key, detached-job records and undo history are removed; the Git vault " +
+                            "key is kept and files on the host are not touched. A job still running there keeps " +
+                            "running — only its record goes."
+                    },
+                )
+            },
             confirmButton = {
-                TextButton(onClick = {
-                    SshHostStore.delete(context, profile.id)
-                    // The pin goes too unless another profile uses the same address.
-                    if (SshHostStore.profiles(context).none { it.host == profile.host && it.port == profile.port }) {
-                        SshKnownHosts.forget(context, profile.host, profile.port)
-                    }
-                    confirmDelete = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                if (dependents.isEmpty()) {
+                    TextButton(onClick = {
+                        SshHostStore.delete(context, profile.id)
+                        results = results - profile.id
+                        confirmDelete = null
+                    }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showExport) {
+        val clipboard = LocalClipboardManager.current
+        val json = remember(profiles) { SshConfigImport.exportJson(profiles) }
+        var copied by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showExport = false },
+            title = { Text("Export hosts JSON") },
+            text = {
+                Column {
+                    Text(
+                        "Host definitions only: no password, no key material. Importing this on another phone " +
+                            "asks you to finish each login there.",
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    DialogTextField(
+                        value = json,
+                        onValueChange = {},
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        readOnly = true,
+                        maxLines = 12,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(json))
+                    copied = true
+                }) { Text(if (copied) "Copied" else "Copy") }
+            },
+            dismissButton = { TextButton(onClick = { showExport = false }) { Text("Done") } },
+        )
+    }
+
+    if (showImport) {
+        var text by remember { mutableStateOf("") }
+        var plan by remember { mutableStateOf<SshConfigImport.Plan?>(null) }
+        var applied by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showImport = false },
+            title = { Text("Import hosts") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Paste an OpenSSH client config (~/.ssh/config) or an exported hosts JSON. " +
+                            "Hosts merge by name; an existing host keeps its saved login. Nothing secret is imported.",
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    DialogTextField(
+                        value = text,
+                        onValueChange = { text = it; plan = null; applied = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "Host my-server\n  HostName example.com\n  User deploy",
+                        singleLine = false,
+                        maxLines = 10,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    )
+                    plan?.let { p ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Will create ${p.created} host(s) and update ${p.updated}.",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        p.warnings.forEach { warning ->
+                            Text("• $warning", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                    applied?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                val current = plan
+                if (current == null) {
+                    TextButton(
+                        onClick = {
+                            val entries = SshConfigImport.parseAny(text)
+                            plan = SshConfigImport.planImport(
+                                existing = SshHostStore.profiles(context),
+                                entries = entries,
+                                vaultKeyIds = SshHostStore.vaultKeys(context).map { it.id }.toSet(),
+                                newId = { UUID.randomUUID().toString() },
+                            )
+                        },
+                        enabled = text.isNotBlank(),
+                    ) { Text("Preview") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            var saved = 0
+                            for (profile in current.saves) {
+                                if (SshHostStore.save(context, profile)) saved++
+                            }
+                            applied = "Imported $saved host(s). Test each one to trust its host key before use."
+                            plan = null
+                            text = ""
+                        },
+                        enabled = current.saves.isNotEmpty(),
+                    ) { Text("Import") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { showImport = false }) { Text("Cancel") } },
         )
     }
 }
@@ -324,6 +534,8 @@ private fun SshHostEditor(
     var auth by remember(initial.id) { mutableStateOf(initial.auth) }
     var keyId by remember(initial.id) { mutableStateOf(initial.vaultKeyId) }
     var dir by remember(initial.id) { mutableStateOf(initial.defaultDir) }
+    var jumpHostId by remember(initial.id) { mutableStateOf(initial.jumpHostId) }
+    val others = remember(initial.id) { SshHostStore.profiles(context).filter { it.id != initial.id } }
     // The saved password is never loaded into the field: empty = keep what is stored.
     var password by remember(initial.id) { mutableStateOf("") }
     val hadPassword = remember(initial.id) { !isNew && SshHostStore.hasPassword(context, initial.id) }
@@ -354,6 +566,32 @@ private fun SshHostEditor(
             value = dir, onValueChange = { dir = it; error = null }, modifier = field, placeholder = "/home/user/project",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         )
+
+        if (others.isNotEmpty()) {
+            SettingsSection(
+                header = "Jump host (ProxyJump)",
+                footer = "Connecting through a jump host is not supported yet: a host with one set refuses to " +
+                    "connect rather than connecting directly. The setting is kept so an imported ProxyJump is " +
+                    "not lost; clear it if this host is reachable directly.",
+            ) {
+                SettingsRow(
+                    title = "None (direct)",
+                    onClick = { jumpHostId = ""; error = null },
+                    showChevron = false,
+                    trailing = { if (jumpHostId.isEmpty()) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
+                )
+                others.forEachIndexed { index, other ->
+                    SettingsRow(
+                        title = other.name,
+                        subtitle = SshProfileRules.address(other),
+                        onClick = { jumpHostId = other.id; error = null },
+                        showChevron = false,
+                        showDivider = index < others.size - 1,
+                        trailing = { if (jumpHostId == other.id) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
+                    )
+                }
+            }
+        }
 
         SettingsSection(header = "Log in with") {
             SettingsRow(
@@ -426,11 +664,24 @@ private fun SshHostEditor(
                     auth = auth,
                     vaultKeyId = if (auth == SshHostProfile.AUTH_KEY) keyId else "",
                     defaultDir = SshProfileRules.normalizeDir(dir),
+                    jumpHostId = jumpHostId,
                 )
                 val problems = SshProfileRules.errors(profile)
+                val conflict = SshProfileRules.nameConflict(SshHostStore.profiles(context), profile)
+                // A jump chain that loops or runs too deep is refused at save.
+                val chainProblem = if (profile.jumpHostId.isEmpty()) {
+                    null
+                } else {
+                    val all = SshHostStore.profiles(context).filter { it.id != profile.id } + profile
+                    (SshHostResolver.jumpChain(all, profile) as? SshHostResolver.Chain.Bad)?.message
+                }
                 error = when {
                     problems.isNotEmpty() -> problems.first()
-                    auth == SshHostProfile.AUTH_PASSWORD && password.isEmpty() && !hadPassword -> "Enter the password."
+                    conflict != null -> "Another host already uses the name \"${conflict.name}\". Names must be unique."
+                    chainProblem != null -> chainProblem.replaceFirstChar { it.uppercase() }
+                    // An imported host may legitimately have no password yet;
+                    // only a host created here must bring one.
+                    auth == SshHostProfile.AUTH_PASSWORD && password.isEmpty() && !hadPassword && isNew -> "Enter the password."
                     !SshHostStore.save(context, profile) -> "Could not save (at most ${SshProfileRules.MAX_PROFILES} hosts)."
                     else -> null
                 }

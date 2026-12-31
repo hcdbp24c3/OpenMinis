@@ -2978,6 +2978,9 @@ class ChatViewModel(
             skillManageEnabled = com.openminis.app.agent.SelfLearning.isEnabled(context),
             // [T-coding-m14-jobs] Same switch the tool itself checks at dispatch.
             shellJobEnabled = com.openminis.app.agent.ShellJobs.isEnabled(context),
+            // ssh_hosts/ssh_exec/ssh_job_*: switch on and a host configured.
+            sshEnabled = com.openminis.app.tools.AgentToolSwitch.SSH.isEnabled(context) &&
+                com.openminis.app.agent.ssh.SshHostStore.profiles(context).isNotEmpty(),
         )))
 
     /**
@@ -16913,6 +16916,18 @@ class ChatViewModel(
                 }
             com.openminis.app.tools.VaultTools.LIST_NAME ->
                 com.openminis.app.tools.VaultTools.executeList(argsJson, context)
+            // ssh_hosts/ssh_exec/ssh_job_*: offload to a saved host. The
+            // switch is checked here and again in the tool, so a replayed
+            // call cannot run while the user has SSH tools off.
+            in com.openminis.app.agent.ssh.SshAgentTools.NAMES ->
+                if (com.openminis.app.tools.AgentToolSwitch.SSH.isEnabled(context)) {
+                    com.openminis.app.agent.ssh.SshAgentTools.execute(
+                        context, activeSessionId, fsSessionId, name, argsJson,
+                        isSubAgent = helperConfig != null,
+                    )
+                } else {
+                    toolDisabledResult(name)
+                }
             // [T-port-user-ask] Card in the chat, then wait for the user.
             // [T-user-ask-exposure-guard] A run that does not offer the tool (the
             // setting is off, a helper / sub agent, a scheduled or other headless
@@ -22691,6 +22706,14 @@ Scheduled tasks: crontab / at / nohup loops will stop when the app is suspended,
         com.openminis.app.agent.userask.UserAskPromptText.TOOL_NAME -> "Question for you"
         "web_search" -> "Search Web"
         "image_search" -> "Search Images"
+        "ssh_hosts" -> "List SSH Hosts"
+        "ssh_exec" -> "Run on SSH Host"
+        "ssh_job_start" -> "Start SSH Job"
+        "ssh_job_status" -> "Check SSH Job"
+        "ssh_job_logs" -> "Read SSH Job Log"
+        "ssh_job_list" -> "List SSH Jobs"
+        "ssh_job_kill" -> "Stop SSH Job"
+        "ssh_job_clear" -> "Clear SSH Jobs"
         else -> toolName
             .split('_')
             .filter { it.isNotEmpty() }

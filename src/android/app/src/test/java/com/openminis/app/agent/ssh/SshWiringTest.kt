@@ -58,8 +58,24 @@ class SshWiringTest {
     }
 
     @Test
+    fun `ssh agent tools are offered gated and dispatched`() {
+        val vm = ProductionSources.read("ui/chat/ChatViewModel.kt")
+        assertTrue(vm.contains("sshEnabled = com.openminis.app.tools.AgentToolSwitch.SSH.isEnabled(context)"))
+        assertTrue(vm.contains("com.openminis.app.agent.ssh.SshHostStore.profiles(context).isNotEmpty()"))
+        assertTrue(vm.contains("in com.openminis.app.agent.ssh.SshAgentTools.NAMES ->"))
+        assertTrue(vm.contains("com.openminis.app.agent.ssh.SshAgentTools.execute("))
+        val tools = ProductionSources.read("tools/AgentTools.kt")
+        assertTrue(tools.contains("if (sshEnabled) addAll(com.openminis.app.agent.ssh.SshAgentTools.definitions())"))
+        // The tools refuse an unpinned host instead of prompting or accepting.
+        val agentTools = ProductionSources.read("agent/ssh/SshAgentTools.kt")
+        assertTrue(agentTools.contains("never accept a first key silently"))
+        assertTrue(agentTools.contains("ShellApproval.check("))
+        assertTrue(agentTools.contains("SshEnvironment.grantKey(profile.id"))
+    }
+
+    @Test
     fun `host key checking is never switched off anywhere in the ssh code`() {
-        for (f in listOf("SshCommand.kt", "SshRunner.kt", "SshShell.kt", "SshTools.kt", "SshKnownHosts.kt", "SshEnvironment.kt", "SshHostStore.kt")) {
+        for (f in listOf("SshCommand.kt", "SshRunner.kt", "SshShell.kt", "SshTools.kt", "SshKnownHosts.kt", "SshEnvironment.kt", "SshHostStore.kt", "SshAgentTools.kt", "SshJobs.kt", "SshHostResolver.kt", "SshConfigImport.kt")) {
             val src = ProductionSources.read("agent/ssh/$f")
             assertFalse(f, src.contains("StrictHostKeyChecking=no\""))
             assertFalse(f, src.contains("StrictHostKeyChecking=off"))

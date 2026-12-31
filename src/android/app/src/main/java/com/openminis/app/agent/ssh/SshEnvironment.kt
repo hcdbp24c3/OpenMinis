@@ -100,6 +100,32 @@ object SshEnvironment {
         bump()
     }
 
+    /**
+     * Cascade of a host delete: every conversation selected onto [profileId]
+     * goes back to the local sandbox, and every remembered remote directory
+     * for it is dropped. Keys are `env|<session>` and `dir|<session>|<id>`.
+     */
+    fun forgetProfile(context: Context, profileId: String) {
+        try {
+            val p = prefs(context)
+            val e = p.edit()
+            var changed = false
+            for ((key, value) in p.all) {
+                val drop = (key.startsWith("env|") && value == profileId) ||
+                    (key.startsWith("dir|") && key.endsWith("|" + profileId))
+                if (drop) {
+                    e.remove(key)
+                    changed = true
+                }
+            }
+            if (changed) {
+                e.apply()
+                bump()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     /** Where commands start: the session's remote project, else the profile's directory, else null (remote home). */
     fun effectiveDir(context: Context, sessionId: String, profile: SshHostProfile): String? =
         effectiveDir(storedDir(context, sessionId, profile.id), profile)
@@ -177,8 +203,10 @@ object SshEnvironment {
         append("/ (attachments, skills, memory, offloaded context) with the file tools, and the minis-* / android-* commands, ")
         append("apk and skill scripts. To run a command in the local sandbox pass \"").append(ARG_ENVIRONMENT)
         append("\": \"").append(ENV_LOCAL).append("\" to shell_execute; without it shell_execute runs on the host.\n")
-        append("- Not available on the host: shell_job (start long work with `nohup … >log 2>&1 &` and poll the log), ")
-        append("turn_changes and the Review/Git panels (use git through shell_execute), read_image.\n")
+        append("- Long work on a host: ssh_job_start runs it detached on the host (it survives disconnects); ")
+        append("poll with ssh_job_status and ssh_job_logs. ssh_hosts lists the saved hosts, ssh_exec runs a short ")
+        append("command on a named host without switching this conversation. shell_job itself stays local-only.\n")
+        append("- Not available on the host: turn_changes and the Review/Git panels (use git through shell_execute), read_image.\n")
         append("- Each remote command is a fresh, non-interactive SSH session: nothing can be typed into it ")
         append("(sudo must not need a password), and no shell state survives between calls. ")
         append("If a call reports an SSH failure, tell the user instead of retrying in a loop.")

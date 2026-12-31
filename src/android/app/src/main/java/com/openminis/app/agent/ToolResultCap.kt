@@ -34,7 +34,7 @@ object ToolResultCap {
 
     private val TIGHT = setOf(
         "shell_execute", "grep", "glob", "web_fetch", "web_search", "image_search",
-        "turn_changes", "browser_use",
+        "turn_changes", "browser_use", "ssh_exec", "ssh_job_logs",
     )
 
     fun capTokens(toolName: String): Int =
