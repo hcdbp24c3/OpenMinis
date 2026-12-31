@@ -161,10 +161,17 @@ object FetchUrlGuard {
      * connect; an https→http downgrade while a credential is in flight is
      * refused outright rather than stripped-and-continued (the bound
      * origin asked for the secret in clear); any other origin change
-     * strips the sensitive headers (plus Authorization/Cookie) and the
+     * strips the sensitive headers (plus Authorization/Cookie and the
+     * caller-set Host/Referer/Origin, which name the old origin) and the
      * fetch continues without them. Method semantics follow browsers /
      * RFC 9110: 303 becomes GET (HEAD stays HEAD) without a body, 301/302
-     * turn POST into GET without a body, 307/308 keep method and body.
+     * turn POST into GET without a body, 307/308 keep method and body —
+     * except across origins, where resending the caller's body to a new
+     * origin is refused instead (the caller can re-issue it explicitly).
+     * A query-only Location keeps the current path (RFC 3986; Java's
+     * URI.resolve drops the last segment), and a fragment-only Location
+     * is refused rather than re-requesting the same URL with the
+     * credential until the hop cap.
      */
     internal fun redirectDecision(
         status: Int,
@@ -175,6 +182,7 @@ object FetchUrlGuard {
         sensitiveHeaders: Set<String>,
         hasCredential: Boolean,
         allowedOrigin: AllowedOrigin? = null,
+        hasBody: Boolean = false,
     ): RedirectDecision {
         if (status !in intArrayOf(301, 302, 303, 307, 308)) {
             return RedirectDecision.NotRedirect
@@ -189,8 +197,27 @@ object FetchUrlGuard {
         }
         val current = runCatching { URI(currentUrl) }.getOrNull()
             ?: return RedirectDecision.Block("unparseable current URL", "")
-        val resolved = runCatching { current.resolve(rawLocation) }.getOrNull()
-            ?: return RedirectDecision.Block("unparseable redirect target", "")
+        if (rawLocation.startsWith("#")) {
+            return RedirectDecision.Block(
+                "redirect blocked: fragment-only Location names the same URL",
+                originOf(currentUrl),
+            )
+        }
+        // Query-only Location: RFC 3986 keeps the current path and
+        // replaces the query. URI.resolve follows RFC 2396 here and
+        // drops the last path segment, so build it by hand.
+        val resolved = if (rawLocation.startsWith("?")) {
+            val query = rawLocation.substring(1).substringBefore('#')
+            val base = buildString {
+                append(current.scheme.orEmpty()).append("://")
+                append(current.rawAuthority.orEmpty())
+                append(current.rawPath.orEmpty().ifEmpty { "/" })
+                append('?').append(query)
+            }
+            runCatching { URI(base) }.getOrNull()
+        } else {
+            runCatching { current.resolve(rawLocation) }.getOrNull()
+        } ?: return RedirectDecision.Block("unparseable redirect target", "")
         val scheme = resolved.scheme?.lowercase().orEmpty()
         val host = normalizeHost(resolved.host.orEmpty())
         val port = if (resolved.port > 0) resolved.port
@@ -223,12 +250,29 @@ object FetchUrlGuard {
                 origin,
             )
         }
-        val strip = if (shouldStripSensitive(
-                currentScheme, currentHost, scheme, host,
-                originalPort = currentPort, port = port,
+        val crossOrigin = shouldStripSensitive(
+            currentScheme, currentHost, scheme, host,
+            originalPort = currentPort, port = port,
+        )
+        // 307/308 preserve the body; across origins that would hand
+        // the caller's payload (which credential stripping does not
+        // cover) to a new origin. Refuse before connecting — the
+        // caller can re-issue the request to the new origin itself.
+        if (crossOrigin && hasBody && (status == 307 || status == 308)) {
+            return RedirectDecision.Block(
+                "redirect blocked: cross-origin $status would resend " +
+                    "the request body to a new origin",
+                origin,
             )
-        ) {
-            sensitiveHeaders + setOf("Authorization", "Cookie")
+        }
+        val strip = if (crossOrigin) {
+            // Host/Referer/Origin name the OLD origin: a caller-set
+            // Host would misroute virtual hosting, and Referer/Origin
+            // would tell the new origin where the credential came from.
+            sensitiveHeaders + setOf(
+                "Authorization", "Cookie", "Proxy-Authorization",
+                "Host", "Referer", "Origin",
+            )
         } else {
             emptySet()
         }
@@ -323,12 +367,20 @@ object FetchUrlGuard {
         val dispatch: DispatchMark? = null,
     )
 
-    /** Header names that carry credentials by convention. */
+    /**
+     * Header names that carry credentials by convention. Underscores
+     * normalise to hyphens first, so `api_key` matches like `api-key`;
+     * subscription/password/private-key spellings count too. A false
+     * positive only strips the header on a cross-origin redirect.
+     */
     internal fun isSensitiveHeaderName(name: String): Boolean {
-        val n = name.lowercase()
+        val n = name.lowercase().replace('_', '-')
         return n == "authorization" || n == "cookie" || n == "proxy-authorization" ||
             n.contains("api-key") || n.contains("apikey") || n.contains("auth") ||
-            n.contains("token") || n.contains("secret") || n.contains("credential")
+            n.contains("token") || n.contains("secret") || n.contains("credential") ||
+            n.contains("subscription") || n.contains("password") ||
+            n.contains("passwd") || n.contains("private-key") ||
+            n.contains("access-key") || n.contains("session-key")
     }
 
     /**
@@ -369,9 +421,14 @@ object FetchUrlGuard {
         } else {
             val builder = request.newBuilder()
             for (name in tag.names) builder.removeHeader(name)
-            // Belt and braces: the standard credential headers go too.
-            builder.removeHeader("Authorization")
-            builder.removeHeader("Cookie")
+            // Belt and braces: the standard credential headers and the
+            // old-origin naming headers go too.
+            for (name in listOf(
+                "Authorization", "Cookie", "Proxy-Authorization",
+                "Host", "Referer", "Origin",
+            )) {
+                builder.removeHeader(name)
+            }
             chain.proceed(builder.build())
         }
     }

@@ -3217,6 +3217,10 @@
     <string name="secure_vault_rotate_subtitle">Mã hoá lại mọi thông tin đã lưu bằng khoá Android Keystore mới</string>
     <string name="secure_vault_rotate_confirm">Mọi thông tin được mã hoá lại bằng khoá Keystore mới và khoá cũ bị xoá. Nếu có thông tin không mở được, không gì thay đổi.</string>
     <string name="secure_vault_rotate_done">Đã xoay: mã hoá lại %1$d thông tin.</string>
+    <string name="secure_vault_corrupt_title">Metadata kho đã hỏng</string>
+    <string name="secure_vault_corrupt_subtitle">Danh sách thông tin đã lưu không đọc được và đã được cách ly. Thông tin của bạn và khoá mã hoá vẫn được giữ nguyên, nhưng chưa dùng được cho tới khi metadata được sửa. Đừng xoay khoá hay thêm thông tin trong trạng thái này.</string>
+    <string name="secure_vault_orphan_quarantine">Đã giữ lại %1$d thông tin đã mã hoá</string>
+    <string name="secure_vault_orphan_quarantine_subtitle">Dữ liệu thông tin đã mã hoá tồn tại mà không có mục tương ứng (ví dụ sau khi khôi phục một phần), nên đã được cách ly thay vì xoá. Dữ liệu vẫn được giữ để khôi phục; xem Hoạt động gần đây.</string>
     <string name="secure_vault_audit_header">Hoạt động gần đây</string>
     <string name="secure_vault_audit_empty">Chưa có hoạt động kho nào. Lần dùng, từ chối và thay đổi được ghi tại đây không kèm giá trị.</string>
     <string name="secure_vault_duplicate_name">Một thông tin khác đã dùng tên đó.</string>
