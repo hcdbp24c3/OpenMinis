@@ -113,7 +113,7 @@ object SshProfileRules {
 
     /** [text] with spoofing characters removed and whitespace collapsed. */
     fun cleanDisplayText(text: String): String =
-        text.map { if (it.isWhitespace()) ' ' else it }.filter { !isSpoofingChar(it) }.replace(Regex("\\s+"), " ").trim()
+        text.map { if (it.isWhitespace()) ' ' else it }.filter { !isSpoofingChar(it) }.joinToString("").replace(Regex("\\s+"), " ").trim()
 
     fun nameError(name: String): String? = when {
         name.isBlank() -> "Give the host a name."
