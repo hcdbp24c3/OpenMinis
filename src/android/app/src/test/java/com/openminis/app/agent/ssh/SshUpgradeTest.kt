@@ -307,7 +307,7 @@ class SshUpgradeTest {
         assertEquals(SshJobs.Status.DEAD, SshJobs.parseProbe("state=dead").state)
         assertEquals(SshJobs.Status.MISSING, SshJobs.parseProbe("state=missing").state)
         val kill = SshJobs.killScript("job-abcdef012345", "KILL")
-        assertTrue(kill.contains("/proc/\$PID/cmdline"))
+        assertTrue(kill.contains("/proc/\$_p/cmdline"))
         assertTrue(kill.contains("ID=job-abcdef012345"))
         assertTrue(kill.contains("\$ID/run.sh"))
         assertTrue(kill.contains("kill -KILL \"\$_p\""))
