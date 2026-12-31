@@ -44,6 +44,13 @@ internal class FreshProcessShell(
     private val sessionId: String,
     private val sessionBindMounts: Map<String, String>,
     private val useNoSeccomp: Boolean = false,
+    /**
+     * Stop the command once it has printed more than this many characters
+     * (0 = no limit). The capture already bounds MEMORY; this bounds the
+     * flood itself — network and CPU until the timeout — for callers
+     * whose output crosses a network, i.e. SSH (audit S-T12).
+     */
+    private val outputLimitChars: Long = 0,
 ) {
 
     /**
@@ -92,6 +99,7 @@ internal class FreshProcessShell(
         val output = HeadTailCapture()
         val lines = lineCallback?.let { ShellLineFeeder(callback = it) }
         val overflowed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val outputLimited = java.util.concurrent.atomic.AtomicBoolean(false)
 
         // [T-android-fresh-stderr-drain] Debug builds keep stderr on its own
         // pipe (see spawn); it MUST be read, or a command that writes 64 KB to
@@ -199,6 +207,15 @@ internal class FreshProcessShell(
                 val text = String(buf, 0, n)
                 output.append(text)
                 lines?.feed(text)
+                if (outputLimitChars > 0 && output.length > outputLimitChars) {
+                    // Stop reading AND stop the command: merely closing
+                    // our end would leave ssh blocked on a full pipe
+                    // until the timeout.
+                    outputLimited.set(true)
+                    readEof.set(true)
+                    killCommand(process, readEof)
+                    break
+                }
             }
             readEof.set(true)
             resolveExitCode(process, statusFile, closedOnStatus.get())
@@ -244,6 +261,14 @@ internal class FreshProcessShell(
 
         if (overflowed.get()) {
             return@withContext Pair(outputOverflowNotice(output.length), OUTPUT_OVERFLOW_EXIT)
+        }
+
+        if (outputLimited.get()) {
+            val notice = outputLimitNotice(outputLimitChars)
+            return@withContext Pair(
+                if (output.isBlank()) notice else output.append("\n$notice").toString(),
+                OUTPUT_LIMIT_EXIT,
+            )
         }
 
         // The notice goes through the capture so the result is the same
@@ -569,6 +594,19 @@ internal class FreshProcessShell(
          * "exceeded its budget" retry) and not [CANCELLED_EXIT].
          */
         const val OUTPUT_OVERFLOW_EXIT = -2
+
+        /**
+         * [S-T12] The command was stopped for printing past the caller's
+         * output limit. Distinct from [OUTPUT_OVERFLOW_EXIT] (OOM) and
+         * from 124, so neither retry logic nor the model confuses it
+         * with a timeout.
+         */
+        const val OUTPUT_LIMIT_EXIT = -3
+
+        fun outputLimitNotice(limitChars: Long): String =
+            "[Output truncated: the command printed more than $limitChars characters and was stopped. " +
+                "Run it again with less output, e.g. pipe it through head, tail or grep, " +
+                "or redirect it to a file and read parts of that file.]"
 
         /** What the model reads when [OUTPUT_OVERFLOW_EXIT] happened. */
         fun outputOverflowNotice(chars: Long): String =

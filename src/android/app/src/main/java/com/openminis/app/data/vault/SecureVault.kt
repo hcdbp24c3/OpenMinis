@@ -114,7 +114,21 @@ data class VaultEntry(
      * abandoned (the process died mid-use) and may be reclaimed.
      */
     val claimedAtMs: Long = 0L,
+    /**
+     * Key of the sealed payload in the secrets store. Empty = the entry
+     * id itself (entries as first created, and every entry from older
+     * versions). Replacing the secret writes the new sealed payload
+     * under a fresh versioned key first and only then commits metadata
+     * pointing at it, so a crash mid-replace leaves the old metadata
+     * with the old secret — never new binding with old value or the
+     * reverse. The superseded key is removed after the commit (and
+     * swept at store open if a crash beat the removal).
+     */
+    val secretKey: String = "",
 ) {
+    /** Where this entry's sealed payload lives. */
+    val sealedKey: String get() = secretKey.ifEmpty { id }
+
     /** The reference the model uses. Carries no secret material. */
     val ref: String get() = "$REF_PREFIX$id"
 
@@ -259,12 +273,18 @@ object VaultCrypto {
 /**
  * Scrubbing of values a use injected: the exact value at any length, plus
  * the encoded forms a command commonly emits — base64 (standard and
- * URL-safe, padded and unpadded, wrapped), URL/form encoding (upper and
- * lower percent hex, percent-encode-every-byte), hex, and JSON-escaped.
- * Derived forms beyond base64/URL-encoding register only for secrets of at
- * least [DERIVED_MIN_BYTES] bytes: the hex of a 3-char secret is a
- * common-looking string and masking it would corrupt unrelated output.
- * A value transformed further (reversed, split, hashed) is not caught.
+ * URL-safe, padded and unpadded, wrapped, newline-appended), base32,
+ * base58, URL/form encoding (upper and lower percent hex,
+ * percent-encode-every-byte, mixed-case percent via pattern), hex
+ * (mixed case via pattern), quoted-printable, HTML entities,
+ * JSON/unicode-escaped, and the reversed string. Derived forms beyond
+ * base64/URL-encoding register only for secrets of at least
+ * [DERIVED_MIN_BYTES] bytes: the hex of a 3-char secret is a
+ * common-looking string and masking it would corrupt unrelated output;
+ * the reversed form additionally needs a digit, symbol or mixed case, so
+ * a plain lowercase word's reverse (a real word itself) is not masked.
+ * A value split, hashed, or transformed further is not caught — scrubbing
+ * is a safety net over output, not a boundary against the command itself.
  */
 object VaultScrubber {
     const val MASK = "[VAULT-SECRET]"
@@ -317,6 +337,29 @@ object VaultScrubber {
             out += bytes.joinToString("") { "%%%02x".format(it.toInt() and 0xff) }
             out += bytes.joinToString("") { "%%%02X".format(it.toInt() and 0xff) }
             out += jsonEscapedForms(value)
+            // Less common encodings a command or a server echo may emit.
+            // Each is a distinctive, self-delimiting form of the whole
+            // value, so masking it does not touch ordinary output.
+            val b32 = base32Encode(bytes, hexAlphabet = false)
+            val b32Hex = base32Encode(bytes, hexAlphabet = true)
+            for (form in listOf(b32, b32Hex)) {
+                out += form
+                out += form.trimEnd('=')
+                out += form.lowercase()
+                out += form.lowercase().trimEnd('=')
+            }
+            out += base58Encode(bytes)
+            out += quotedPrintableForms(bytes)
+            out += htmlEntityForms(value)
+            // Full \uXXXX for every character (ensure_ascii only escapes
+            // some): distinctive at this length, never ordinary text.
+            for (upper in listOf(false, true)) {
+                out += value.map { ch ->
+                    val hex = "%04x".format(ch.code)
+                    "\\u" + if (upper) hex.uppercase() else hex
+                }.joinToString("")
+            }
+            if (reversedWorthScrubbing(value)) out += value.reversed()
         }
         return out.filter { it.isNotEmpty() }.sortedByDescending { it.length }
     }
@@ -329,22 +372,74 @@ object VaultScrubber {
     fun flexiblePatterns(value: String): List<Regex> {
         val bytes = value.toByteArray(Charsets.UTF_8)
         if (bytes.size < DERIVED_MIN_BYTES) return emptyList()
+        // Compiling a pattern per scrub call was pure repeated CPU on
+        // every tool output line; cache by the value's hash (never the
+        // value itself as a key), bounded so a long process cannot grow
+        // it without limit.
+        val cacheKey = sha256Hex(bytes)
+        synchronized(patternCache) {
+            patternCache[cacheKey]?.let { return it }
+        }
         val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
         val hex = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         // The newline-appended form (`echo $KEY | base64`) wrapped at an
         // arbitrary width is covered the same way.
         val eolB64 = java.util.Base64.getEncoder()
             .encodeToString((value + "\n").toByteArray(Charsets.UTF_8))
+        val b32 = base32Encode(bytes, hexAlphabet = false)
         val forms = listOf(
             b64, b64.trimEnd('='),
             java.util.Base64.getUrlEncoder().encodeToString(bytes),
             eolB64, eolB64.trimEnd('='),
-            hex, hex.uppercase(),
-        ).distinct().filter { it.length in 12..512 }
-        return forms.sortedByDescending { it.length }.map { form ->
+            b32, b32.trimEnd('='), b32.lowercase().trimEnd('='),
+            base58Encode(bytes),
+        ).distinct().filter { it.length in 12..MAX_FLEXIBLE_FORM_CHARS }
+        val patterns = ArrayList<Regex>()
+        patterns += forms.sortedByDescending { it.length }.map { form ->
             Regex(form.map { Regex.escape(it.toString()) }.joinToString("[ \\t\\r\\n]*"))
         }
+        // Mixed-case hex and mixed-case percent-every-byte: each hex
+        // digit matches either case, whitespace may intervene. No
+        // literal braces, safe for Android's ICU regex.
+        if (hex.length in 12..MAX_FLEXIBLE_FORM_CHARS) {
+            patterns += Regex(
+                hex.map { ch ->
+                    if (ch in 'a'..'f') "[${ch}${ch.uppercaseChar()}]" else ch.toString()
+                }.joinToString("[ \\t\\r\\n]*"),
+            )
+        }
+        val percentEvery = bytes.joinToString("") { "%%%02x".format(it.toInt() and 0xff) }
+        if (percentEvery.length in 12..MAX_FLEXIBLE_FORM_CHARS) {
+            patterns += Regex(
+                percentEvery.map { ch ->
+                    if (ch in 'a'..'f') "[${ch}${ch.uppercaseChar()}]"
+                    else Regex.escape(ch.toString())
+                }.joinToString("[ \\t\\r\\n]*"),
+            )
+        }
+        synchronized(patternCache) {
+            if (patternCache.size >= MAX_CACHED_PATTERN_SETS) patternCache.clear()
+            patternCache[cacheKey] = patterns
+        }
+        return patterns
     }
+
+    /**
+     * Longest encoded form matched whitespace-insensitively. Literal
+     * wrapped variants cover common widths beyond this; the cap keeps a
+     * multi-KB secret's pattern compile/scan cost bounded.
+     */
+    const val MAX_FLEXIBLE_FORM_CHARS = 2048
+    private const val MAX_CACHED_PATTERN_SETS = 64
+    private val patternCache = HashMap<String, List<Regex>>()
+
+    internal fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    /** Test seam: how many pattern sets are cached. */
+    internal fun cachedPatternSetsForTest(): Int =
+        synchronized(patternCache) { patternCache.size }
 
     fun scrub(text: String, values: Collection<String>): String {
         if (text.isEmpty() || values.isEmpty()) return text
@@ -368,6 +463,119 @@ object VaultScrubber {
             out = pattern.replace(out, MASK)
         }
         return out
+    }
+
+    /**
+     * The reversed string is only masked when it cannot be an ordinary
+     * word: a digit, a symbol, or mixed case present. "stressed" ->
+     * "desserts" stays readable; a token-like secret's reverse does not.
+     */
+    internal fun reversedWorthScrubbing(value: String): Boolean =
+        value.length >= DERIVED_MIN_BYTES &&
+            value.reversed() != value &&
+            (value.any { it.isDigit() } ||
+                value.any { !it.isLetterOrDigit() } ||
+                (value.any { it.isUpperCase() } && value.any { it.isLowerCase() }))
+
+    private const val BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    private const val BASE32HEX_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    private const val BASE58_ALPHABET =
+        "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+    /** RFC 4648 base32, padded. */
+    internal fun base32Encode(bytes: ByteArray, hexAlphabet: Boolean): String {
+        val alphabet = if (hexAlphabet) BASE32HEX_ALPHABET else BASE32_ALPHABET
+        val out = StringBuilder()
+        var buffer = 0
+        var bits = 0
+        for (byte in bytes) {
+            buffer = (buffer shl 8) or (byte.toInt() and 0xff)
+            bits += 8
+            while (bits >= 5) {
+                bits -= 5
+                out.append(alphabet[(buffer shr bits) and 0x1f])
+            }
+        }
+        if (bits > 0) out.append(alphabet[(buffer shl (5 - bits)) and 0x1f])
+        while (out.length % 8 != 0) out.append('=')
+        return out.toString()
+    }
+
+    /** Bitcoin-alphabet base58; leading zero bytes become leading '1's. */
+    internal fun base58Encode(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        var zeros = 0
+        while (zeros < bytes.size && bytes[zeros].toInt() == 0) zeros++
+        val digits = ArrayList<Int>()
+        for (i in zeros until bytes.size) {
+            var carry = bytes[i].toInt() and 0xff
+            for (j in digits.indices) {
+                carry += digits[j] shl 8
+                digits[j] = carry % 58
+                carry /= 58
+            }
+            while (carry > 0) {
+                digits += carry % 58
+                carry /= 58
+            }
+        }
+        return "1".repeat(zeros) +
+            digits.reversed().joinToString("") { BASE58_ALPHABET[it].toString() }
+    }
+
+    /**
+     * Quoted-printable forms: =XX (upper/lower hex) for every byte that
+     * is not printable ASCII, space kept or =20, plus the soft-line-break
+     * wrap at 75 columns mail tools emit.
+     */
+    internal fun quotedPrintableForms(bytes: ByteArray): List<String> {
+        val forms = LinkedHashSet<String>()
+        for (upper in listOf(true, false)) {
+            for (encodeSpace in listOf(false, true)) {
+                val sb = StringBuilder()
+                for (byte in bytes) {
+                    val b = byte.toInt() and 0xff
+                    val printable = b in 33..126 && b != '='.code
+                    when {
+                        printable -> sb.append(b.toChar())
+                        b == ' '.code && !encodeSpace -> sb.append(' ')
+                        upper -> sb.append("=%02X".format(b))
+                        else -> sb.append("=%02x".format(b))
+                    }
+                }
+                val form = sb.toString()
+                forms += form
+                if (form.length > 75) {
+                    forms += form.chunked(75).joinToString("=\n")
+                    forms += form.chunked(75).joinToString("=\r\n")
+                }
+            }
+        }
+        return forms.toList()
+    }
+
+    /**
+     * HTML-entity forms: every character as a decimal/hex entity, and
+     * the specials-only escaping a template engine emits.
+     */
+    internal fun htmlEntityForms(value: String): List<String> {
+        val forms = LinkedHashSet<String>()
+        forms += value.map { "&#${it.code};" }.joinToString("")
+        forms += value.map { "&#x${it.code.toString(16)};" }.joinToString("")
+        forms += value.map { "&#x${it.code.toString(16).uppercase()};" }.joinToString("")
+        val specials = StringBuilder()
+        for (ch in value) {
+            when (ch) {
+                '&' -> specials.append("&amp;")
+                '<' -> specials.append("&lt;")
+                '>' -> specials.append("&gt;")
+                '"' -> specials.append("&quot;")
+                '\'' -> specials.append("&#39;")
+                else -> specials.append(ch)
+            }
+        }
+        forms += specials.toString()
+        return forms.toList()
     }
 
     private fun wrapColumns(text: String, width: Int, eol: String): String =
@@ -428,37 +636,72 @@ object VaultScrubber {
 }
 
 /**
- * Values injected during this process, remembered only so tool output can
- * be scrubbed of them and their encoded forms. In-memory only; never
- * persisted or logged. Variants and flexible patterns are prepared once at
- * registration, since scrubbing runs on live shell lines.
+ * Values remembered only so tool output can be scrubbed of them and
+ * their encoded forms. In-memory only; never persisted or logged.
+ * Variants and flexible patterns are prepared once at registration,
+ * since scrubbing runs on live shell lines.
+ *
+ * Registration happens on use, and also ahead of any use: when an entry
+ * is created/replaced, and for every stored entry when the store opens
+ * in a fresh process ([SecureVaultStore.registerAllForScrub]). That
+ * closes the restart gap — a server echoing a credential before its
+ * first use in this process is masked — without persisting anything
+ * new: the values are opened from the same sealed store they already
+ * live in, held only in this process's memory, exactly as a use would
+ * hold them. The limit is stated plainly: an entry deleted (including
+ * a consumed use-once entry) before the restart is not scrubbed after
+ * it, because nothing about it is retained on disk for scrubbing; in
+ * the process that used it, its variants stay registered until exit.
  */
 object VaultSessionSecrets {
     private val lock = Any()
     private val variants = LinkedHashSet<String>()
     private val patterns = ArrayList<Regex>()
     private val registered = HashSet<String>()
+    /** [variants] longest-first, rebuilt only when registration adds. */
+    private var sortedVariants: List<String> = emptyList()
 
-    fun register(secret: VaultSecret) {
-        registerValue(secret.secret)
+    fun register(secret: VaultSecret) = register(secret, preUse = false)
+
+    /**
+     * Register ahead of any use (store open / entry saved). Short exact
+     * values are held back here: masking every occurrence of a 4-char
+     * secret in all output from the moment it is saved would corrupt
+     * ordinary text, so pre-use registration keeps only variants of at
+     * least [VaultScrubber.DERIVED_MIN_BYTES] characters (the encoded
+     * forms, which are distinctive). A real use registers everything,
+     * exact value at any length, as before.
+     */
+    fun registerPreUse(secret: VaultSecret) = register(secret, preUse = true)
+
+    private fun register(secret: VaultSecret, preUse: Boolean) {
+        registerValue(secret.secret, preUse)
         // A login username is metadata, but a long one (an email) is still
         // worth masking; a short common word ("admin") is not.
         if (secret.username.length >= VaultScrubber.MIN_SCRUB_LENGTH) {
-            registerValue(secret.username)
+            registerValue(secret.username, preUse)
         }
         // The basic-auth combo, whose base64 is what an Authorization
         // header carries.
         if (secret.username.isNotEmpty() && secret.secret.isNotEmpty()) {
-            registerValue("${secret.username}:${secret.secret}")
+            registerValue("${secret.username}:${secret.secret}", preUse)
         }
     }
 
-    private fun registerValue(value: String) {
+    private fun registerValue(value: String, preUse: Boolean) {
         if (value.isEmpty()) return
         synchronized(lock) {
-            if (!registered.add(value)) return
-            variants += VaultScrubber.variants(value)
+            // A pre-use registration must not block the fuller use-time
+            // one, so the two are tracked separately.
+            if (!registered.add((if (preUse) "pre:" else "use:") + value)) return
+            val forms = VaultScrubber.variants(value)
+            variants += if (preUse) {
+                forms.filter { it.length >= VaultScrubber.DERIVED_MIN_BYTES }
+            } else {
+                forms
+            }
             patterns += VaultScrubber.flexiblePatterns(value)
+            sortedVariants = variants.sortedByDescending { it.length }
         }
     }
 
@@ -466,7 +709,7 @@ object VaultSessionSecrets {
         val prepared: Pair<List<String>, List<Regex>>
         synchronized(lock) {
             if (variants.isEmpty()) return text
-            prepared = variants.sortedByDescending { it.length } to patterns.toList()
+            prepared = sortedVariants to patterns.toList()
         }
         return VaultScrubber.scrubPrepared(text, prepared.first, prepared.second)
     }
@@ -476,6 +719,7 @@ object VaultSessionSecrets {
             variants.clear()
             patterns.clear()
             registered.clear()
+            sortedVariants = emptyList()
         }
     }
 }
@@ -504,17 +748,96 @@ class SecureVaultStore(
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Any()
 
-    fun entries(): List<VaultEntry> {
+    /**
+     * Parsed entries, or null when the stored metadata JSON is corrupt.
+     * Corrupt is NOT empty: treating it as empty let the next put
+     * overwrite the metadata and orphan every sealed secret. Mutations
+     * refuse while corrupt (see [requireMetadataIntactLocked]); the raw
+     * text is quarantined under a backup key for recovery.
+     */
+    private fun readEntriesLocked(): List<VaultEntry>? {
         val raw = metadata.getString(KEY_ENTRIES, null) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<VaultEntry>>(raw) }.getOrDefault(emptyList())
+        return runCatching { json.decodeFromString<List<VaultEntry>>(raw) }.getOrNull()
+    }
+
+    fun entries(): List<VaultEntry> = readEntriesLocked() ?: emptyList()
+
+    /** True when the metadata JSON does not parse (see [readEntriesLocked]). */
+    fun metadataCorrupt(): Boolean = readEntriesLocked() == null
+
+    /**
+     * Preserve a corrupt metadata blob under a quarantine key (once per
+     * distinct blob) and audit it, so a later repair — or a future
+     * version that can parse it — still has the original. Returns true
+     * when the metadata is corrupt. Never touches the sealed secrets.
+     */
+    fun quarantineCorruptMetadata(): Boolean = synchronized(lock) {
+        quarantineCorruptMetadataLocked()
+    }
+
+    private fun quarantineCorruptMetadataLocked(): Boolean {
+        val raw = metadata.getString(KEY_ENTRIES, null) ?: return false
+        if (runCatching { json.decodeFromString<List<VaultEntry>>(raw) }.isSuccess) {
+            return false
+        }
+        val quarantineKey = KEY_ENTRIES_QUARANTINE_PREFIX +
+            VaultScrubber.sha256Hex(raw.toByteArray(Charsets.UTF_8)).take(16)
+        if (!metadata.contains(quarantineKey)) {
+            metadata.edit().putString(quarantineKey, raw).commit()
+            recordAuditLocked("store_corrupt", null, "settings", "quarantined")
+        }
+        return true
+    }
+
+    /**
+     * Mutations call this first: while the metadata is corrupt, writing
+     * a fresh entries list would orphan every sealed secret, so the
+     * write is refused with a clear error and nothing is overwritten.
+     */
+    private fun requireMetadataIntactLocked() {
+        if (quarantineCorruptMetadataLocked()) {
+            throw IllegalStateException(
+                "The vault metadata is corrupted and was quarantined; " +
+                    "nothing was overwritten. Stored credentials are " +
+                    "preserved but unavailable until the metadata is repaired.",
+            )
+        }
     }
 
     fun entry(idOrRefOrName: String): VaultEntry? {
-        val needle = idOrRefOrName.trim().removePrefix(VaultEntry.REF_PREFIX)
+        val trimmed = idOrRefOrName.trim()
+        // The ref prefix is case-insensitive everywhere it is accepted
+        // ("Vault:<id>" from a model that capitalised it is the same ref).
+        val needle = if (trimmed.startsWith(VaultEntry.REF_PREFIX, ignoreCase = true)) {
+            trimmed.substring(VaultEntry.REF_PREFIX.length)
+        } else {
+            trimmed
+        }
         if (needle.isEmpty()) return null
         val all = entries()
         return all.firstOrNull { it.id == needle }
             ?: all.firstOrNull { it.name.equals(needle, ignoreCase = true) }
+    }
+
+    /**
+     * Size/entry limits, refused with a clear error instead of letting
+     * an unbounded secret or entry count make every scrub and list
+     * crawl. Generous for real credentials (a PEM key fits easily).
+     */
+    private fun requireWithinLimits(name: String, secret: VaultSecret?) {
+        require(name.length <= MAX_NAME_CHARS) {
+            "A vault entry name may be at most $MAX_NAME_CHARS characters."
+        }
+        if (secret != null) {
+            require(secret.secret.toByteArray(Charsets.UTF_8).size <= MAX_SECRET_BYTES) {
+                "That secret is too large for the vault " +
+                    "(at most ${MAX_SECRET_BYTES / 1024} KiB)."
+            }
+            require(secret.username.toByteArray(Charsets.UTF_8).size <= MAX_USERNAME_BYTES) {
+                "That username is too large for the vault " +
+                    "(at most ${MAX_USERNAME_BYTES / 1024} KiB)."
+            }
+        }
     }
 
     /**
@@ -535,8 +858,13 @@ class SecureVaultStore(
         useOnce: Boolean = false,
         auditScope: String = "settings",
     ): VaultEntry = synchronized(lock) {
+        requireMetadataIntactLocked()
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "A vault entry needs a name." }
+        requireWithinLimits(trimmed, secret)
+        require(entries().size < MAX_ENTRIES) {
+            "The vault already holds $MAX_ENTRIES entries; delete one first."
+        }
         val binding = normalizeBinding(host)
             ?: throw IllegalArgumentException(
                 "That bound origin is not valid. Use https://api.example.com or a bare host.",
@@ -559,8 +887,17 @@ class SecureVaultStore(
             updatedAtMs = now,
         )
         val sealed = VaultCrypto.seal(currentKey(), json.encodeToString(secret))
-        writeEntries(entries() + entry)
-        secrets.edit().putString(entry.id, sealed).commit()
+        // Sealed payload first, metadata second: a crash between them
+        // leaves an orphan sealed blob (swept at store open), never a
+        // listed entry with no secret. A failed commit rolls back.
+        if (!secrets.edit().putString(entry.id, sealed).commit()) {
+            throw IllegalStateException("Could not store the credential; nothing was saved.")
+        }
+        if (!writeEntries(entries() + entry)) {
+            secrets.edit().remove(entry.id).commit()
+            throw IllegalStateException("Could not store the credential; nothing was saved.")
+        }
+        VaultSessionSecrets.registerPreUse(secret)
         recordAuditLocked(
             event = "created",
             entry = entry, scope = auditScope, result = "ok",
@@ -583,6 +920,7 @@ class SecureVaultStore(
         secret: VaultSecret?,
         useOnce: Boolean,
     ): VaultEntry? = synchronized(lock) {
+        requireMetadataIntactLocked()
         val all = entries()
         val existing = all.firstOrNull { it.id == id } ?: return null
         val trimmed = name.trim()
@@ -611,6 +949,16 @@ class SecureVaultStore(
         } else {
             secret
         }
+        requireWithinLimits(trimmed, merged)
+        // A replaced secret goes under a fresh versioned key; metadata
+        // pointing at it commits second, the old key is removed last.
+        // A crash anywhere leaves old-metadata+old-secret or
+        // new-metadata+new-secret, never a mix.
+        val newSecretKey = if (merged != null) {
+            existing.id + "#v" + clock() + "-" + UUID.randomUUID().toString().take(8)
+        } else {
+            existing.secretKey
+        }
         val entry = existing.copy(
             name = trimmed,
             kind = kind,
@@ -618,25 +966,53 @@ class SecureVaultStore(
             useOnce = useOnce,
             updatedAtMs = clock(),
             claimedAtMs = if (merged != null) 0L else existing.claimedAtMs,
+            secretKey = newSecretKey,
         )
         if (merged != null) {
             val sealed = VaultCrypto.seal(currentKey(), json.encodeToString(merged))
-            secrets.edit().putString(entry.id, sealed).commit()
+            if (!secrets.edit().putString(newSecretKey, sealed).commit()) {
+                throw IllegalStateException("Could not store the credential; nothing was changed.")
+            }
         }
-        writeEntries(all.map { if (it.id == id) entry else it })
+        if (!writeEntries(all.map { if (it.id == id) entry else it })) {
+            if (merged != null) secrets.edit().remove(newSecretKey).commit()
+            throw IllegalStateException("Could not store the credential; nothing was changed.")
+        }
+        if (merged != null) {
+            if (existing.sealedKey != newSecretKey) {
+                secrets.edit().remove(existing.sealedKey).commit()
+            }
+            VaultSessionSecrets.registerPreUse(merged)
+        }
         recordAuditLocked(event = "updated", entry = entry, scope = "settings", result = "ok")
         entry
     }
 
     /** Replace only the secret payload of an existing entry (Settings "replace"). */
     fun replaceSecret(id: String, secret: VaultSecret): Boolean = synchronized(lock) {
+        requireMetadataIntactLocked()
         val entry = entry(id) ?: return false
         if (claimActive(entry)) return false
+        requireWithinLimits(entry.name, secret)
+        val newSecretKey = entry.id + "#v" + clock() + "-" +
+            UUID.randomUUID().toString().take(8)
         val sealed = VaultCrypto.seal(currentKey(), json.encodeToString(secret))
-        secrets.edit().putString(entry.id, sealed).commit()
-        writeEntries(entries().map {
-            if (it.id == entry.id) it.copy(updatedAtMs = clock(), claimedAtMs = 0L) else it
+        if (!secrets.edit().putString(newSecretKey, sealed).commit()) return false
+        val written = writeEntries(entries().map {
+            if (it.id == entry.id) {
+                it.copy(updatedAtMs = clock(), claimedAtMs = 0L, secretKey = newSecretKey)
+            } else {
+                it
+            }
         })
+        if (!written) {
+            secrets.edit().remove(newSecretKey).commit()
+            return false
+        }
+        if (entry.sealedKey != newSecretKey) {
+            secrets.edit().remove(entry.sealedKey).commit()
+        }
+        VaultSessionSecrets.registerPreUse(secret)
         recordAuditLocked(event = "updated", entry = entry, scope = "settings", result = "ok")
         true
     }
@@ -646,9 +1022,18 @@ class SecureVaultStore(
         entry.claimedAtMs > 0 && clock() - entry.claimedAtMs < USE_ONCE_CLAIM_TTL_MS
 
     fun delete(idOrRefOrName: String): Boolean = synchronized(lock) {
+        // Corrupt metadata: quarantine and refuse (false), never throw
+        // into a use-once settle path and never overwrite the blob.
+        if (quarantineCorruptMetadataLocked()) return false
         val entry = entry(idOrRefOrName) ?: return false
-        writeEntries(entries().filterNot { it.id == entry.id })
-        secrets.edit().remove(entry.id).commit()
+        // Metadata first: a crash after it leaves an orphan sealed blob
+        // (swept at open), never a listed entry whose secret is gone
+        // but which still looks usable. Session scrub variants stay
+        // registered in this process (see VaultSessionSecrets).
+        if (!writeEntries(entries().filterNot { it.id == entry.id })) return false
+        val editor = secrets.edit().remove(entry.sealedKey)
+        if (entry.sealedKey != entry.id) editor.remove(entry.id)
+        editor.commit()
         recordAuditLocked(event = "deleted", entry = entry, scope = "settings", result = "ok")
         true
     }
@@ -661,7 +1046,7 @@ class SecureVaultStore(
      * mid-rotate never orphans an entry.
      */
     fun secret(entry: VaultEntry): VaultSecret? {
-        val sealed = secrets.getString(entry.id, null) ?: return null
+        val sealed = secrets.getString(entry.sealedKey, null) ?: return null
         val keys = ArrayList<SecretKey>()
         // A Keystore failure (key invalidated, alias gone) reads as
         // "cannot open", never as a crash on the use path.
@@ -684,9 +1069,44 @@ class SecureVaultStore(
     }
 
     fun markUsed(entry: VaultEntry) = synchronized(lock) {
+        // Best-effort stamp; a failed write must not fail the use.
         writeEntries(entries().map {
             if (it.id == entry.id) it.copy(lastUsedAtMs = clock()) else it
         })
+        Unit
+    }
+
+    /**
+     * Register every stored entry's value for output scrubbing, ahead
+     * of any use in this process (the restart gap: a server echoing a
+     * credential before its first use must still be masked). Opens the
+     * sealed payloads in memory only — nothing new is persisted, and an
+     * entry that cannot be opened is skipped, not fatal. Also sweeps
+     * orphan sealed blobs (crash between sealed-write and metadata
+     * commit, or after a delete) when the metadata is intact.
+     * Returns how many entries were registered.
+     */
+    fun registerAllForScrub(): Int = synchronized(lock) {
+        if (quarantineCorruptMetadataLocked()) return 0
+        val all = entries()
+        sweepOrphanSecretsLocked(all)
+        var registered = 0
+        for (entry in all) {
+            val secret = runCatching { secret(entry) }.getOrNull() ?: continue
+            VaultSessionSecrets.registerPreUse(secret)
+            registered++
+        }
+        registered
+    }
+
+    private fun sweepOrphanSecretsLocked(all: List<VaultEntry>) {
+        val live = all.map { it.sealedKey }.toSet()
+        val orphans = runCatching { secrets.all.keys }.getOrDefault(emptySet())
+            .filter { it !in live }
+        if (orphans.isEmpty()) return
+        val editor = secrets.edit()
+        orphans.forEach { editor.remove(it) }
+        editor.commit()
     }
 
     // ── use-once claim ──────────────────────────────────────────────────────
@@ -706,9 +1126,12 @@ class SecureVaultStore(
         if (current.claimedAtMs > 0 && now - current.claimedAtMs < USE_ONCE_CLAIM_TTL_MS) {
             return -1L
         }
-        writeEntries(entries().map {
+        // The claim must be durable before the secret opens; if the
+        // write fails, refuse the use rather than run unclaimed.
+        val written = writeEntries(entries().map {
             if (it.id == entry.id) it.copy(claimedAtMs = now) else it
         })
+        if (!written) return -1L
         now
     }
 
@@ -853,7 +1276,7 @@ class SecureVaultStore(
         val editor = secrets.edit()
         val sealedAll = runCatching {
             for ((entry, secret) in opened) {
-                editor.putString(entry.id, VaultCrypto.seal(newKey, json.encodeToString(secret)))
+                editor.putString(entry.sealedKey, VaultCrypto.seal(newKey, json.encodeToString(secret)))
             }
         }.isSuccess
         if (!sealedAll) {
@@ -899,7 +1322,7 @@ class SecureVaultStore(
         val editor = secrets.edit()
         var changed = false
         for (entry in entries()) {
-            val sealed = secrets.getString(entry.id, null)
+            val sealed = secrets.getString(entry.sealedKey, null)
             if (sealed == null || VaultCrypto.open(newKey, sealed) != null) {
                 if (sealed != null) continue
                 // No sealed payload at all: already broken, and deleting
@@ -919,7 +1342,7 @@ class SecureVaultStore(
             }
             val resealed = runCatching { VaultCrypto.seal(newKey, plain) }.getOrNull()
                 ?: return false
-            editor.putString(entry.id, resealed)
+            editor.putString(entry.sealedKey, resealed)
             changed = true
         }
         if (changed && !editor.commit()) return false
@@ -1030,8 +1453,15 @@ class SecureVaultStore(
             Unit
         }
 
-    private fun writeEntries(list: List<VaultEntry>) {
-        metadata.edit().putString(KEY_ENTRIES, json.encodeToString(list)).commit()
+    /**
+     * Commit the entries list; false when the write did not land.
+     * Refuses outright while the stored metadata is corrupt, so no
+     * caller (markUsed, claim, …) can overwrite the quarantined blob
+     * with a list derived from reading it as empty.
+     */
+    private fun writeEntries(list: List<VaultEntry>): Boolean {
+        if (readEntriesLocked() == null) return false
+        return metadata.edit().putString(KEY_ENTRIES, json.encodeToString(list)).commit()
     }
 
     companion object {
@@ -1042,7 +1472,13 @@ class SecureVaultStore(
         const val KEY_AUDIT = "audit"
         const val KEY_KEY_ALIAS = "key_alias"
         const val KEY_ROTATE_JOURNAL = "rotate_journal"
-        const val MAX_AUDIT_EVENTS = 200
+        const val MAX_AUDIT_EVENTS = 500
+        const val KEY_ENTRIES_QUARANTINE_PREFIX = "entries_quarantine_"
+        /** Generous bounds: a PEM key fits, a runaway paste does not. */
+        const val MAX_SECRET_BYTES = 16 * 1024
+        const val MAX_USERNAME_BYTES = 1024
+        const val MAX_NAME_CHARS = 200
+        const val MAX_ENTRIES = 200
 
         /**
          * How long a use-once claim blocks a parallel use. Must outlive
@@ -1250,6 +1686,10 @@ object SecureVault {
             ).also {
                 // Roll an interrupted key rotation forward before any use.
                 runCatching { it.recoverRotate() }
+                // Scrub-after-restart: register stored values for output
+                // scrubbing before any use, quarantine corrupt metadata,
+                // sweep orphan sealed blobs. In memory only.
+                runCatching { it.registerAllForScrub() }
                 store = it
             }
         }

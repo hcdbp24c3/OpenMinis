@@ -2886,6 +2886,7 @@
     <string name="secure_vault_legacy_binding">legacy host binding, https only</string>
     <string name="secure_vault_claimed">This credential is in use right now (use-once claim). Wait for that use to finish, then edit.</string>
     <string name="secure_vault_keystore_error">Could not save: the Android Keystore key is unavailable. Nothing was stored.</string>
+    <string name="secure_vault_limit_error">Could not save: the name, username or secret is too large, or the vault is full. Nothing was stored.</string>
     <string name="settings_git_vault">Git vault</string>
     <string name="settings_git_vault_subtitle">Tokens and SSH keys, matched by host</string>
     <string name="git_vault_header">Credentials</string>
@@ -3322,5 +3323,7 @@
     <string name="ssh_editor_endpoint_changed">The endpoint or user changed: the saved credential is kept and will be sent to the new endpoint. The trusted host key for the old endpoint, approval grants and the last test are reset — Test the host and confirm the new fingerprint before use.</string>
     <string name="ssh_export_orphan_warning">Warning: %1$s jump through a host that no longer exists. They are exported as missing their jump host, not as direct connections, and will be skipped on import until the jump host exists.</string>
     <string name="ssh_import_changes_header">Changes:</string>
+    <string name="ssh_import_and_more">…and %1$d more.</string>
+    <string name="ssh_jump_footer">This host connects through the jump host (ProxyJump), which may itself jump through another host, up to 5 hops. Every hop logs in with its own saved login and its host key must be trusted: Test connection walks the chain and asks for each fingerprint in order. It never connects directly instead.</string>
     <string name="ssh_notice_title">SSH hosts</string>
 </resources>

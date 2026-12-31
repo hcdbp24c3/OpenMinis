@@ -710,11 +710,21 @@ class PersistentShell(
      * Empty default for [previousKeys] preserves the original behaviour for
      * system broadcasts (TZ, proxy) that are only meant to overlay specific
      * keys, never wipe the user's env-var snapshot.
+     *
+     * Returns true when the snapshot is in force: written to the live
+     * shell, or remembered for replay into the next incarnation. False
+     * when writing to the live shell failed — the shell may then hold a
+     * PARTIAL environment (some exports/unsets landed, others not),
+     * which for a vault secret means a later command on this slot could
+     * still see it. A failed write therefore kills the shell: the slot
+     * respawns clean and replays [pendingEnv] (already updated to the
+     * new snapshot, so a post-command unset snapshot never replays the
+     * secret). The failure is never swallowed silently.
      */
     suspend fun applyEnvironment(
         envVars: Map<String, String>,
         previousKeys: Set<String> = emptySet(),
-    ) {
+    ): Boolean {
         // [T-android-env-first-turn] Remember the snapshot BEFORE the liveness
         // check, and remember it even if the write below fails.
         //
@@ -740,8 +750,15 @@ class PersistentShell(
         // drop the user's environment.
         pendingEnv = envVars
         pendingEnvPreviousKeys = previousKeys
-        if (!isAlive) return
-        writeEnvironment(envVars, previousKeys)
+        if (!isAlive) return true
+        if (writeEnvironment(envVars, previousKeys)) return true
+        Log.w(
+            TAG,
+            "environment write failed; recycling shell so no partial " +
+                "environment (possibly a vault secret) survives on this slot",
+        )
+        stop()
+        return false
     }
 
     /**
@@ -752,13 +769,18 @@ class PersistentShell(
     private var pendingEnv: Map<String, String> = emptyMap()
     private var pendingEnvPreviousKeys: Set<String> = emptySet()
 
-    /** Actually write the exports. Assumes the shell is up. */
+    /**
+     * Actually write the exports. Assumes the shell is up. False on any
+     * failure (no writer on a live shell, IO error mid-write): the
+     * caller must treat the shell's environment as unknown/partial.
+     * Never logs values, only that it failed.
+     */
     private suspend fun writeEnvironment(
         envVars: Map<String, String>,
         previousKeys: Set<String>,
-    ) {
-        val writer = stdinWriter ?: return
-        withContext(Dispatchers.IO) {
+    ): Boolean {
+        val writer = stdinWriter ?: return false
+        return withContext(Dispatchers.IO) {
             try {
                 for (key in previousKeys - envVars.keys) {
                     writer.write("unset $key\n")
@@ -769,8 +791,10 @@ class PersistentShell(
                     writer.write("export $key='$escaped'\n")
                 }
                 writer.flush()
+                true
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to apply env vars: ${e.message}")
+                Log.w(TAG, "Failed to apply env vars: ${e.javaClass.simpleName}")
+                false
             }
         }
     }
@@ -787,7 +811,15 @@ class PersistentShell(
     private suspend fun replayEnvironmentIfAny() {
         if (pendingEnv.isEmpty()) return
         if (!isAlive) return
-        writeEnvironment(pendingEnv, previousKeys = emptySet())
+        if (!writeEnvironment(pendingEnv, previousKeys = emptySet())) {
+            // Partial replay on a fresh shell: same rule as a failed
+            // apply — kill it rather than run commands over an unknown
+            // environment. The snapshot stays for the next incarnation;
+            // executeCommand then reports the shell not running instead
+            // of running bare or half-injected.
+            Log.w(TAG, "environment replay failed; recycling shell")
+            stop()
+        }
     }
 
     /**

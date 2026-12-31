@@ -30,7 +30,9 @@ import org.json.JSONObject
  *  - a host whose key is not pinned yet is REFUSED with instructions to
  *    Test it in Settings — these tools never prompt for trust and never
  *    accept a first key silently; a changed key fails closed in ssh
- *    itself (StrictHostKeyChecking=yes against the pins);
+ *    itself (StrictHostKeyChecking=yes against the pins). A host behind a
+ *    jump chain connects through every hop (generated config, per-hop
+ *    auth/trust); any unpinned hop refuses the whole call, naming that hop;
  *  - sub agents get none of these tools (not offered, and refused here);
  *  - the first `ssh_exec`/`ssh_job_start` from a conversation to a host
  *    that is not that conversation's environment asks the user once for
@@ -79,10 +81,11 @@ object SshAgentTools {
         AgentToolDefinition(
             name = HOSTS,
             description = "List the SSH hosts the user configured (name, id, aliases, user, login kind, default directory, " +
-                "whether the host key is trusted, last test). Never includes addresses or credentials. " +
+                "jump host chain when it connects through one, whether every hop's host key is trusted, last test). " +
+                "Never includes addresses or credentials. " +
                 "Call this before ssh_exec or ssh_job_start when you do not know the host names. " +
                 "A host that is not trusted yet cannot be used: tell the user to Test it in Settings > Agent Tools > SSH hosts " +
-                "and confirm the fingerprint; never try to bypass host-key checking.",
+                "and confirm the fingerprint of each hop in order; never try to bypass host-key checking.",
             parameters = mapOf("tool_title" to AgentToolParam("string", TITLE)),
             required = listOf("tool_title"),
             propertyOrdering = listOf("tool_title"),
@@ -259,7 +262,7 @@ object SshAgentTools {
                 if (p.defaultDir.isNotEmpty()) {
                     append(", default directory ").append(SshJobs.redactForDescribe(p.defaultDir))
                 }
-                jumpNames[p.id]?.let { append(", via jump host \"").append(it).append('"') }
+                jumpNames[p.id]?.let { append(", via jump host ").append(it) }
                 if (p.id in trustedIds) {
                     append("\n    host key trusted")
                     fingerprints[p.id]?.let { append(" (").append(it).append(')') }
@@ -276,12 +279,18 @@ object SshAgentTools {
         }
     }
 
-    /** Why a tool call on [profile] may not run for trust reasons, or null. */
-    fun untrustedText(profile: SshHostProfile): String {
-        val label = SshHostResolver.displayName(profile)
+    /**
+     * Why a tool call on [profile] may not run for trust reasons, or null.
+     * [hop] is the untrusted hop (the profile itself when direct).
+     */
+    fun untrustedText(profile: SshHostProfile, hop: SshHostProfile = profile): String {
+        val label = SshHostResolver.displayName(hop)
+        val via = if (hop.id == profile.id) "" else
+            " It is a jump hop on the way to \"${SshHostResolver.displayName(profile)}\"; " +
+                "Test connection on \"${SshHostResolver.displayName(profile)}\" walks the chain hop by hop."
         return "Error: this call was NOT run. The host key of \"$label\" is not trusted yet, and these tools " +
             "never accept a first key silently. Tell the user to open Settings > Agent Tools > SSH hosts, tap " +
-            "Test connection for \"$label\" and confirm the fingerprint. Do not retry until they have."
+            "Test connection for \"$label\" and confirm the fingerprint." + via + " Do not retry until they have."
     }
 
     // --------------------------------------------------------------- execute
@@ -328,7 +337,6 @@ object SshAgentTools {
 
     private fun hostsText(context: Context): String {
         val hosts = SshHostStore.profiles(context)
-        val byId = hosts.associateBy { it.id }
         val trusted = HashSet<String>()
         val fingerprints = HashMap<String, String>()
         val jumpNames = HashMap<String, String>()
@@ -336,13 +344,25 @@ object SshAgentTools {
         for (p in hosts) {
             val pinned = SshKnownHosts.pinned(context, p.host, p.port)
             if (pinned.isNotEmpty()) {
-                trusted.add(p.id)
                 // Every pinned key, not just the first (S-T8).
                 fingerprints[p.id] = pinned.joinToString("; ") {
                     SshKnownHosts.typeLabel(it.type) + " " + SshKnownHosts.fingerprint(it)
                 }
             }
-            byId[p.jumpHostId]?.let { jumpNames[p.id] = SshHostResolver.displayName(it) }
+            // Usable only when the whole chain is pinned and unbroken; a
+            // target pinned behind an untrusted hop is still refused.
+            val chain = SshHostResolver.jumpChain(hosts, p)
+            if (chain is SshHostResolver.Chain.Ok &&
+                chain.hops.all { SshKnownHosts.isPinned(context, it.host, it.port) }
+            ) {
+                trusted.add(p.id)
+            }
+            if (chain is SshHostResolver.Chain.Ok && chain.hops.size > 1) {
+                jumpNames[p.id] = chain.hops.dropLast(1)
+                    .joinToString(" then ") { "\"${SshHostResolver.displayName(it)}\"" }
+            } else if (p.jumpHostId.isNotEmpty()) {
+                jumpNames[p.id] = "a missing or broken jump chain (fix it in Settings)"
+            }
             SshHostStore.lastTest(context, p.id)?.let { lastTests[p.id] = it }
         }
         return renderHosts(hosts, trusted, fingerprints, jumpNames, lastTests)
@@ -362,8 +382,9 @@ object SshAgentTools {
 
     /** Null when [profile] may be connected to; otherwise the refusal text. */
     private fun trustGate(context: Context, profile: SshHostProfile): String? {
-        SshRunner.jumpRefusal(context, profile)?.let { return it }
-        if (!SshKnownHosts.isPinned(context, profile.host, profile.port)) return untrustedText(profile)
+        val (hops, chainError) = SshRunner.chainOf(context, profile)
+        if (hops == null) return chainError
+        SshRunner.firstUnpinned(context, hops)?.let { return untrustedText(profile, it) }
         return null
     }
 
@@ -391,12 +412,19 @@ object SshAgentTools {
     private fun clean(context: Context, profile: SshHostProfile, output: String): String =
         SecretRedactor.forToolOutput(
             context,
-            capOutput(SshCommand.scrub(SshCommand.stripCarriageReturns(output), profile)),
+            capOutput(
+                SshCommand.scrub(
+                    SshCommand.stripCarriageReturns(output),
+                    SshRunner.chainOrSelf(context, profile),
+                ),
+            ),
         )
 
     /** The failure text for a run, or null when the result is the command's own. */
-    private fun runFailure(profile: SshHostProfile, r: SshRunner.Result): String? {
-        SshCommand.classify(r.exitCode, r.output)?.let { return SshRunner.failureText(it, profile) }
+    private fun runFailure(context: Context, profile: SshHostProfile, r: SshRunner.Result): String? {
+        SshCommand.classify(r.exitCode, r.output)?.let {
+            return SshRunner.failureText(context, it, profile, r.output)
+        }
         if (r.exitCode == -1 && r.output.startsWith("Error: ")) return r.output
         return null
     }
@@ -537,7 +565,7 @@ object SshAgentTools {
         val timeoutS = clampTimeout(timeoutArg)
         val script = SshCommand.shellScript(cwd.ifEmpty { null }, command)
         val r = SshRunner.runTty(context, session, profile, script, timeoutS * 1000L)
-        runFailure(profile, r)?.let { return fail(it) }
+        runFailure(context, profile, r)?.let { return fail(it) }
         val label = SshHostResolver.displayName(profile)
         if (r.exitCode == 124) {
             return fail(
@@ -597,7 +625,7 @@ object SshAgentTools {
             SshJobs.update(context, pending.copy(status = SshJobs.Status.UNKNOWN))
             throw e
         }
-        runFailure(profile, r)?.let {
+        runFailure(context, profile, r)?.let {
             SshJobs.update(context, pending.copy(status = SshJobs.Status.UNKNOWN))
             return fail(
                 it + " Job record $id was kept in case the job did start; check ssh_job_status " +
@@ -668,7 +696,7 @@ object SshAgentTools {
         if (job == null || profile == null) return fail(error.orEmpty())
         recheck(context, profile)?.let { return fail(it) }
         val r = SshRunner.runScript(context, session, profile, SshJobs.probeScript(job.id), 45_000L)
-        runFailure(profile, r)?.let { return fail(it) }
+        runFailure(context, profile, r)?.let { return fail(it) }
         val probe = SshJobs.parseProbe(r.output)
         val youngPending = job.status == SshJobs.Status.PENDING &&
             System.currentTimeMillis() - job.startedAt < 120_000L
@@ -711,7 +739,7 @@ object SshAgentTools {
         recheck(context, profile)?.let { return fail(it) }
         val lines = args.optInt("lines", 100).coerceIn(1, 2000)
         val r = SshRunner.runScript(context, session, profile, SshJobs.logsScript(job.id, lines), 45_000L)
-        runFailure(profile, r)?.let { return fail(it) }
+        runFailure(context, profile, r)?.let { return fail(it) }
         val body = clean(context, profile, r.output).trimEnd()
         return ok(
             "Log of ${job.id} on \"${SshHostResolver.displayName(profile)}\" (last $lines lines, ${SshJobs.statusText(job)}):\n" +
@@ -772,7 +800,7 @@ object SshAgentTools {
         )?.let { return fail(it) }
         recheck(context, profile)?.let { return fail(it) }
         val r = SshRunner.runScript(context, session, profile, SshJobs.killScript(job.id, signal), 45_000L)
-        runFailure(profile, r)?.let { return fail(it) }
+        runFailure(context, profile, r)?.let { return fail(it) }
         return when (val state = SshJobs.parseKillState(r.output)) {
             "killed" -> {
                 SshJobs.update(context, job.copy(status = SshJobs.Status.KILLED, finishedAt = System.currentTimeMillis()))

@@ -299,7 +299,7 @@ object SshTools {
         }
         scratch.first.delete()
         val error = when {
-            failure != null -> SshRunner.failureText(failure, profile).replace("the command did NOT run on the host", "nothing was read or written on the host")
+            failure != null -> SshRunner.failureText(context, failure, profile, r.output).replace("the command did NOT run on the host", "nothing was read or written on the host")
             r.exitCode == -1 && r.output.startsWith("Error: ") -> r.output
             r.exitCode == EXIT_TOO_LARGE -> null
             else -> fileError(r.exitCode, path, SshHostResolver.displayName(profile))
@@ -324,7 +324,7 @@ object SshTools {
         }
         val failure = SshCommand.classify(r.exitCode, r.output)
         val error = when {
-            failure != null -> SshRunner.failureText(failure, profile).replace("the command did NOT run on the host", "the write did not complete on the host") +
+            failure != null -> SshRunner.failureText(context, failure, profile, r.output).replace("the command did NOT run on the host", "the write did not complete on the host") +
                 " Read the file before writing again."
             r.exitCode == -1 && r.output.startsWith("Error: ") -> r.output
             else -> fileError(r.exitCode, path, SshHostResolver.displayName(profile))
@@ -646,14 +646,14 @@ object SshTools {
             }
         }
         SshCommand.classify(r.exitCode, r.output)?.let {
-            return ToolExecutionResult(SshRunner.failureText(it, profile), false, toolTitle = title)
+            return ToolExecutionResult(SshRunner.failureText(context, it, profile, r.output), false, toolTitle = title)
         }
         if (r.exitCode == -1 && r.output.startsWith("Error: ")) return ToolExecutionResult(r.output, false, toolTitle = title)
         if (r.exitCode == SshCommand.EXIT_CD_FAILED) {
             return ToolExecutionResult("Error: the remote working directory ${dir ?: "~"} is not available on \"${SshHostResolver.displayName(profile)}\".", false, toolTitle = title)
         }
         if (r.exitCode == 124) return ToolExecutionResult("Error: the search on \"${SshHostResolver.displayName(profile)}\" timed out; narrow the path or pattern.", false, toolTitle = title)
-        val body = SshCommand.scrub(r.output, profile).lines().filterNot { it.trim().startsWith("(exit code:") }.joinToString("\n")
+        val body = SshCommand.scrub(r.output, SshRunner.chainOrSelf(context, profile)).lines().filterNot { it.trim().startsWith("(exit code:") }.joinToString("\n")
         return ToolExecutionResult(SearchTools.render(body, limit, empty) + note, true, toolTitle = title)
     }
 }

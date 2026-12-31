@@ -63,6 +63,22 @@ object SshHostStore {
      * Insert or replace by id. Returns false (and stores nothing) when [p] is
      * not valid, when another host already uses its name, or past the cap.
      */
+    /**
+     * Why [save] would refuse [p], in words for the import report
+     * (S-N6), or null when it would store. Mirrors [save]'s checks.
+     */
+    fun saveError(context: Context, p: SshHostProfile): String? {
+        SshProfileRules.errors(p).firstOrNull()?.let { return it }
+        val current = profiles(context)
+        SshProfileRules.nameConflict(current, p)?.let {
+            return "another host already uses the name \"${it.name}\""
+        }
+        if (current.none { it.id == p.id } && current.size >= SshProfileRules.MAX_PROFILES) {
+            return "at most ${SshProfileRules.MAX_PROFILES} hosts"
+        }
+        return null
+    }
+
     fun save(context: Context, p: SshHostProfile): Boolean {
         if (!SshProfileRules.isValid(p)) return false
         val current = profiles(context)
@@ -79,21 +95,44 @@ object SshHostStore {
                 // they do not carry to the new one (audit S-C3/S-C5). The
                 // saved credential itself is kept — the import preview /
                 // editor warns that it will be sent to the new endpoint.
-                ShellGrants.clearForKeyPrefix(context, "ssh:" + p.id + ":")
-                PermissionRules.clearSessionGrantsForScopePrefix("ssh:" + p.id + ":")
-                clearLastTest(context, p.id)
-                SshRunner.invalidateControlMasters(context, listOf(prior, p))
+                // Hosts that jump THROUGH this one lose theirs too: their
+                // chain just changed under the approval.
+                val affected = listOf(p) + transitiveDependents(next, p.id)
+                for (host in affected) {
+                    ShellGrants.clearForKeyPrefix(context, "ssh:" + host.id + ":")
+                    PermissionRules.clearSessionGrantsForScopePrefix("ssh:" + host.id + ":")
+                    clearLastTest(context, host.id)
+                }
+                SshRunner.invalidateControlMasters(context, listOf(prior, p) + affected)
                 if (endpointChanged && next.none {
                         it.id != p.id && it.host.equals(prior.host, ignoreCase = true) && it.port == prior.port
                     }
                 ) {
                     SshKnownHosts.forget(context, prior.host, prior.port)
                 }
-                SshRunner.refreshKnownHostsProjection(context)
+                SshRunner.purgeLegacySandboxFiles(context)
             }
         }
         bump()
         return true
+    }
+
+    /** Every host whose jump chain passes through [id], transitively. */
+    internal fun transitiveDependents(hosts: List<SshHostProfile>, id: String): List<SshHostProfile> {
+        val out = ArrayList<SshHostProfile>()
+        val seen = HashSet<String>()
+        var frontier = listOf(id)
+        while (frontier.isNotEmpty()) {
+            val next = ArrayList<String>()
+            for (host in hosts) {
+                if (host.jumpHostId in frontier && host.id != id && seen.add(host.id)) {
+                    out.add(host)
+                    next.add(host.id)
+                }
+            }
+            frontier = next
+        }
+        return out
     }
 
     /** Drop the persisted last-test snapshot of one host. */
@@ -112,13 +151,20 @@ object SshHostStore {
             it.host.equals(profile.host, ignoreCase = true) && it.port == profile.port
         }
         SshKnownHosts.forget(context, profile.host, profile.port)
-        for (p in affected) {
+        // Dependents jumping through a forgotten hop lose their grants and
+        // last test too: their chain is untrusted until it is re-approved.
+        val all = profiles(context)
+        val reset = affected + affected.flatMap { transitiveDependents(all, it.id) }
+            .distinctBy { it.id }
+        for (p in reset) {
             ShellGrants.clearForKeyPrefix(context, "ssh:" + p.id + ":")
             PermissionRules.clearSessionGrantsForScopePrefix("ssh:" + p.id + ":")
             clearLastTest(context, p.id)
         }
-        SshRunner.invalidateControlMasters(context, affected.ifEmpty { listOf(profile) })
-        SshRunner.refreshKnownHostsProjection(context)
+        SshRunner.invalidateControlMasters(context, reset.ifEmpty { listOf(profile) })
+        // No persistent known_hosts projection exists any more (each run
+        // binds its own copy); purge any pre-S-T10 leftovers instead.
+        SshRunner.purgeLegacySandboxFiles(context)
         bump()
         return affected.map { it.name }
     }
@@ -180,7 +226,7 @@ object SshHostStore {
         PermissionRules.clearSessionGrantsForScopePrefix("ssh:$id:")
         SshRunner.invalidateControlMasters(context, listOf(target))
         SshRunner.deleteKeyFile(context, id)
-        SshRunner.refreshKnownHostsProjection(context)
+        SshRunner.purgeLegacySandboxFiles(context)
         deleteJournals(context, id)
         bump()
         return DeleteResult.Deleted(jobsRemoved, jobIds, grantsRemoved)
@@ -204,6 +250,13 @@ object SshHostStore {
         val store = secrets(context)
         if (value.isEmpty()) store.edit().remove(passwordKey(id)).apply()
         else store.edit().putString(passwordKey(id), value).apply()
+        // A pooled connection authenticated with the old password must not
+        // be reused - for this host or any host jumping through it. (The
+        // chain-keyed socket name also changes with the credential; this
+        // closes the old master instead of leaving it unreachable.)
+        val hosts = profiles(context)
+        val affected = hosts.filter { it.id == id } + transitiveDependents(hosts, id)
+        if (affected.isNotEmpty()) SshRunner.invalidateControlMasters(context, affected)
         bump()
     }
 

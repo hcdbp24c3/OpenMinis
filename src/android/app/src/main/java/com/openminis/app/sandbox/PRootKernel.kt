@@ -695,7 +695,18 @@ object PRootKernel {
      *         /bin/sh -c "<command>"
      * ```
      */
-    fun buildProotCommand(shellCommand: String): List<String> {
+    /**
+     * [extraBindMounts] are linux path -> host path binds for THIS invocation
+     * only, applied after the global table so they win on a shared target.
+     * The SSH layer uses one to show its per-run private directory (key,
+     * secret, launcher) to the ssh process and to no other guest process:
+     * a local shell spawned without the bind sees only the empty placeholder
+     * directory in the rootfs (audit S-T10).
+     */
+    fun buildProotCommand(
+        shellCommand: String,
+        extraBindMounts: Map<String, String> = emptyMap(),
+    ): List<String> {
         check(isBooted) { "PRootKernel.boot() must be called before building commands" }
 
         val cmd = mutableListOf<String>()
@@ -741,6 +752,11 @@ object PRootKernel {
             if (linuxPath.startsWith(MOUNTS_LINUX_PREFIX)) {
                 Log.i(TAG, "proot bind mount: $hostPath -> $linuxPath")
             }
+        }
+
+        for ((linuxPath, hostPath) in extraBindMounts) {
+            cmd.add("-b")
+            cmd.add("$hostPath:$linuxPath")
         }
 
         // Native offload: route registered handler names to the host-side

@@ -71,22 +71,21 @@ object WebFetchTool {
             // Validate the initial URL before any socket is opened
             // (host rules, port rule, vault bound-origin exception).
             .addInterceptor(FetchUrlGuard.applicationGuard())
-            // [T-web-m5] ...and the URL check again for EVERY hop, before that
-            // hop's request is written. OkHttp does not consult a custom Dns for
-            // an IP-literal host, so a public page that 302s to
-            // `http://169.254.169.254/` was only caught after the fact.
+            // Second line only: redirects are followed MANUALLY
+            // (followRedirects=false below) so FetchUrlGuard.redirectDecision
+            // vets every hop — host rules, port rule, bound origin,
+            // credential strip, https downgrade — BEFORE a socket to that
+            // hop opens. These network interceptors re-check each hop that
+            // does go out, in case automatic following ever returns.
             .addNetworkInterceptor(FetchUrlGuard.hopGuard())
-            // [audit-p0a] Vault/credential headers are bound to the first
-            // origin: strip them on any redirect hop to another origin
-            // (scheme, host or port) instead of forwarding the secret.
             .addNetworkInterceptor(FetchUrlGuard.sensitiveHeaderGuard())
             // Record that the request reached the wire, so a vault
             // use-once entry is consumed only when actually sent.
             .addNetworkInterceptor(FetchUrlGuard.dispatchMarkGuard())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -337,6 +336,22 @@ object WebFetchTool {
             allowedOrigin = vaultResolution?.allowedOrigin?.let {
                 FetchUrlGuard.AllowedOrigin(it.scheme, it.host, it.port)
             },
+            // Audit trail for redirect handling: a credential stripped
+            // at an origin change, or a hop refused before connecting.
+            onRedirectEvent = if (context != null && vaultResolution != null) {
+                { result, origin ->
+                    val store = com.openminis.app.data.vault.SecureVault.store(context)
+                    vaultResolution.uses.forEach { use ->
+                        store.recordAudit(
+                            event = "redirect", entry = use.entry, scope = "fetch",
+                            result = result, approvalMode = use.approvalMode,
+                            target = origin,
+                        )
+                    }
+                }
+            } else {
+                null
+            },
         )
         // [T-secure-vault] Settle the vault uses by whether the secret
         // actually went out: dispatched consumes a use-once entry, a
@@ -477,7 +492,11 @@ object WebFetchTool {
                 .header("Accept", "text/plain, text/markdown")
                 .get()
                 .build()
-            readerClient().newCall(request).execute().use { response ->
+            executeFollowingRedirects(
+                readerClient(), request,
+                sensitiveHeaders = request.headers.names()
+                    .filter { FetchUrlGuard.isSensitiveHeaderName(it) }.toSet(),
+            ).use { response ->
                 if (!response.isSuccessful) return null
                 val bytes = HttpBodyReader.readCapped(response.body, MAX_BODY_BYTES)
                 val raw = String(bytes, Charsets.UTF_8)
@@ -515,7 +534,11 @@ object WebFetchTool {
                 .header("Content-Type", "application/json")
                 .post(payload.toRequestBody("application/json".toMediaTypeOrNull()))
                 .build()
-            readerClient().newCall(request).execute().use { response ->
+            executeFollowingRedirects(
+                readerClient(), request,
+                sensitiveHeaders = request.headers.names()
+                    .filter { FetchUrlGuard.isSensitiveHeaderName(it) }.toSet(),
+            ).use { response ->
                 if (!response.isSuccessful) return null
                 val bytes = HttpBodyReader.readCapped(response.body, MAX_BODY_BYTES)
                 val answer = WebSearchAuto.parseMcp(String(bytes, Charsets.UTF_8))
@@ -660,8 +683,78 @@ object WebFetchTool {
     }
 
     /**
+     * Execute [request], following redirects MANUALLY: every hop is
+     * decided by [FetchUrlGuard.redirectDecision] from the Location
+     * header before any socket to that hop opens, so a redirect to a
+     * private/metadata host, an odd port, or an https→http downgrade
+     * with a credential in flight is refused without ever connecting to
+     * it. Credential headers are stripped on an origin change; the
+     * caller hears about strips and blocks via [onRedirectEvent]
+     * (audit). Throws [java.io.IOException] on a blocked hop. The
+     * returned response is the final one; the caller closes it.
+     */
+    internal fun executeFollowingRedirects(
+        httpClient: OkHttpClient,
+        request: Request,
+        sensitiveHeaders: Set<String> = emptySet(),
+        allowedOrigin: FetchUrlGuard.AllowedOrigin? = null,
+        onRedirectEvent: ((result: String, origin: String) -> Unit)? = null,
+    ): okhttp3.Response {
+        var current = request
+        var hops = 0
+        while (true) {
+            val response = httpClient.newCall(current).execute()
+            val presentSensitive = sensitiveHeaders.filter { name ->
+                current.header(name) != null
+            }.toSet()
+            val decision = FetchUrlGuard.redirectDecision(
+                status = response.code,
+                method = current.method,
+                currentUrl = current.url.toString(),
+                location = response.header("Location"),
+                hopsSoFar = hops,
+                sensitiveHeaders = sensitiveHeaders,
+                hasCredential = presentSensitive.isNotEmpty(),
+                allowedOrigin = allowedOrigin,
+            )
+            when (decision) {
+                is FetchUrlGuard.RedirectDecision.NotRedirect -> return response
+                is FetchUrlGuard.RedirectDecision.Block -> {
+                    response.close()
+                    onRedirectEvent?.invoke("redirect_blocked", decision.origin)
+                    throw java.io.IOException("Blocked redirect: ${decision.reason}")
+                }
+                is FetchUrlGuard.RedirectDecision.Follow -> {
+                    response.close()
+                    hops += 1
+                    val stripped = decision.stripHeaders.filter { name ->
+                        current.header(name) != null
+                    }
+                    if (stripped.isNotEmpty()) {
+                        onRedirectEvent?.invoke("redirect_stripped", decision.origin)
+                    }
+                    val builder = current.newBuilder().url(decision.url)
+                    for (name in decision.stripHeaders) builder.removeHeader(name)
+                    if (decision.keepBody) {
+                        builder.method(decision.method, current.body)
+                    } else {
+                        builder.method(decision.method, null)
+                        builder.removeHeader("Content-Type")
+                        builder.removeHeader("Content-Length")
+                    }
+                    current = builder.build()
+                }
+            }
+        }
+    }
+
+    /**
      * One guarded request (plus bounded retries) and the conversion to the
      * requested format. Blocking: call it off the main thread.
+     * [onRedirectEvent] hears ("redirect_stripped"/"redirect_blocked",
+     * origin) for the vault audit ledger; a vault fetch is never retried
+     * ([retries] false), so one approved use is at most one dispatch
+     * chain and the use-once consume keys off the dispatch mark.
      */
     internal fun load(
         url: String,
@@ -678,6 +771,7 @@ object WebFetchTool {
         sensitiveHeaders: Set<String> = emptySet(),
         // Vault-bound origin allowed a non-standard port (exact match).
         allowedOrigin: FetchUrlGuard.AllowedOrigin? = null,
+        onRedirectEvent: ((result: String, origin: String) -> Unit)? = null,
     ): LoadResult {
         val dispatchMark = FetchUrlGuard.DispatchMark()
         // One total deadline for the whole call (connect + redirects + body),
@@ -732,7 +826,10 @@ object WebFetchTool {
         var attempt = 0
         while (true) {
             val outcome: LoadResult? = try {
-                effectiveClient.newCall(request).execute().use { response ->
+                executeFollowingRedirects(
+                    effectiveClient, request, sensitiveHeaders, allowedOrigin,
+                    onRedirectEvent,
+                ).use { response ->
                     val finalUrl = stripFragment(response.request.url.toString())
                     val finalPort = response.request.url.port
                     // [T-android-web-fetch] A redirect is a NEW URL, and the model
@@ -1043,7 +1140,8 @@ object WebFetchTool {
     internal fun describeFailure(url: String, e: Throwable, timeoutSeconds: Int): String {
         val message = e.message.orEmpty()
         return when {
-            message.contains("Blocked request hop") || message.contains("Blocked non-public DNS answer") ->
+            message.contains("Blocked request hop") || message.contains("Blocked redirect") ||
+                message.contains("Blocked non-public DNS answer") ->
                 "Error fetching $url: blocked by the URL guard — $message. " +
                     "The address (or a redirect from it) points at a local, private or metadata host."
             e is java.net.SocketTimeoutException || e is java.io.InterruptedIOException ->

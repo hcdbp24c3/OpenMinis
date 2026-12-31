@@ -44,11 +44,15 @@ object ShellExecutor {
         command: String,
         timeout: Long = DEFAULT_TIMEOUT_MS,
         environment: Map<String, String> = emptyMap(),
-        lineCallback: ((String) -> Unit)? = null
+        lineCallback: ((String) -> Unit)? = null,
+        /** Per-invocation PRoot binds (linux -> host); see PRootKernel.buildProotCommand. */
+        extraBindMounts: Map<String, String> = emptyMap(),
+        /** Stop the command after this many output characters (0 = no limit, S-T12). */
+        outputLimitChars: Long = 0,
     ): ShellResult = withContext(Dispatchers.IO) {
         check(PRootKernel.isBooted) { "PRootKernel must be booted before executing commands" }
 
-        val first = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = false)
+        val first = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = false, extraBindMounts = extraBindMounts, outputLimitChars = outputLimitChars)
         // [FIX-261030-14] Pick up proot's seccomp evidence lines for the log.
         ProotSeccompDiag.collect()
 
@@ -74,7 +78,7 @@ object ShellExecutor {
         // The retry deliberately reuses the caller's lineCallback: the first
         // attempt produced no output (that is a precondition of retrying), so
         // there is nothing to duplicate.
-        val retried = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = true)
+        val retried = runOnce(context, command, timeout, environment, lineCallback, noSeccomp = true, extraBindMounts = extraBindMounts, outputLimitChars = outputLimitChars)
         if (retried.exitCode == 0) {
             com.openminis.app.logging.AppLogger.warning(
                 TAG,
@@ -99,8 +103,10 @@ object ShellExecutor {
         environment: Map<String, String>,
         lineCallback: ((String) -> Unit)?,
         noSeccomp: Boolean,
+        extraBindMounts: Map<String, String> = emptyMap(),
+        outputLimitChars: Long = 0,
     ): ShellResult = withContext(Dispatchers.IO) {
-        val prootCommand = PRootKernel.buildProotCommand(command)
+        val prootCommand = PRootKernel.buildProotCommand(command, extraBindMounts)
 
         Log.d(TAG, "Executing: $command")
 
@@ -153,11 +159,14 @@ object ShellExecutor {
         // HeadTailCapture and ShellLineFeeder.
         val output = HeadTailCapture()
         var exitCode = -1
+        var ownProcess: Process? = null
+        var outputLimited = false
 
         try {
             withTimeout(timeout) {
                 // [T-shell-stall-yes-head] SIGPIPE unblocked in the child; see SpawnSignalMask.
                 val process = SpawnSignalMask.start(processBuilder)
+                ownProcess = process
                 currentProcess = process
 
                 try {
@@ -172,26 +181,37 @@ object ShellExecutor {
                             val text = String(buf, 0, n)
                             output.append(text)
                             lines?.feed(text)
+                            if (outputLimitChars > 0 && output.length > outputLimitChars) {
+                                // Flood cap (S-T12): stop the command,
+                                // not just the reading.
+                                outputLimited = true
+                                process.destroyForcibly()
+                                break
+                            }
                         }
                         lines?.flush()
                     }
 
-                    exitCode = process.waitFor()
+                    exitCode = if (outputLimited) {
+                        FreshProcessShell.OUTPUT_LIMIT_EXIT
+                    } else {
+                        process.waitFor()
+                    }
                 } finally {
-                    currentProcess = null
+                    if (currentProcess === process) currentProcess = null
                 }
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             Log.w(TAG, "Command timed out after ${timeout}ms: $command")
-            currentProcess?.destroyForcibly()
-            currentProcess = null
+            ownProcess?.destroyForcibly()
+            if (currentProcess === ownProcess) currentProcess = null
             output.append("\n[Command timed out after ${timeout / 1000}s]\n")
             exitCode = 124 // Standard timeout exit code
         } catch (oom: OutOfMemoryError) {
             // [FIX-261027-18] Last resort; the buffers above are bounded.
             Log.e(TAG, "Out of memory after ${output.length} chars of output: $command")
-            currentProcess?.destroyForcibly()
-            currentProcess = null
+            ownProcess?.destroyForcibly()
+            if (currentProcess === ownProcess) currentProcess = null
             return@withContext ShellResult(
                 output = FreshProcessShell.outputOverflowNotice(output.length),
                 exitCode = FreshProcessShell.OUTPUT_OVERFLOW_EXIT,
@@ -199,12 +219,15 @@ object ShellExecutor {
             )
         } catch (e: Exception) {
             Log.e(TAG, "Command failed: $command", e)
-            currentProcess?.destroyForcibly()
-            currentProcess = null
+            ownProcess?.destroyForcibly()
+            if (currentProcess === ownProcess) currentProcess = null
             output.append("\n[Error: ${e.message}]\n")
             exitCode = -1
         }
 
+        if (outputLimited) {
+            output.append("\n" + FreshProcessShell.outputLimitNotice(outputLimitChars))
+        }
         val durationMs = System.currentTimeMillis() - startTime
         Log.d(TAG, "Command completed in ${durationMs}ms with exit code $exitCode")
 

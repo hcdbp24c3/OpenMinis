@@ -11,7 +11,8 @@ import org.json.JSONObject
  * local command — streaming lines into the tool card, the timeout, Stop, live
  * and final secret masking, the exit-code suffix. This object only changes WHAT
  * runs: [prepare] turns the model's command into one local command
- * (`sh /root/.minis-ssh/r_<id>.sh`, a launcher that execs ssh), and [finish]
+ * (`sh /root/.minis-ssh-private/r_<id>.sh`, a launcher that execs ssh),
+ * and [finish]
  * cleans up and explains a connection failure.
  *
  * What still applies, and where:
@@ -44,6 +45,8 @@ object SshShell {
         val refusal: String?,
         /** The sandbox command to run instead of the model's command. */
         val localCommand: String,
+        /** Per-invocation binds the execution must carry (audit S-T10). */
+        val bindMounts: Map<String, String> = emptyMap(),
         internal val profile: SshHostProfile?,
         internal val run: SshRunner.Prepared?,
         internal val sessionId: String,
@@ -52,7 +55,7 @@ object SshShell {
         internal val dir: String?,
     )
 
-    private fun refuse(text: String) = Prepared(text, "", null, null, "", null, false, null)
+    private fun refuse(text: String) = Prepared(text, "", emptyMap(), null, null, "", null, false, null)
 
     /**
      * Null = this call runs in the local sandbox, unchanged. Otherwise either a
@@ -112,6 +115,7 @@ object SshShell {
         return Prepared(
             refusal = null,
             localCommand = run.command,
+            bindMounts = run.bindMounts,
             profile = profile,
             run = run,
             sessionId = fsSessionId,
@@ -135,9 +139,9 @@ object SshShell {
                 if (prepared.clearDir) SshEnvironment.setDir(context, prepared.sessionId, profile.id, null)
                 prepared.rememberDir?.let { SshEnvironment.setDir(context, prepared.sessionId, profile.id, it) }
             }
-            render(profile, prepared.dir, output, exitCode, failure)
+            render(profile, prepared.dir, output, exitCode, failure, SshRunner.chainOrSelf(context, profile))
         } catch (_: Exception) {
-            SshCommand.scrub(output, profile)
+            SshCommand.scrub(output, SshRunner.chainOrSelf(context, profile))
         }
     }
 
@@ -148,19 +152,21 @@ object SshShell {
         output: String,
         exitCode: Int,
         failure: SshCommand.Failure?,
+        hops: List<SshHostProfile> = listOf(profile),
     ): String {
-        val clean = SshCommand.scrub(SshCommand.stripCarriageReturns(output), profile)
+        val clean = SshCommand.scrub(SshCommand.stripCarriageReturns(output), hops)
         if (failure != null) {
             // ssh's own message is replaced by ours; anything the command printed
             // before the connection broke is kept above it.
             val kept = clean.lines()
                 .filterNot { isSshNoise(it) }
                 .joinToString("\n").trim()
-            val head = SshRunner.failureText(failure, profile)
+            val blamed = SshCommand.attributeHop(output, hops)
+            val head = SshRunner.failureText(failure, profile, hops, blamed)
             val started = kept.isNotEmpty() && failure != SshCommand.Failure.NO_CLIENT && failure != SshCommand.Failure.NO_BASE64
             return if (started) {
                 "$kept\n\n[SSH] The connection ended while the command was running: " +
-                    SshCommand.describe(failure, SshHostResolver.displayName(profile)) + " Whether the command finished on the host is unknown; check before repeating it."
+                    SshCommand.describe(failure, SshHostResolver.displayName(blamed)) + " Whether the command finished on the host is unknown; check before repeating it."
             } else {
                 head
             }

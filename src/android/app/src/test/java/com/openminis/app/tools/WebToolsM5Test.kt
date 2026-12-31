@@ -159,6 +159,10 @@ class WebToolsM5Test {
         val src = ProductionSources.read("tools/WebFetchTool.kt")
         assertTrue(src.contains(".dns(FetchUrlGuard.publicInternetDns())"))
         assertTrue(src.contains(".addNetworkInterceptor(FetchUrlGuard.hopGuard())"))
+        // Redirects are followed manually so every hop is vetted before
+        // its socket opens, never by OkHttp's automatic following.
+        assertTrue(src.contains(".followRedirects(false)"))
+        assertTrue(src.contains("FetchUrlGuard.redirectDecision("))
         // fetch_top goes through this same client: the search tool has no reader endpoint of its own.
         val search = ProductionSources.read("tools/WebSearchTool.kt")
         assertTrue(search.contains("WebFetchTool.excerpt("))

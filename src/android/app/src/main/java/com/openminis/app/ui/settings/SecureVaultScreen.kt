@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +52,9 @@ import com.openminis.app.ui.components.DialogTextField
 import com.openminis.app.ui.components.SecretKeyboardOptions
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * [T-secure-vault] Settings › Secure vault + the agent's entry dialog.
@@ -70,9 +74,11 @@ fun SecureVaultScreen(onBack: () -> Unit) {
     var entries by remember { mutableStateOf(store.entries()) }
     var approvalMode by remember { mutableStateOf(store.approvalMode) }
     var shellAllowed by remember { mutableStateOf(store.shellAllowed) }
-    var audit by remember { mutableStateOf(store.auditEvents(limit = 30)) }
+    var audit by remember { mutableStateOf(store.auditEvents(limit = 100)) }
     var confirmRotate by remember { mutableStateOf(false) }
     var rotateResult by remember { mutableStateOf<String?>(null) }
+    var rotating by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     // null = list; "" = adding; otherwise the id being edited.
     var editingId by remember { mutableStateOf<String?>(null) }
     val editing = entries.firstOrNull { it.id == editingId }
@@ -104,11 +110,13 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                         }.fold(
                             onSuccess = {
                                 entries = store.entries()
-                                audit = store.auditEvents(limit = 30)
+                                audit = store.auditEvents(limit = 100)
                                 editingId = null
                                 null
                             },
-                            onFailure = { "keystore" },
+                            onFailure = {
+                                if (it is IllegalArgumentException) "limit" else "keystore"
+                            },
                         )
                     }
                 } else {
@@ -138,10 +146,14 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                     }
                     val updated = updateResult.getOrNull()
                     if (updateResult.isFailure) {
-                        "keystore"
+                        if (updateResult.exceptionOrNull() is IllegalArgumentException) {
+                            "limit"
+                        } else {
+                            "keystore"
+                        }
                     } else if (updated != null) {
                         entries = store.entries()
-                        audit = store.auditEvents(limit = 30)
+                        audit = store.auditEvents(limit = 100)
                         editingId = null
                         null
                     } else if (payload != null && store.claimActive(editing)) {
@@ -200,7 +212,7 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                     onClick = {
                         approvalMode = mode
                         store.approvalMode = mode
-                        audit = store.auditEvents(limit = 30)
+                        audit = store.auditEvents(limit = 100)
                     },
                     showChevron = false,
                     trailing = {
@@ -209,7 +221,7 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                             onClick = {
                                 approvalMode = mode
                                 store.approvalMode = mode
-                                audit = store.auditEvents(limit = 30)
+                                audit = store.auditEvents(limit = 100)
                             },
                         )
                     },
@@ -222,7 +234,7 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                 onCheckedChange = {
                     shellAllowed = it
                     store.shellAllowed = it
-                    audit = store.auditEvents(limit = 30)
+                    audit = store.auditEvents(limit = 100)
                 },
             )
             SettingsRow(
@@ -291,20 +303,35 @@ fun SecureVaultScreen(onBack: () -> Unit) {
             onDismissRequest = { confirmRotate = false },
             text = { Text(stringResource(R.string.secure_vault_rotate_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmRotate = false
-                    val result = runCatching { store.rotateKey() }.getOrElse {
-                        SecureVaultStore.RotateResult(
-                            0, context.getString(R.string.secure_vault_keystore_error),
-                        )
-                    }
-                    rotateResult = result.error
-                        ?: context.getString(
-                            R.string.secure_vault_rotate_done, result.rotated,
-                        )
-                    entries = store.entries()
-                    audit = store.auditEvents(limit = 30)
-                }) {
+                TextButton(
+                    enabled = !rotating,
+                    onClick = {
+                        confirmRotate = false
+                        rotating = true
+                        // Re-sealing every entry is Keystore + disk work:
+                        // off the main thread, so a large vault cannot
+                        // jank or ANR the settings screen.
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { store.rotateKey() }.getOrElse {
+                                    SecureVaultStore.RotateResult(
+                                        0,
+                                        context.getString(
+                                            R.string.secure_vault_keystore_error,
+                                        ),
+                                    )
+                                }
+                            }
+                            rotateResult = result.error
+                                ?: context.getString(
+                                    R.string.secure_vault_rotate_done, result.rotated,
+                                )
+                            entries = store.entries()
+                            audit = store.auditEvents(limit = 100)
+                            rotating = false
+                        }
+                    },
+                ) {
                     Text(stringResource(R.string.secure_vault_rotate_title))
                 }
             },
@@ -363,7 +390,7 @@ private fun vaultSubtitle(entry: VaultEntry): String {
 private fun SecureVaultEditor(
     entry: VaultEntry?,
     onCancel: () -> Unit,
-    // Returns an error kind ("binding"/"duplicate"/"claimed"/"keystore") or null.
+    // Returns an error kind ("binding"/"duplicate"/"claimed"/"limit"/"keystore") or null.
     onSave: (name: String, kind: VaultKind, host: String, username: String, secret: String?, useOnce: Boolean) -> String?,
     onDelete: (() -> Unit)?,
 ) {
@@ -379,6 +406,7 @@ private fun SecureVaultEditor(
     val bindingError = stringResource(R.string.secure_vault_invalid_binding)
     val claimedError = stringResource(R.string.secure_vault_claimed)
     val keystoreError = stringResource(R.string.secure_vault_keystore_error)
+    val limitError = stringResource(R.string.secure_vault_limit_error)
     // FLAG_SECURE while the editor is open, like the request dialog: a
     // typed secret (even masked) stays out of screenshots/recents.
     val editorView = LocalView.current
@@ -454,6 +482,7 @@ private fun SecureVaultEditor(
                             null -> null
                             "binding" -> bindingError
                             "claimed" -> claimedError
+                            "limit" -> limitError
                             "keystore" -> keystoreError
                             else -> duplicateError
                         }
@@ -583,6 +612,7 @@ fun VaultRequestHost() {
         var saveError by remember { mutableStateOf<String?>(null) }
         val duplicateError = stringResource(R.string.secure_vault_duplicate_name)
         val keystoreError = stringResource(R.string.secure_vault_keystore_error)
+        val limitError = stringResource(R.string.secure_vault_limit_error)
 
         Dialog(
             onDismissRequest = { VaultRequestCenter.cancel(current.id) },
@@ -668,6 +698,15 @@ fun VaultRequestHost() {
                                 )
                                 if (!saved) {
                                     saveError = if (
+                                        secret.toByteArray(Charsets.UTF_8).size >
+                                        SecureVaultStore.MAX_SECRET_BYTES ||
+                                        username.toByteArray(Charsets.UTF_8).size >
+                                        SecureVaultStore.MAX_USERNAME_BYTES ||
+                                        name.trim().length > SecureVaultStore.MAX_NAME_CHARS ||
+                                        store.entries().size >= SecureVaultStore.MAX_ENTRIES
+                                    ) {
+                                        limitError
+                                    } else if (
                                         store.entries().any {
                                             it.name.equals(name.trim(), ignoreCase = true)
                                         }
