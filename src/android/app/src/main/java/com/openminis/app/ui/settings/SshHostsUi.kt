@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.stringResource
+import com.openminis.app.R
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -427,7 +429,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                 TextButton(onClick = {
                     clipboard.setText(AnnotatedString(json))
                     copied = true
-                }) { Text(if (copied) "Copied" else "Copy") }
+                }) { Text(stringResource(if (copied) R.string.common_copied else R.string.common_copy)) }
             },
             dismissButton = { TextButton(onClick = { showExport = false }) { Text("Done") } },
         )

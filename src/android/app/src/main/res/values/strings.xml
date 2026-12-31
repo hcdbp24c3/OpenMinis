@@ -825,6 +825,7 @@
     <string name="thinking_fmt_custom_title">Custom field path</string>
     <string name="thinking_fmt_custom_desc">Escape hatch: a dotted path plus a value at High for an endpoint not covered above.</string>
     <string name="common_share">Share</string>
+    <string name="common_copied">Copied</string>
     <string name="common_copy">Copy</string>
     <string name="appearance_title">Appearance</string>
     <string name="appearance_section_theme">Theme</string>
