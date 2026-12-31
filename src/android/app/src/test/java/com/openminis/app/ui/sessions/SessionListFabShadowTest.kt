@@ -21,10 +21,13 @@ class SessionListFabShadowTest {
 
     @Test fun `new chat pill fill is drawn before the clip, clip still before the long-press clickable`() {
         // [T-android-design-d] Solid pill, no glass under the fill.
-        val fill = chatFab.indexOf(".background(minisFabColor(), DesignD.PillShape)")
+        val fill = chatFab.indexOf(".background(MaterialTheme.colorScheme.primary, DesignD.PillShape)")
         val clip = chatFab.indexOf(".clip(DesignD.PillShape)\n") // the modifier line, not a comment mentioning it
         val click = chatFab.indexOf(".combinedClickable(")
         assertTrue("pill fill present", fill >= 0)
+        // Primary/onPrimary pair: white on the diluted glass tint was 2.15-2.30:1 in light presets.
+        assertTrue("pill label uses onPrimary", chatFab.contains("MaterialTheme.colorScheme.onPrimary"))
+        assertTrue("no diluted fab tint on the pill", !chatFab.contains("minisFabColor"))
         assertTrue("no glass under the solid pill", !chatFab.contains(".chatGlass("))
         assertTrue("fill before clip", fill < clip)
         assertTrue("clip before combinedClickable (pill ripple)", clip in 0 until click)
