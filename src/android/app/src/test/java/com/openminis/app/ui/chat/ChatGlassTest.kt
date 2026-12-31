@@ -145,10 +145,8 @@ class ChatGlassTest {
         assertNull(glassOutlineColor(GLASS_BUTTON, dark = false, border = Color.Black))
         assertNull(glassOutlineColor(GLASS_BAR, dark = false, border = Color.Black))
         assertNull(glassOutlineColor(GLASS_FLOATING_ICON, dark = false, border = Color.Black))
-        // [UI-261119-01] The home page's round search button takes the
-        // hairline in the light theme only, and is otherwise the plain
-        // button glass. [T-android-design-d] New chat left the glass family:
-        // it is a solid pill now.
+        // [UI-261119-01] The home page's two round buttons take the hairline in
+        // the light theme only, and are otherwise the plain button glass.
         for (outlined in listOf(GLASS_OUTLINED_BUTTON, GLASS_OUTLINED_TINTED_BUTTON)) {
             assertEquals(Color.Black, glassOutlineColor(outlined, dark = false, border = Color.Black))
             assertNull(glassOutlineColor(outlined, dark = true, border = Color.Black))
@@ -156,8 +154,7 @@ class ChatGlassTest {
         assertEquals(GLASS_BUTTON, GLASS_OUTLINED_BUTTON.copy(lightOutline = false))
         assertEquals(GLASS_TINTED_BUTTON, GLASS_OUTLINED_TINTED_BUTTON.copy(lightOutline = false))
         val home = ProductionSources.read("ui/sessions/SessionListScreen.kt").substringAfter("private fun DualFabRow(")
-        assertTrue(home.contains("GLASS_OUTLINED_BUTTON,"))
-        assertTrue(!home.contains("GLASS_OUTLINED_TINTED_BUTTON,"))
+        assertTrue(home.contains("GLASS_OUTLINED_TINTED_BUTTON,") && home.contains("GLASS_OUTLINED_BUTTON,"))
         // ...and so do the chat's scroll buttons.
         assertTrue(ProductionSources.read("ui/chat/ChatGlass.kt").contains(".chatGlass(backdrop, CircleShape, GLASS_OUTLINED_BUTTON)"))
     }

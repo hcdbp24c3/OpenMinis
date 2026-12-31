@@ -6,9 +6,6 @@ import android.content.SharedPreferences
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.animateColorAsState
-import com.openminis.app.ui.theme.DesignD
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -193,21 +190,6 @@ fun setReturnKeySendsMessage(context: Context, sends: Boolean) {
         .apply()
 }
 
-
-/**
- * [T-android-design-d] Send↔Stop morph: whichever button replaces the
- * other scales in from 0.8 with the Standard easing instead of popping,
- * and the Send fill animates between its enabled/disabled colours.
- */
-@Composable
-private fun rememberMorphScale(): Float {
-    val scale = remember { Animatable(0.8f) }
-    LaunchedEffect(Unit) {
-        scale.animateTo(1f, tween(DesignD.MotionShortMs, easing = DesignD.MotionEasing))
-    }
-    return scale.value
-}
-
 /**
  * [T-send-longpress-return-mode] The composer's Send / Enqueue button.
  *
@@ -244,17 +226,13 @@ fun ComposerSendButton(
         }
     }
     val a11yLabel = stringResource(R.string.send_return_mode_a11y_action)
-    val morphScale = rememberMorphScale()
-    val sendFill by animateColorAsState(
-        if (canActivate && !busy) ChatColors.sendButton else ChatColors.sendButtonDisabled,
-        tween(DesignD.MotionShortMs, easing = DesignD.MotionEasing),
-        label = "sendFill",
-    )
     Box(
         modifier = modifier
             .size(38.dp)
-            .graphicsLayer { scaleX = morphScale; scaleY = morphScale }
-            .background(sendFill, CircleShape)
+            .background(
+                if (canActivate && !busy) ChatColors.sendButton else ChatColors.sendButtonDisabled,
+                CircleShape,
+            )
             .clip(CircleShape)
             .combinedClickable(
                 onClick = {
@@ -567,11 +545,9 @@ fun ComposerStopButton(
         }
     }
     val a11yLabel = stringResource(R.string.stop_mode_a11y_action)
-    val morphScale = rememberMorphScale()
     Box(
         modifier = modifier
             .size(38.dp)
-            .graphicsLayer { scaleX = morphScale; scaleY = morphScale }
             .alpha(if (locked) 0.4f else 1f)
             .background(Color(0xFFFF3B30), CircleShape)
             .clip(CircleShape)
