@@ -304,9 +304,13 @@ class AuditP0aTest {
             ),
         )
 
-        // Wiring: the guard is on the fetch client and requests are tagged.
+        // Wiring: redirects are decided manually before connecting (the
+        // strip happens there), the network guard stays as a second
+        // line, and requests are tagged.
         val fetch = ProductionSources.read("tools/WebFetchTool.kt")
         assertTrue(fetch.contains("sensitiveHeaderGuard()"))
+        assertTrue(fetch.contains(".followRedirects(false)"))
+        assertTrue(fetch.contains("FetchUrlGuard.redirectDecision("))
         assertTrue(fetch.contains("FetchUrlGuard.SensitiveHeaders"))
         val guard = ProductionSources.read("tools/FetchUrlGuard.kt")
         assertTrue(guard.contains("removeHeader"))

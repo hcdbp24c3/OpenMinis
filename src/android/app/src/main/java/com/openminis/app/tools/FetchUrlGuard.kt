@@ -112,13 +112,158 @@ object FetchUrlGuard {
     internal fun normalizeHost(host: String): String =
         host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
 
+    // ── manual redirect policy ──────────────────────────────────────────────
+    //
+    // The fetch client runs with followRedirects=false and asks this pure
+    // policy about every 3xx BEFORE opening a socket to the next hop. The
+    // old shape (OkHttp follows, network interceptors vet each hop) still
+    // TCP/TLS-connected to a redirect target — private/metadata host, odd
+    // port — before the guard could refuse it: a connect-scan/timing/SNI
+    // oracle into the local network. Deciding here, from the Location
+    // header alone, means a refused hop is never connected to at all.
+
+    /** Redirect hops one fetch may follow before it is refused as a loop. */
+    internal const val MAX_REDIRECT_HOPS = 10
+
+    internal sealed class RedirectDecision {
+        /** Not a redirect we follow; the response is the answer. */
+        object NotRedirect : RedirectDecision()
+
+        /**
+         * Follow to [url] with [method]; [keepBody] false drops the body
+         * (and its Content-Type/Length). [stripHeaders] names credential
+         * headers that must not travel to the new origin. [origin] is the
+         * new origin in audit-safe form (scheme://host[:port]).
+         */
+        class Follow(
+            val url: String,
+            val method: String,
+            val keepBody: Boolean,
+            val stripHeaders: Set<String>,
+            val origin: String,
+        ) : RedirectDecision()
+
+        /** Refuse before connecting; [reason] is model/audit readable. */
+        class Block(val reason: String, val origin: String) : RedirectDecision()
+    }
+
+    /**
+     * Decide one redirect hop, pure and unit-tested. [currentUrl] is the
+     * URL that was just requested, [location] the raw Location header,
+     * [hopsSoFar] how many redirects this fetch already followed,
+     * [sensitiveHeaders] the credential header names bound to the FIRST
+     * origin, [hasCredential] whether any of them is actually present on
+     * the current request (a vault/caller credential is in flight).
+     *
+     * Rules: 301/302/303/307/308 only; the target is resolved against the
+     * current URL, fragment dropped, and judged by [hopBlockedReason]
+     * (host rules + port rule + bound-origin exception) before any
+     * connect; an https→http downgrade while a credential is in flight is
+     * refused outright rather than stripped-and-continued (the bound
+     * origin asked for the secret in clear); any other origin change
+     * strips the sensitive headers (plus Authorization/Cookie) and the
+     * fetch continues without them. Method semantics follow browsers /
+     * RFC 9110: 303 becomes GET (HEAD stays HEAD) without a body, 301/302
+     * turn POST into GET without a body, 307/308 keep method and body.
+     */
+    internal fun redirectDecision(
+        status: Int,
+        method: String,
+        currentUrl: String,
+        location: String?,
+        hopsSoFar: Int,
+        sensitiveHeaders: Set<String>,
+        hasCredential: Boolean,
+        allowedOrigin: AllowedOrigin? = null,
+    ): RedirectDecision {
+        if (status !in intArrayOf(301, 302, 303, 307, 308)) {
+            return RedirectDecision.NotRedirect
+        }
+        val rawLocation = location?.trim().orEmpty()
+        if (rawLocation.isEmpty()) return RedirectDecision.NotRedirect
+        if (hopsSoFar >= MAX_REDIRECT_HOPS) {
+            return RedirectDecision.Block(
+                "too many redirects (over $MAX_REDIRECT_HOPS hops)",
+                originOf(currentUrl),
+            )
+        }
+        val current = runCatching { URI(currentUrl) }.getOrNull()
+            ?: return RedirectDecision.Block("unparseable current URL", "")
+        val resolved = runCatching { current.resolve(rawLocation) }.getOrNull()
+            ?: return RedirectDecision.Block("unparseable redirect target", "")
+        val scheme = resolved.scheme?.lowercase().orEmpty()
+        val host = normalizeHost(resolved.host.orEmpty())
+        val port = if (resolved.port > 0) resolved.port
+        else if (scheme == "http") 80 else 443
+        val origin = originOf(scheme, host, port)
+        // Rebuild without fragment/userinfo so nothing downstream has to
+        // re-derive what was vetted; hopBlockedReason judges the result.
+        // Raw path/query are kept verbatim: decoding %2F to / (or %20 to
+        // a space) would silently retarget the hop.
+        val shownHost = if (host.contains(':')) "[$host]" else host
+        val target = buildString {
+            append(scheme).append("://").append(shownHost)
+            if (resolved.port > 0) append(':').append(resolved.port)
+            append(resolved.rawPath.orEmpty())
+            resolved.rawQuery?.let { append('?').append(it) }
+        }
+        if (runCatching { URI(target) }.isFailure) {
+            return RedirectDecision.Block("unparseable redirect target", origin)
+        }
+        hopBlockedReason(target, port, allowedOrigin)?.let { reason ->
+            return RedirectDecision.Block("redirect blocked: $reason", origin)
+        }
+        val currentScheme = current.scheme?.lowercase().orEmpty()
+        val currentHost = normalizeHost(current.host.orEmpty())
+        val currentPort = if (current.port > 0) current.port
+        else if (currentScheme == "http") 80 else 443
+        if (hasCredential && currentScheme == "https" && scheme == "http") {
+            return RedirectDecision.Block(
+                "redirect blocked: https to http downgrade while a credential is in flight",
+                origin,
+            )
+        }
+        val strip = if (shouldStripSensitive(
+                currentScheme, currentHost, scheme, host,
+                originalPort = currentPort, port = port,
+            )
+        ) {
+            sensitiveHeaders + setOf("Authorization", "Cookie")
+        } else {
+            emptySet()
+        }
+        val upperMethod = method.uppercase()
+        val (nextMethod, keepBody) = when (status) {
+            303 -> (if (upperMethod == "HEAD") "HEAD" else "GET") to false
+            301, 302 ->
+                if (upperMethod == "POST") "GET" to false else upperMethod to true
+            else -> upperMethod to true // 307/308 preserve method and body
+        }
+        return RedirectDecision.Follow(target, nextMethod, keepBody, strip, origin)
+    }
+
+    /** Audit-safe origin rendering: scheme://host[:port], IPv6 bracketed. */
+    internal fun originOf(scheme: String, host: String, port: Int): String {
+        if (scheme.isEmpty() || host.isEmpty()) return ""
+        val shown = if (host.contains(':')) "[$host]" else host
+        val defaultPort = if (scheme == "http") 80 else 443
+        return if (port == defaultPort) "$scheme://$shown" else "$scheme://$shown:$port"
+    }
+
+    internal fun originOf(url: String): String {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return ""
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val port = if (uri.port > 0) uri.port else if (scheme == "http") 80 else 443
+        return originOf(scheme, normalizeHost(uri.host.orEmpty()), port)
+    }
+
     /**
      * Application interceptor: validates the initial URL (host rules,
      * port rule, bound-origin exception) before any socket is opened.
-     * Redirect hops still pass the network [hopGuard] before their
-     * request is written, but a redirect target is connected to before
-     * that check — closing that last gap needs manual redirect handling,
-     * which this guard deliberately does not pretend to do.
+     * Redirect hops are decided by [redirectDecision] before their
+     * socket opens too; the network [hopGuard]/[sensitiveHeaderGuard]
+     * stay installed as a second line if a future client re-enables
+     * automatic following.
      */
     internal fun applicationGuard(): Interceptor = Interceptor { chain ->
         val request = chain.request()
