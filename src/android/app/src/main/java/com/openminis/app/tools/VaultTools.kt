@@ -483,10 +483,32 @@ object VaultTools {
      * A vault reference inside a header value: the `vault:` prefix in any
      * case ("Vault:<id>" is the same ref), then an id or a spaceless
      * entry name. The character set is bounded so trailing punctuation
-     * ("vault:<id>,") is not swallowed into the ref. A name containing
-     * spaces is referenced by id (vault_list shows both).
+     * ("vault:<id>,") is not swallowed into the ref, and trailing
+     * `.`/`-`/`_` are trimmed back off by [headerRefMatches] so a
+     * sentence-final period ("Bearer vault:<id>.") is not either. A
+     * name containing spaces is referenced by id (vault_list shows both).
      */
     private val HEADER_REF = Regex("(?i:vault:)([A-Za-z0-9][A-Za-z0-9._\\-]*)")
+
+    /** One reference as written (trailing punctuation trimmed) + its range. */
+    internal class HeaderRefMatch(val value: String, val range: IntRange)
+
+    /**
+     * References in [value], with trailing `.`/`-`/`_` punctuation
+     * trimmed from each match: those characters are legal inside an id
+     * or name, but at the end they are far more often sentence
+     * punctuation the model added than part of the reference, and
+     * swallowing them made the lookup fail. The trimmed characters
+     * stay in the header value, outside the substituted span.
+     */
+    internal fun headerRefMatches(value: String): List<HeaderRefMatch> =
+        HEADER_REF.findAll(value).map { match ->
+            var end = match.range.last
+            // Keep at least the first id/name character.
+            val floor = match.range.first + VaultEntry.REF_PREFIX.length
+            while (end > floor && value[end] in "._-") end--
+            HeaderRefMatch(value.substring(match.range.first, end + 1), match.range.first..end)
+        }.toList()
 
     /** Any `vault:`-looking text, well-formed or not. */
     private val VAULT_LIKE = Regex("(?i)vault:")
@@ -507,14 +529,14 @@ object VaultTools {
 
     /** References in one header value, in order, exactly as written. */
     internal fun headerRefs(value: String): List<String> =
-        HEADER_REF.findAll(value).map { it.value }.toList()
+        headerRefMatches(value).map { it.value }
 
     /**
      * Non-null when [value] contains vault-looking text that is not a
      * well-formed reference — the caller refuses instead of sending it.
      */
     internal fun malformedRefError(headerName: String, value: String): String? {
-        val wellFormed = HEADER_REF.findAll(value).map { it.range }.toList()
+        val wellFormed = headerRefMatches(value).map { it.range }
         for (match in VAULT_LIKE.findAll(value)) {
             if (wellFormed.none { match.range.first in it }) {
                 return "Error: malformed vault reference in header $headerName. " +
@@ -547,6 +569,29 @@ object VaultTools {
     internal fun basicAuthValue(username: String, password: String): String =
         "Basic " + java.util.Base64.getEncoder()
             .encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
+
+    /**
+     * Non-null when a login cannot be sent as HTTP Basic without
+     * silently failing at the server: RFC 7617 forbids `:` in the
+     * username (the server would split at the wrong colon), and a
+     * non-ASCII username/password has no agreed charset — servers
+     * decoding ISO-8859-1 reject UTF-8 bytes with an opaque 401.
+     * Refused with the reason instead of sent to fail quietly.
+     */
+    internal fun basicAuthError(entryName: String, username: String, password: String): String? =
+        when {
+            username.contains(':') ->
+                "Error: vault entry \"$entryName\" has a username containing ':', " +
+                    "which HTTP Basic cannot represent (RFC 7617). Nothing was " +
+                    "sent. Use vault_env in shell_execute for this login."
+            username.any { it.code > 0x7e } || password.any { it.code > 0x7e } ->
+                "Error: vault entry \"$entryName\" has a non-ASCII username or " +
+                    "password, which HTTP Basic cannot encode unambiguously " +
+                    "(no charset is declared, so servers may decode it as " +
+                    "ISO-8859-1 and reject it). Nothing was sent. Use " +
+                    "vault_env in shell_execute for this login."
+            else -> null
+        }
 
     /**
      * Resolved fetch headers plus the uses to settle. [allowedOrigin] is
@@ -626,7 +671,7 @@ object VaultTools {
                 // Malformed vault-looking text is refused, never sent
                 // literally and never cached as an ordinary header.
                 malformedRefError(name, value)?.let { return failAudited(it) }
-                val matches = HEADER_REF.findAll(value).toList()
+                val matches = headerRefMatches(value)
                 if (matches.isEmpty()) {
                     headerValueError(name, value)?.let { return failAudited(it) }
                     out[name] = value
@@ -637,7 +682,8 @@ object VaultTools {
                 // once: substituted secret text is never re-scanned, so
                 // a secret that happens to contain another entry's ref
                 // cannot trigger a second, chained substitution.
-                val resolvedMatches = ArrayList<Pair<MatchResult, VaultRequestCenter.ResolvedUse>>()
+                val resolvedMatches =
+                    ArrayList<Pair<HeaderRefMatch, VaultRequestCenter.ResolvedUse>>()
                 for (match in matches) {
                     val ref = match.value
                     val entry = store.entry(ref)
@@ -682,13 +728,23 @@ object VaultTools {
                     // the app builds base64(username:password) bound to
                     // this origin. "Bearer <login ref>" would send the
                     // bare password as a token — refused with the fix.
-                    val trimmed = value.trim()
+                    // Trailing sentence punctuation is not part of the
+                    // ref (see headerRefMatches), so it does not stop
+                    // the whole-value / Basic forms matching either.
+                    val trimmed = value.trim().trimEnd('.', '-', '_')
                     val onlyRef = resolvedMatches.size == 1 &&
                         trimmed.equals(resolvedMatches[0].first.value, ignoreCase = true)
                     val basicRef = resolvedMatches.size == 1 &&
                         Regex("(?i)Basic\\s+" + Regex.escape(resolvedMatches[0].first.value))
                             .matches(trimmed)
+                    val basicError = basicAuthError(
+                        loginUse.entry.name,
+                        loginUse.secret.username,
+                        loginUse.secret.secret,
+                    )
                     when {
+                        basicError != null && (onlyRef || basicRef) ->
+                            return failAudited(basicError)
                         loginUse.secret.username.isEmpty() -> return failAudited(
                             "Error: vault entry \"${loginUse.entry.name}\" is a login " +
                                 "with no username, so HTTP Basic cannot be built. " +

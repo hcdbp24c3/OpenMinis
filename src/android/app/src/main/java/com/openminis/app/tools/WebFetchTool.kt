@@ -470,9 +470,9 @@ object WebFetchTool {
      */
     internal fun readerFetch(url: String): LoadedPage? {
         val deadline = System.currentTimeMillis() + READER_DEADLINE_MS
-        readerViaJina(url)?.let { return it }
+        readerViaJina(url, deadline)?.let { return it }
         if (System.currentTimeMillis() > deadline) return null
-        return readerViaParallel(url)
+        return readerViaParallel(url, deadline)
     }
 
     private const val READER_DEADLINE_MS = 25_000L
@@ -484,7 +484,7 @@ object WebFetchTool {
         .connectTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private fun readerViaJina(url: String): LoadedPage? {
+    private fun readerViaJina(url: String, deadlineMs: Long): LoadedPage? {
         return try {
             val request = Request.Builder()
                 .url("https://r.jina.ai/" + url)
@@ -496,6 +496,12 @@ object WebFetchTool {
                 readerClient(), request,
                 sensitiveHeaders = request.headers.names()
                     .filter { FetchUrlGuard.isSensitiveHeaderName(it) }.toSet(),
+                // The reader chain's one deadline covers every hop,
+                // not READER_TIMEOUT_SECONDS per hop.
+                deadlineMs = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() + READER_TIMEOUT_SECONDS * 1000,
+                ),
             ).use { response ->
                 if (!response.isSuccessful) return null
                 val bytes = HttpBodyReader.readCapped(response.body, MAX_BODY_BYTES)
@@ -519,7 +525,7 @@ object WebFetchTool {
         }
     }
 
-    private fun readerViaParallel(url: String): LoadedPage? {
+    private fun readerViaParallel(url: String, deadlineMs: Long): LoadedPage? {
         return try {
             val payload = WebSearchAuto.mcpRequest(
                 "web_fetch",
@@ -538,6 +544,10 @@ object WebFetchTool {
                 readerClient(), request,
                 sensitiveHeaders = request.headers.names()
                     .filter { FetchUrlGuard.isSensitiveHeaderName(it) }.toSet(),
+                deadlineMs = minOf(
+                    deadlineMs,
+                    System.currentTimeMillis() + READER_TIMEOUT_SECONDS * 1000,
+                ),
             ).use { response ->
                 if (!response.isSuccessful) return null
                 val bytes = HttpBodyReader.readCapped(response.body, MAX_BODY_BYTES)
@@ -692,6 +702,12 @@ object WebFetchTool {
      * caller hears about strips and blocks via [onRedirectEvent]
      * (audit). Throws [java.io.IOException] on a blocked hop. The
      * returned response is the final one; the caller closes it.
+     *
+     * [deadlineMs] is ONE deadline for the whole chain: each hop's
+     * call timeout is the time remaining, so a 10-hop chain cannot
+     * hold the tool for 11x the caller's timeout. The final hop's
+     * call timeout also covers reading its body. Null keeps the
+     * client's own per-call timeout (test fakes).
      */
     internal fun executeFollowingRedirects(
         httpClient: OkHttpClient,
@@ -699,11 +715,28 @@ object WebFetchTool {
         sensitiveHeaders: Set<String> = emptySet(),
         allowedOrigin: FetchUrlGuard.AllowedOrigin? = null,
         onRedirectEvent: ((result: String, origin: String) -> Unit)? = null,
+        deadlineMs: Long? = null,
+        nowMs: () -> Long = System::currentTimeMillis,
     ): okhttp3.Response {
         var current = request
         var hops = 0
         while (true) {
-            val response = httpClient.newCall(current).execute()
+            val hopClient = if (deadlineMs == null) {
+                httpClient
+            } else {
+                val remaining = remainingMs(deadlineMs, nowMs())
+                if (remaining <= 0) {
+                    throw java.io.InterruptedIOException(
+                        "timed out: redirect chain exceeded its total deadline",
+                    )
+                }
+                // newBuilder shares the pool/dispatcher; only the
+                // per-call timeout shrinks to the time left.
+                httpClient.newBuilder()
+                    .callTimeout(remaining, TimeUnit.MILLISECONDS)
+                    .build()
+            }
+            val response = hopClient.newCall(current).execute()
             val presentSensitive = sensitiveHeaders.filter { name ->
                 current.header(name) != null
             }.toSet()
@@ -716,6 +749,7 @@ object WebFetchTool {
                 sensitiveHeaders = sensitiveHeaders,
                 hasCredential = presentSensitive.isNotEmpty(),
                 allowedOrigin = allowedOrigin,
+                hasBody = current.body != null,
             )
             when (decision) {
                 is FetchUrlGuard.RedirectDecision.NotRedirect -> return response
@@ -739,8 +773,16 @@ object WebFetchTool {
                         builder.method(decision.method, current.body)
                     } else {
                         builder.method(decision.method, null)
-                        builder.removeHeader("Content-Type")
-                        builder.removeHeader("Content-Length")
+                        // Every header describing the dropped body goes,
+                        // not just Type/Length: a stale Content-Encoding
+                        // or Digest on a bodyless GET misleads the hop.
+                        for (name in listOf(
+                            "Content-Type", "Content-Length",
+                            "Content-Encoding", "Content-Digest",
+                            "Content-MD5", "Content-Language",
+                        )) {
+                            builder.removeHeader(name)
+                        }
                     }
                     current = builder.build()
                 }
@@ -774,8 +816,12 @@ object WebFetchTool {
         onRedirectEvent: ((result: String, origin: String) -> Unit)? = null,
     ): LoadResult {
         val dispatchMark = FetchUrlGuard.DispatchMark()
-        // One total deadline for the whole call (connect + redirects + body),
-        // not just per-read: a trickling server must not hold the tool open.
+        // One total deadline for the whole call (connect + every
+        // redirect hop + body, retries included), not a fresh
+        // callTimeout per hop: a slow 10-hop chain must not hold the
+        // tool for ~11x timeout_seconds. executeFollowingRedirects
+        // shrinks each hop's call timeout to the time remaining.
+        val deadlineMs = System.currentTimeMillis() + timeoutSeconds * 1000L
         val effectiveClient = client.newBuilder()
             .callTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
             .readTimeout(timeoutSeconds.toLong(), TimeUnit.SECONDS)
@@ -828,7 +874,7 @@ object WebFetchTool {
             val outcome: LoadResult? = try {
                 executeFollowingRedirects(
                     effectiveClient, request, sensitiveHeaders, allowedOrigin,
-                    onRedirectEvent,
+                    onRedirectEvent, deadlineMs = deadlineMs,
                 ).use { response ->
                     val finalUrl = stripFragment(response.request.url.toString())
                     val finalPort = response.request.url.port
@@ -992,6 +1038,10 @@ object WebFetchTool {
         "full", "all", "page" -> "full"
         else -> "auto"
     }
+
+    /** Milliseconds left until [deadlineMs] at [nowMs]; <= 0 = expired. */
+    internal fun remainingMs(deadlineMs: Long, nowMs: Long): Long =
+        deadlineMs - nowMs
 
     /** The URL without its `#fragment`; everything else untouched. */
     internal fun stripFragment(url: String): String {

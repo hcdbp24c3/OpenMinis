@@ -322,10 +322,15 @@ object VaultScrubber {
             // Wrapped base64 at the widths common tools emit. The flexible
             // patterns cover arbitrary widths for forms up to their cap;
             // these literal wraps keep longer secrets covered too.
-            for (form in listOf(b64, b64.trimEnd('='))) {
-                for (width in listOf(32, 40, 48, 56, 64, 76, 80, 100, 120)) {
-                    out += wrapColumns(form, width, "\n")
-                    out += wrapColumns(form, width, "\r\n")
+            // Capped: 36 wrapped copies of a multi-KB form are pure
+            // registration-time memory/CPU; the exact and unwrapped
+            // encoded forms above still cover a large secret.
+            if (b64.length <= MAX_WRAPPED_FORM_CHARS) {
+                for (form in listOf(b64, b64.trimEnd('='))) {
+                    for (width in listOf(32, 40, 48, 56, 64, 76, 80, 100, 120)) {
+                        out += wrapColumns(form, width, "\n")
+                        out += wrapColumns(form, width, "\r\n")
+                    }
                 }
             }
             val hex = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
@@ -348,7 +353,10 @@ object VaultScrubber {
                 out += form.lowercase()
                 out += form.lowercase().trimEnd('=')
             }
-            out += base58Encode(bytes)
+            // base58 is O(n^2); past the cap its form is not registered
+            // (a >1 KiB secret's base58 echo is not a realistic leak
+            // shape, and registration runs on the settings save path).
+            if (bytes.size <= MAX_BASE58_BYTES) out += base58Encode(bytes)
             out += quotedPrintableForms(bytes)
             out += htmlEntityForms(value)
             // Full \uXXXX for every character (ensure_ascii only escapes
@@ -369,7 +377,15 @@ object VaultScrubber {
      * at an arbitrary width or hex grouped with spaces still masks.
      * Compiled patterns; no literal braces, safe for Android's ICU regex.
      */
-    fun flexiblePatterns(value: String): List<Regex> {
+    fun flexiblePatterns(value: String): List<Regex> =
+        flexiblePatternsWithForms(value).map { it.second }
+
+    /**
+     * [flexiblePatterns] paired with the canonical form each pattern
+     * matches, so the scrub prefilter can probe for the form's prefix
+     * before paying for a regex scan (see [Prepared]).
+     */
+    internal fun flexiblePatternsWithForms(value: String): List<Pair<String, Regex>> {
         val bytes = value.toByteArray(Charsets.UTF_8)
         if (bytes.size < DERIVED_MIN_BYTES) return emptyList()
         // Compiling a pattern per scrub call was pure repeated CPU on
@@ -392,17 +408,26 @@ object VaultScrubber {
             java.util.Base64.getUrlEncoder().encodeToString(bytes),
             eolB64, eolB64.trimEnd('='),
             b32, b32.trimEnd('='), b32.lowercase().trimEnd('='),
-            base58Encode(bytes),
         ).distinct().filter { it.length in 12..MAX_FLEXIBLE_FORM_CHARS }
-        val patterns = ArrayList<Regex>()
+            .let { base ->
+                if (bytes.size <= MAX_BASE58_BYTES) {
+                    (base + base58Encode(bytes)).distinct()
+                        .filter { it.length in 12..MAX_FLEXIBLE_FORM_CHARS }
+                } else {
+                    base
+                }
+            }
+        val patterns = ArrayList<Pair<String, Regex>>()
         patterns += forms.sortedByDescending { it.length }.map { form ->
-            Regex(form.map { Regex.escape(it.toString()) }.joinToString("[ \\t\\r\\n]*"))
+            form to Regex(
+                form.map { Regex.escape(it.toString()) }.joinToString("[ \\t\\r\\n]*"),
+            )
         }
         // Mixed-case hex and mixed-case percent-every-byte: each hex
         // digit matches either case, whitespace may intervene. No
         // literal braces, safe for Android's ICU regex.
         if (hex.length in 12..MAX_FLEXIBLE_FORM_CHARS) {
-            patterns += Regex(
+            patterns += hex to Regex(
                 hex.map { ch ->
                     if (ch in 'a'..'f') "[${ch}${ch.uppercaseChar()}]" else ch.toString()
                 }.joinToString("[ \\t\\r\\n]*"),
@@ -410,7 +435,7 @@ object VaultScrubber {
         }
         val percentEvery = bytes.joinToString("") { "%%%02x".format(it.toInt() and 0xff) }
         if (percentEvery.length in 12..MAX_FLEXIBLE_FORM_CHARS) {
-            patterns += Regex(
+            patterns += percentEvery to Regex(
                 percentEvery.map { ch ->
                     if (ch in 'a'..'f') "[${ch}${ch.uppercaseChar()}]"
                     else Regex.escape(ch.toString())
@@ -430,8 +455,14 @@ object VaultScrubber {
      * multi-KB secret's pattern compile/scan cost bounded.
      */
     const val MAX_FLEXIBLE_FORM_CHARS = 2048
+
+    /** Largest secret whose base58 form is registered (O(n^2) encode). */
+    const val MAX_BASE58_BYTES = 1024
+
+    /** Largest base64 form whose wrapped literal copies are registered. */
+    const val MAX_WRAPPED_FORM_CHARS = 8192
     private const val MAX_CACHED_PATTERN_SETS = 64
-    private val patternCache = HashMap<String, List<Regex>>()
+    private val patternCache = HashMap<String, List<Pair<String, Regex>>>()
 
     internal fun sha256Hex(bytes: ByteArray): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -445,24 +476,170 @@ object VaultScrubber {
         if (text.isEmpty() || values.isEmpty()) return text
         val variants = values.flatMap { variants(it) }.distinct()
             .sortedByDescending { it.length }
-        val patterns = values.flatMap { flexiblePatterns(it) }
-        return scrubPrepared(text, variants, patterns)
+        val patterns = values.flatMap { flexiblePatternsWithForms(it) }
+        return Prepared(variants, patterns).scrub(text)
     }
 
-    internal fun scrubPrepared(
-        text: String,
-        variants: List<String>,
-        patterns: List<Regex>,
-    ): String {
-        if (text.isEmpty()) return text
-        var out = text
-        for (variant in variants) {
-            if (out.contains(variant)) out = out.replace(variant, MASK)
+    /**
+     * A prepared scrub set: literal [variants] (longest first) plus
+     * flexible [patterns] with their canonical forms, behind a cheap
+     * single-pass prefilter.
+     *
+     * Scrubbing runs on every tool result and every live shell line,
+     * and since scrub-after-restart the set holds every stored entry,
+     * so the old shape — a `contains` per variant and a regex scan per
+     * pattern, per line — was O(entries x output). Instead, each
+     * variant/pattern contributes a short probe (its first
+     * [PROBE_CHARS] non-whitespace characters, lowercased) to an
+     * Aho-Corasick automaton. One pass over the text's whitespace-free
+     * lowercase skeleton finds every probe that could match: a literal
+     * variant present in the text has its probe in the skeleton, and a
+     * whitespace-tolerant pattern match likewise has its form's probe
+     * there (mixed-case hex/percent forms probe lowercase). Only
+     * candidates then pay for the exact `contains`/regex work, so an
+     * ordinary line costs one skeleton build plus one automaton pass,
+     * however many entries are registered. Coverage is unchanged: the
+     * probe is a necessary condition for every form, never a filter
+     * that can drop a real match. After a replacement the scan repeats
+     * (bounded), so a form assembled by an earlier mask joining two
+     * halves is still caught, as the sequential scan caught it.
+     */
+    internal class Prepared(
+        private val variants: List<String>,
+        private val patterns: List<Pair<String, Regex>>,
+    ) {
+        /** Candidate ids: variant index, or variants.size + pattern index. */
+        private val alwaysCandidates: List<Int>
+        private val automaton: ProbeAutomaton
+
+        init {
+            val probes = ArrayList<Pair<String, Int>>()
+            val always = ArrayList<Int>()
+            fun addProbe(form: String, id: Int) {
+                // Per-char lowercase, exactly as the skeleton is built:
+                // String.lowercase() can expand a char (e.g. dotted
+                // capital I) into two, which the skeleton never does,
+                // and the probe would then never hit.
+                val probe = form.filter { !it.isWhitespace() }
+                    .map { it.lowercaseChar() }.joinToString("")
+                    .take(PROBE_CHARS)
+                if (probe.isEmpty()) always += id else probes += probe to id
+            }
+            variants.forEachIndexed { index, variant -> addProbe(variant, index) }
+            patterns.forEachIndexed { index, (form, _) ->
+                addProbe(form, variants.size + index)
+            }
+            alwaysCandidates = always
+            automaton = ProbeAutomaton(probes)
         }
-        for (pattern in patterns) {
-            out = pattern.replace(out, MASK)
+
+        val isEmpty: Boolean get() = variants.isEmpty() && patterns.isEmpty()
+
+        fun scrub(text: String): String {
+            if (text.isEmpty() || isEmpty) return text
+            var out = text
+            repeat(MAX_SCRUB_PASSES) {
+                val candidates = candidatesIn(out)
+                if (candidates.isEmpty()) return out
+                var changed = false
+                // Variants longest-first (the list order), as before.
+                for (index in variants.indices) {
+                    if (index !in candidates) continue
+                    val variant = variants[index]
+                    if (out.contains(variant)) {
+                        out = out.replace(variant, MASK)
+                        changed = true
+                    }
+                }
+                for (index in patterns.indices) {
+                    if (variants.size + index !in candidates) continue
+                    val replaced = patterns[index].second.replace(out, MASK)
+                    if (replaced != out) {
+                        out = replaced
+                        changed = true
+                    }
+                }
+                if (!changed) return out
+            }
+            return out
         }
-        return out
+
+        private fun candidatesIn(text: String): Set<Int> {
+            val skeleton = StringBuilder(text.length)
+            for (ch in text) {
+                if (!ch.isWhitespace()) skeleton.append(ch.lowercaseChar())
+            }
+            val found = HashSet(alwaysCandidates)
+            automaton.scan(skeleton) { found += it }
+            return found
+        }
+
+        companion object {
+            /** Probe length: long enough to be rare, short enough to hit. */
+            const val PROBE_CHARS = 12
+            private const val MAX_SCRUB_PASSES = 3
+        }
+    }
+
+    /**
+     * Aho-Corasick over probe strings: one pass reports every probe id
+     * whose text occurs in the scanned skeleton. Built once per
+     * [Prepared] set (registration time), scanned per output line.
+     */
+    internal class ProbeAutomaton(probes: List<Pair<String, Int>>) {
+        private val next = ArrayList<HashMap<Char, Int>>()
+        private val fail = ArrayList<Int>()
+        private val output = ArrayList<List<Int>>()
+
+        init {
+            next += HashMap()
+            fail += 0
+            output += emptyList()
+            for ((probe, id) in probes) {
+                var node = 0
+                for (ch in probe) {
+                    val child = next[node][ch]
+                    node = if (child != null) {
+                        child
+                    } else {
+                        next[node][ch] = next.size
+                        next += HashMap()
+                        fail += 0
+                        output += emptyList()
+                        next.size - 1
+                    }
+                }
+                output[node] = output[node] + id
+            }
+            // Failure links, breadth-first; outputs inherit through them
+            // so a probe that is a suffix of another still reports.
+            val queue = ArrayDeque<Int>()
+            for ((_, child) in next[0]) {
+                fail[child] = 0
+                queue.addLast(child)
+            }
+            while (queue.isNotEmpty()) {
+                val node = queue.removeFirst()
+                if (output[fail[node]].isNotEmpty()) {
+                    output[node] = output[node] + output[fail[node]]
+                }
+                for ((ch, child) in next[node]) {
+                    var f = fail[node]
+                    while (f != 0 && ch !in next[f]) f = fail[f]
+                    fail[child] = next[f][ch] ?: 0
+                    queue.addLast(child)
+                }
+            }
+        }
+
+        fun scan(text: CharSequence, onHit: (Int) -> Unit) {
+            var node = 0
+            for (ch in text) {
+                while (node != 0 && ch !in next[node]) node = fail[node]
+                node = next[node][ch] ?: 0
+                for (id in output[node]) onHit(id)
+            }
+        }
     }
 
     /**
@@ -501,26 +678,34 @@ object VaultScrubber {
         return out.toString()
     }
 
-    /** Bitcoin-alphabet base58; leading zero bytes become leading '1's. */
+    /**
+     * Bitcoin-alphabet base58; leading zero bytes become leading '1's.
+     * O(n^2) in the input, so callers cap registration at
+     * [MAX_BASE58_BYTES]; the digit buffer is a preallocated [IntArray]
+     * (no boxing) sized by the log58(256) expansion bound.
+     */
     internal fun base58Encode(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
         var zeros = 0
         while (zeros < bytes.size && bytes[zeros].toInt() == 0) zeros++
-        val digits = ArrayList<Int>()
+        val digits = IntArray((bytes.size - zeros) * 138 / 100 + 2)
+        var digitCount = 0
         for (i in zeros until bytes.size) {
             var carry = bytes[i].toInt() and 0xff
-            for (j in digits.indices) {
+            for (j in 0 until digitCount) {
                 carry += digits[j] shl 8
                 digits[j] = carry % 58
                 carry /= 58
             }
             while (carry > 0) {
-                digits += carry % 58
+                digits[digitCount++] = carry % 58
                 carry /= 58
             }
         }
-        return "1".repeat(zeros) +
-            digits.reversed().joinToString("") { BASE58_ALPHABET[it].toString() }
+        val out = StringBuilder(zeros + digitCount)
+        repeat(zeros) { out.append('1') }
+        for (j in digitCount - 1 downTo 0) out.append(BASE58_ALPHABET[digits[j]])
+        return out.toString()
     }
 
     /**
@@ -656,10 +841,19 @@ object VaultScrubber {
 object VaultSessionSecrets {
     private val lock = Any()
     private val variants = LinkedHashSet<String>()
-    private val patterns = ArrayList<Regex>()
+    private val patterns = ArrayList<Pair<String, Regex>>()
     private val registered = HashSet<String>()
-    /** [variants] longest-first, rebuilt only when registration adds. */
-    private var sortedVariants: List<String> = emptyList()
+
+    /**
+     * The prepared scrub set (variants + patterns + probe automaton).
+     * Registration only marks it dirty; the rebuild (sort + automaton)
+     * happens once on the next scrub, so registering every stored
+     * entry at store open is not O(entries^2) rebuilds, and scrubbing
+     * a line never re-sorts, re-copies or recompiles anything.
+     */
+    private var prepared: VaultScrubber.Prepared =
+        VaultScrubber.Prepared(emptyList(), emptyList())
+    private var preparedDirty = false
 
     fun register(secret: VaultSecret) = register(secret, preUse = false)
 
@@ -676,11 +870,13 @@ object VaultSessionSecrets {
 
     private fun register(secret: VaultSecret, preUse: Boolean) {
         registerValue(secret.secret, preUse)
-        // A login username is metadata, but a long one (an email) is still
-        // worth masking; a short common word ("admin") is not.
-        if (secret.username.length >= VaultScrubber.MIN_SCRUB_LENGTH) {
-            registerValue(secret.username, preUse)
-        }
+        // The username alone is NOT registered: it is an identifier
+        // (often an email), not a secret, and masking it corrupted
+        // ordinary output — `git log`, `git config user.email`, any
+        // line naming the account — from the moment the app opened,
+        // before the entry was ever used. Only the password and forms
+        // containing it are scrubbed. (A username identical to the
+        // password is covered by the password registration itself.)
         // The basic-auth combo, whose base64 is what an Authorization
         // header carries.
         if (secret.username.isNotEmpty() && secret.secret.isNotEmpty()) {
@@ -700,18 +896,23 @@ object VaultSessionSecrets {
             } else {
                 forms
             }
-            patterns += VaultScrubber.flexiblePatterns(value)
-            sortedVariants = variants.sortedByDescending { it.length }
+            patterns += VaultScrubber.flexiblePatternsWithForms(value)
+            preparedDirty = true
         }
     }
 
     fun scrub(text: String): String {
-        val prepared: Pair<List<String>, List<Regex>>
-        synchronized(lock) {
-            if (variants.isEmpty()) return text
-            prepared = sortedVariants to patterns.toList()
+        val current = synchronized(lock) {
+            if (preparedDirty) {
+                prepared = VaultScrubber.Prepared(
+                    variants.sortedByDescending { it.length },
+                    patterns.toList(),
+                )
+                preparedDirty = false
+            }
+            prepared
         }
-        return VaultScrubber.scrubPrepared(text, prepared.first, prepared.second)
+        return current.scrub(text)
     }
 
     internal fun clearForTest() {
@@ -719,7 +920,8 @@ object VaultSessionSecrets {
             variants.clear()
             patterns.clear()
             registered.clear()
-            sortedVariants = emptyList()
+            prepared = VaultScrubber.Prepared(emptyList(), emptyList())
+            preparedDirty = false
         }
     }
 }
@@ -783,8 +985,11 @@ class SecureVaultStore(
         val quarantineKey = KEY_ENTRIES_QUARANTINE_PREFIX +
             VaultScrubber.sha256Hex(raw.toByteArray(Charsets.UTF_8)).take(16)
         if (!metadata.contains(quarantineKey)) {
-            metadata.edit().putString(quarantineKey, raw).commit()
-            recordAuditLocked("store_corrupt", null, "settings", "quarantined")
+            // Audit only when the copy landed: a failing commit must
+            // not mint a fresh "quarantined" event on every attempt.
+            if (metadata.edit().putString(quarantineKey, raw).commit()) {
+                recordAuditLocked("store_corrupt", null, "settings", "quarantined")
+            }
         }
         return true
     }
@@ -897,7 +1102,9 @@ class SecureVaultStore(
             secrets.edit().remove(entry.id).commit()
             throw IllegalStateException("Could not store the credential; nothing was saved.")
         }
-        VaultSessionSecrets.registerPreUse(secret)
+        // Scrub registration is best-effort after the commit: a
+        // failure here must not report a saved entry as failed.
+        runCatching { VaultSessionSecrets.registerPreUse(secret) }
         recordAuditLocked(
             event = "created",
             entry = entry, scope = auditScope, result = "ok",
@@ -982,7 +1189,9 @@ class SecureVaultStore(
             if (existing.sealedKey != newSecretKey) {
                 secrets.edit().remove(existing.sealedKey).commit()
             }
-            VaultSessionSecrets.registerPreUse(merged)
+            // Scrub registration is best-effort after the commit: a
+            // failure here must not report a saved entry as failed.
+            runCatching { VaultSessionSecrets.registerPreUse(merged) }
         }
         recordAuditLocked(event = "updated", entry = entry, scope = "settings", result = "ok")
         entry
@@ -1012,7 +1221,9 @@ class SecureVaultStore(
         if (entry.sealedKey != newSecretKey) {
             secrets.edit().remove(entry.sealedKey).commit()
         }
-        VaultSessionSecrets.registerPreUse(secret)
+        // Scrub registration is best-effort after the commit: a
+        // failure here must not report a saved entry as failed.
+        runCatching { VaultSessionSecrets.registerPreUse(secret) }
         recordAuditLocked(event = "updated", entry = entry, scope = "settings", result = "ok")
         true
     }
@@ -1093,20 +1304,74 @@ class SecureVaultStore(
         var registered = 0
         for (entry in all) {
             val secret = runCatching { secret(entry) }.getOrNull() ?: continue
-            VaultSessionSecrets.registerPreUse(secret)
+            runCatching { VaultSessionSecrets.registerPreUse(secret) }
             registered++
         }
         registered
     }
 
+    /**
+     * Sealed blobs quarantined by the last sweep instead of deleted
+     * (see [sweepOrphanSecretsLocked]); 0 when there are none. The
+     * settings screen surfaces this so an empty-looking vault with
+     * preserved blobs does not read as "everything is gone".
+     */
+    @Volatile
+    private var orphanQuarantineCount = 0
+
+    fun quarantinedOrphanCount(): Int = orphanQuarantineCount
+
+    /**
+     * Remove sealed blobs no entry points at (crash between sealed
+     * write and metadata commit, or after a delete) — but only the
+     * small, expected kind. When the metadata is empty while blobs
+     * exist, or orphans outnumber live entries by more than
+     * [ORPHAN_SWEEP_SLACK], the likelier story is a one-sided restore
+     * or reset metadata: exactly when the blobs are the only copy of
+     * the credentials. Those are quarantined in place (never deleted,
+     * never copied) and audited once per distinct orphan set, so a
+     * repair can still recover them. Internal
+     * EncryptedSharedPreferences keyset keys are never orphans: the
+     * library's getAll() already excludes them, and the name check
+     * here is the second line — sweeping a keyset would orphan every
+     * secret in the store.
+     */
     private fun sweepOrphanSecretsLocked(all: List<VaultEntry>) {
         val live = all.map { it.sealedKey }.toSet()
         val orphans = runCatching { secrets.all.keys }.getOrDefault(emptySet())
-            .filter { it !in live }
-        if (orphans.isEmpty()) return
+            .filter { it !in live && !isInternalSecretsKey(it) }
+        if (orphans.isEmpty()) {
+            orphanQuarantineCount = 0
+            return
+        }
+        val suspicious = all.isEmpty() || orphans.size > live.size + ORPHAN_SWEEP_SLACK
+        if (suspicious) {
+            orphanQuarantineCount = orphans.size
+            val marker = VaultScrubber.sha256Hex(
+                orphans.sorted().joinToString("\n").toByteArray(Charsets.UTF_8),
+            ).take(16)
+            if (metadata.getString(KEY_ORPHAN_QUARANTINE, null) != marker &&
+                metadata.edit().putString(KEY_ORPHAN_QUARANTINE, marker).commit()
+            ) {
+                recordAuditLocked(
+                    "store_orphan", null, "settings", "quarantined",
+                    target = "x${orphans.size}",
+                )
+            }
+            return
+        }
+        orphanQuarantineCount = 0
         val editor = secrets.edit()
         orphans.forEach { editor.remove(it) }
-        editor.commit()
+        if (editor.commit()) {
+            if (metadata.contains(KEY_ORPHAN_QUARANTINE)) {
+                metadata.edit().remove(KEY_ORPHAN_QUARANTINE).commit()
+            }
+            recordAuditLocked(
+                "store_orphan", null, "settings", "swept",
+                target = "x${orphans.size}",
+            )
+        }
     }
 
     // ── use-once claim ──────────────────────────────────────────────────────
@@ -1171,6 +1436,14 @@ class SecureVaultStore(
         recordAuditLocked(event, entry, scope, result, approvalMode, target)
     }
 
+    // Audit-flood state (in memory only): repeatable, model-triggerable
+    // events are coalesced so ~500 malformed fetches cannot evict the
+    // real history or commit to disk 500 times. See recordAuditLocked.
+    private val noisyAuditLastWriteMs = HashMap<String, Long>()
+    private var noisyAuditWindowStartMs: Long? = null
+    private var noisyAuditWritesInWindow = 0
+    private var suppressedNoisyAudits = 0
+
     private fun recordAuditLocked(
         event: String,
         entry: VaultEntry?,
@@ -1179,6 +1452,34 @@ class SecureVaultStore(
         approvalMode: VaultApprovalMode? = null,
         target: String = "",
     ) {
+        val now = clock()
+        if (event in NOISY_AUDIT_EVENTS) {
+            // One write per identical noisy event per window, and a
+            // global cap per window however the keys vary; the rest
+            // are counted and summarised on the next written event.
+            // Real uses/changes are never coalesced.
+            val windowStart = noisyAuditWindowStartMs
+            if (windowStart == null || now - windowStart >= NOISY_AUDIT_WINDOW_MS) {
+                noisyAuditWindowStartMs = now
+                noisyAuditWritesInWindow = 0
+            }
+            val key = listOf(event, scope, result, entry?.ref.orEmpty(), target)
+                .joinToString("|")
+            val lastSame = noisyAuditLastWriteMs[key]
+            if ((lastSame != null && now - lastSame < NOISY_AUDIT_WINDOW_MS) ||
+                noisyAuditWritesInWindow >= MAX_NOISY_AUDIT_WRITES_PER_WINDOW
+            ) {
+                suppressedNoisyAudits++
+                return
+            }
+            noisyAuditLastWriteMs[key] = now
+            noisyAuditWritesInWindow++
+            if (noisyAuditLastWriteMs.size > 64) {
+                noisyAuditLastWriteMs.entries.removeIf {
+                    now - it.value >= NOISY_AUDIT_WINDOW_MS
+                }
+            }
+        }
         val raw = metadata.getString(KEY_AUDIT, null)
         val all = if (raw == null) {
             emptyList()
@@ -1186,8 +1487,19 @@ class SecureVaultStore(
             runCatching { json.decodeFromString<List<VaultAuditEvent>>(raw) }
                 .getOrDefault(emptyList())
         }
-        val next = (all + VaultAuditEvent(
-            atMs = clock(),
+        val additions = ArrayList<VaultAuditEvent>()
+        if (suppressedNoisyAudits > 0) {
+            additions += VaultAuditEvent(
+                atMs = now,
+                event = "audit_suppressed",
+                scope = "settings",
+                result = "coalesced",
+                target = "x$suppressedNoisyAudits",
+            )
+            suppressedNoisyAudits = 0
+        }
+        additions += VaultAuditEvent(
+            atMs = now,
             event = event,
             entryName = entry?.name.orEmpty(),
             entryRef = entry?.ref.orEmpty(),
@@ -1195,8 +1507,42 @@ class SecureVaultStore(
             result = result,
             approvalMode = approvalMode?.wire.orEmpty(),
             target = target,
-        )).takeLast(MAX_AUDIT_EVENTS)
-        metadata.edit().putString(KEY_AUDIT, json.encodeToString(next)).commit()
+        )
+        metadata.edit()
+            .putString(KEY_AUDIT, json.encodeToString(retainAuditEvents(all + additions)))
+            .commit()
+    }
+
+    /**
+     * Retention with a quota: noisy events keep at most
+     * [MAX_NOISY_AUDIT_RETAINED] of the [MAX_AUDIT_EVENTS] slots, so
+     * even a flood that varies its keys cannot push real uses and
+     * changes out of the ledger. Order is preserved.
+     */
+    internal fun retainAuditEvents(events: List<VaultAuditEvent>): List<VaultAuditEvent> {
+        if (events.size <= MAX_AUDIT_EVENTS &&
+            events.count { it.event in NOISY_AUDIT_EVENTS } <= MAX_NOISY_AUDIT_RETAINED
+        ) {
+            return events
+        }
+        // Plain events get every slot the noisy quota does not use.
+        val noisyTotal = events.count { it.event in NOISY_AUDIT_EVENTS }
+        val plainCap = MAX_AUDIT_EVENTS - minOf(noisyTotal, MAX_NOISY_AUDIT_RETAINED)
+        var noisyKept = 0
+        var plainKept = 0
+        val keep = BooleanArray(events.size)
+        for (index in events.indices.reversed()) {
+            if (events[index].event in NOISY_AUDIT_EVENTS) {
+                if (noisyKept < MAX_NOISY_AUDIT_RETAINED) {
+                    keep[index] = true
+                    noisyKept++
+                }
+            } else if (plainKept < plainCap) {
+                keep[index] = true
+                plainKept++
+            }
+        }
+        return events.filterIndexed { index, _ -> keep[index] }
     }
 
     // ── key rotation ────────────────────────────────────────────────────────
@@ -1246,6 +1592,20 @@ class SecureVaultStore(
     fun rotateKey(): RotateResult = synchronized(lock) {
         val forAlias = keyForAlias
             ?: return RotateResult(0, "Key rotation is not available in this build.")
+        // Corrupt metadata reads as an empty entry list; rotating on
+        // that reading would commit a fresh alias and delete the old
+        // Keystore key with zero entries re-sealed — every stored
+        // secret lost permanently. Refuse, quarantine, touch nothing.
+        if (quarantineCorruptMetadataLocked()) {
+            recordAuditLocked("rotate_failed", null, "settings", "corrupt")
+            return RotateResult(
+                0,
+                "The vault metadata is corrupted and was quarantined, so " +
+                    "nothing was rotated and the current key was kept. " +
+                    "Stored credentials are preserved but unavailable " +
+                    "until the metadata is repaired.",
+            )
+        }
         recoverRotateLocked()
         val all = entries()
         val opened = ArrayList<Pair<VaultEntry, VaultSecret>>()
@@ -1290,10 +1650,20 @@ class SecureVaultStore(
             recoverRotateLocked()
             return RotateResult(0, "Rotation was interrupted and recovered; check the audit list.")
         }
-        metadata.edit()
+        val aliasCommitted = metadata.edit()
             .putString(KEY_KEY_ALIAS, newAlias)
             .remove(KEY_ROTATE_JOURNAL)
             .commit()
+        if (!aliasCommitted) {
+            // Journal and old key stay: recovery can still roll forward.
+            // Deleting the old key here would orphan every entry.
+            recordAuditLocked("rotate_failed", null, "settings", "failed")
+            return RotateResult(
+                0,
+                "Rotation could not be committed; the old key was kept " +
+                    "and recovery will finish it on next open.",
+            )
+        }
         if (oldAlias != newAlias) deleteKeyAlias?.invoke(oldAlias)
         recordAuditLocked("rotate", null, "settings", "ok")
         RotateResult(opened.size)
@@ -1308,6 +1678,11 @@ class SecureVaultStore(
     fun recoverRotate(): Boolean = synchronized(lock) { recoverRotateLocked() }
 
     private fun recoverRotateLocked(): Boolean {
+        // Same fail-closed rule as rotateKey: with corrupt metadata
+        // the entry list reads empty, and committing the new alias +
+        // deleting the old key would lose every secret. Quarantine
+        // the metadata, keep the journal and both keys, recover later.
+        if (quarantineCorruptMetadataLocked()) return false
         val (oldAlias, newAlias) = rotateJournal() ?: return false
         val forAlias = keyForAlias ?: return false
         val newKey = runCatching { forAlias(newAlias) }.getOrNull() ?: return false
@@ -1346,10 +1721,12 @@ class SecureVaultStore(
             changed = true
         }
         if (changed && !editor.commit()) return false
-        metadata.edit()
+        val aliasCommitted = metadata.edit()
             .putString(KEY_KEY_ALIAS, newAlias)
             .remove(KEY_ROTATE_JOURNAL)
             .commit()
+        // Old key is deleted only after the alias commit lands.
+        if (!aliasCommitted) return false
         if (oldAlias != newAlias) deleteKeyAlias?.invoke(oldAlias)
         recordAuditLocked("rotate", null, "settings", "recovered")
         return true
@@ -1474,6 +1851,36 @@ class SecureVaultStore(
         const val KEY_ROTATE_JOURNAL = "rotate_journal"
         const val MAX_AUDIT_EVENTS = 500
         const val KEY_ENTRIES_QUARANTINE_PREFIX = "entries_quarantine_"
+        const val KEY_ORPHAN_QUARANTINE = "orphan_quarantine"
+        /**
+         * Orphans beyond live entries + this slack read as a
+         * one-sided restore, not crash leftovers, and are quarantined
+         * instead of swept (see sweepOrphanSecretsLocked).
+         */
+        const val ORPHAN_SWEEP_SLACK = 2
+
+        /**
+         * Model-triggerable audit events subject to coalescing and a
+         * retention quota, so a flood cannot evict real history.
+         */
+        val NOISY_AUDIT_EVENTS = setOf(
+            "use_denied", "list", "redirect", "rotate_failed",
+            "store_corrupt", "store_orphan",
+        )
+        const val NOISY_AUDIT_WINDOW_MS: Long = 60_000L
+        const val MAX_NOISY_AUDIT_WRITES_PER_WINDOW = 20
+        const val MAX_NOISY_AUDIT_RETAINED = 100
+
+        /**
+         * EncryptedSharedPreferences' own keyset keys. Its getAll()
+         * already excludes them; this name check is the second line
+         * so a sweep can never delete the keyset and orphan every
+         * sealed secret in the store.
+         */
+        internal fun isInternalSecretsKey(key: String): Boolean =
+            key.startsWith("__androidx_security_crypto") ||
+                key.contains("keyset", ignoreCase = true)
+
         /** Generous bounds: a PEM key fits, a runaway paste does not. */
         const val MAX_SECRET_BYTES = 16 * 1024
         const val MAX_USERNAME_BYTES = 1024
@@ -1684,12 +2091,14 @@ object SecureVault {
                 deleteKeyAlias = { alias -> VaultCrypto.deleteKey(alias) },
                 keyExists = { alias -> VaultCrypto.keyExists(alias) },
             ).also {
-                // Roll an interrupted key rotation forward before any use.
-                runCatching { it.recoverRotate() }
-                // Scrub-after-restart: register stored values for output
-                // scrubbing before any use, quarantine corrupt metadata,
-                // sweep orphan sealed blobs. In memory only.
+                // Scrub-after-restart first: register stored values for
+                // output scrubbing before any use, quarantine corrupt
+                // metadata, sweep/quarantine orphan sealed blobs. In
+                // memory only. Then roll an interrupted key rotation
+                // forward — it fail-closes on corrupt metadata, so the
+                // quarantine above always lands before it can act.
                 runCatching { it.registerAllForScrub() }
+                runCatching { it.recoverRotate() }
                 store = it
             }
         }

@@ -2873,6 +2873,10 @@
     <string name="secure_vault_rotate_subtitle">Re-encrypt every stored credential under a fresh Android Keystore key</string>
     <string name="secure_vault_rotate_confirm">Every credential is re-encrypted under a new Keystore key and the old key is deleted. If anything cannot be opened, nothing changes.</string>
     <string name="secure_vault_rotate_done">Rotated: %1$d credential(s) re-encrypted.</string>
+    <string name="secure_vault_corrupt_title">Vault metadata is corrupted</string>
+    <string name="secure_vault_corrupt_subtitle">The stored credential list could not be read and was quarantined. Your credentials and their encryption key are preserved, but unavailable until the metadata is repaired. Do not rotate the key or add credentials in this state.</string>
+    <string name="secure_vault_orphan_quarantine">%1$d sealed credential(s) preserved</string>
+    <string name="secure_vault_orphan_quarantine_subtitle">Encrypted credential data exists without a matching entry (for example after a partial restore), so it was quarantined instead of deleted. It stays preserved for recovery; see Recent activity.</string>
     <string name="secure_vault_audit_header">Recent activity</string>
     <string name="secure_vault_audit_empty">No vault activity yet. Uses, refusals and changes are recorded here without values.</string>
     <string name="secure_vault_duplicate_name">Another credential already uses that name.</string>

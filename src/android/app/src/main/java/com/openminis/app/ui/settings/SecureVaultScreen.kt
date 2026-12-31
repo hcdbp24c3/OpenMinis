@@ -72,6 +72,11 @@ fun SecureVaultScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { SecureVault.store(context) }
     var entries by remember { mutableStateOf(store.entries()) }
+    // Corrupt metadata reads as an empty list; it must never LOOK like
+    // an empty vault (that is how a user ends up tapping Rotate to
+    // "fix" it). Shown as its own state, Rotate/Add disabled.
+    var metadataCorrupt by remember { mutableStateOf(store.metadataCorrupt()) }
+    var orphanQuarantine by remember { mutableStateOf(store.quarantinedOrphanCount()) }
     var approvalMode by remember { mutableStateOf(store.approvalMode) }
     var shellAllowed by remember { mutableStateOf(store.shellAllowed) }
     var audit by remember { mutableStateOf(store.auditEvents(limit = 100)) }
@@ -239,9 +244,15 @@ fun SecureVaultScreen(onBack: () -> Unit) {
             )
             SettingsRow(
                 title = stringResource(R.string.secure_vault_rotate_title),
-                subtitle = rotateResult
-                    ?: stringResource(R.string.secure_vault_rotate_subtitle),
-                onClick = { confirmRotate = true },
+                subtitle = when {
+                    metadataCorrupt ->
+                        stringResource(R.string.secure_vault_corrupt_subtitle)
+                    else -> rotateResult
+                        ?: stringResource(R.string.secure_vault_rotate_subtitle)
+                },
+                // Disabled while corrupt: rotating on an empty-looking
+                // list would delete the key every secret is sealed under.
+                onClick = if (metadataCorrupt) null else ({ confirmRotate = true }),
                 showChevron = false,
                 showDivider = false,
             )
@@ -250,7 +261,16 @@ fun SecureVaultScreen(onBack: () -> Unit) {
             header = stringResource(R.string.secure_vault_header),
             footer = stringResource(R.string.secure_vault_footer),
         ) {
-            if (entries.isEmpty()) {
+            if (metadataCorrupt) {
+                SettingsRow(
+                    title = stringResource(R.string.secure_vault_corrupt_title),
+                    subtitle = stringResource(R.string.secure_vault_corrupt_subtitle),
+                    icon = Icons.Outlined.Lock,
+                    iconColor = MaterialTheme.colorScheme.error,
+                    showDivider = false,
+                    minHeight = 72.dp,
+                )
+            } else if (entries.isEmpty()) {
                 SettingsRow(
                     title = stringResource(R.string.secure_vault_empty),
                     icon = Icons.Outlined.Lock,
@@ -273,6 +293,24 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                     iconColor = MaterialTheme.colorScheme.primary,
                     onClick = { editingId = "" },
                     showDivider = false,
+                )
+            }
+        }
+        if (!metadataCorrupt && orphanQuarantine > 0) {
+            SettingsSection(
+                header = stringResource(R.string.secure_vault_header),
+            ) {
+                SettingsRow(
+                    title = stringResource(
+                        R.string.secure_vault_orphan_quarantine, orphanQuarantine,
+                    ),
+                    subtitle = stringResource(
+                        R.string.secure_vault_orphan_quarantine_subtitle,
+                    ),
+                    icon = Icons.Outlined.Lock,
+                    iconColor = MaterialTheme.colorScheme.error,
+                    showDivider = false,
+                    minHeight = 72.dp,
                 )
             }
         }
@@ -327,6 +365,8 @@ fun SecureVaultScreen(onBack: () -> Unit) {
                                     R.string.secure_vault_rotate_done, result.rotated,
                                 )
                             entries = store.entries()
+                            metadataCorrupt = store.metadataCorrupt()
+                            orphanQuarantine = store.quarantinedOrphanCount()
                             audit = store.auditEvents(limit = 100)
                             rotating = false
                         }
