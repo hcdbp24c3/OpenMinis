@@ -284,6 +284,8 @@ fun UnifiedModelPickerSheet(
             val unifiedPickerScrollGuard = rememberSheetScrollGuard()
 
             LazyColumn(
+                // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                overscrollEffect = null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
@@ -291,7 +293,7 @@ fun UnifiedModelPickerSheet(
             ) {
                 // ── Model Groups card ──
                 if (boundGroup != null && matches(boundGroupName ?: "")) {
-                    item("group_card") {
+                    item("group_card", contentType = "group_card") {
                         Column(
                             modifier = Modifier
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -513,7 +515,7 @@ fun UnifiedModelPickerSheet(
                             }
                         }
                     }
-                    item("group_footer") {
+                    item("group_footer", contentType = "group_footer") {
                         Text(
                             stringResource(R.string.voice_input_picker_group_footer),
                             style = MaterialTheme.typography.labelSmall,
@@ -527,7 +529,7 @@ fun UnifiedModelPickerSheet(
                 val systemEntries = modalityFilter.systemEntries()
                     .filter { matches(it.model.displayName) }
                 if (systemEntries.isNotEmpty()) {
-                    item("system_card") {
+                    item("system_card", contentType = "system_card") {
                         Column(
                             modifier = Modifier
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -667,7 +669,7 @@ fun UnifiedModelPickerSheet(
                         if (entries.isEmpty()) null else inst to entries
                     }
                 entriesByInstance.forEach { (inst, entries) ->
-                    item("p_${inst.id}") {
+                    item("p_${inst.id}", contentType = "provider_card") {
                         val collapsed = collapsedInstanceIds.contains(inst.id)
                         Column(
                             modifier = Modifier
@@ -822,7 +824,7 @@ fun UnifiedModelPickerSheet(
                         }
                     }
                 }
-                item("bottom_pad") { Spacer(Modifier.padding(12.dp)) }
+                item("bottom_pad", contentType = "bottom_pad") { Spacer(Modifier.padding(12.dp)) }
             }
         }
     }

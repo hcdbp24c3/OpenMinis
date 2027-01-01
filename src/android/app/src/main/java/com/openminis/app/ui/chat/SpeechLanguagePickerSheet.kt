@@ -85,7 +85,8 @@ fun SpeechLanguagePickerSheet(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
             } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                LazyColumn(overscrollEffect = null, modifier = Modifier.fillMaxWidth()) {
                     items(ordered, key = { it.toLanguageTag() }) { locale ->
                         val selected = locale.toLanguageTag() == current.toLanguageTag()
                         Row(

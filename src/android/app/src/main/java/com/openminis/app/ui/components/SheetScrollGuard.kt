@@ -33,9 +33,27 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
  *
  * Only downward (`available.y > 0`) deltas are considered at all; upward
  * leftovers belong to the sheet's own expand behaviour.
+ *
+ * [T-android-sheet-drag-overscroll] The guard alone is not enough: the list
+ * must also run with `overscrollEffect = null`. With the platform stretch
+ * overscroll left on, a list already at its top hands each downward drag
+ * delta to the overscroll effect FIRST (it is the innermost nested-scroll
+ * connection), and the effect absorbs a share of it under resistance that
+ * grows the further it stretches. Only the remainder reaches this guard and
+ * then the sheet, so dragging the sheet down from its content lags the
+ * finger by an ever-widening margin — the sheet moves in stiff, heavy steps
+ * instead of tracking 1:1 (field video, Choose Model sheet, 2027-01-01).
+ * With no overscroll effect the full unconsumed delta reaches the sheet and
+ * drag-to-dismiss tracks the finger exactly, while this guard still absorbs
+ * fling momentum so a flick cannot dismiss the sheet by accident. The trade
+ * is losing the stretch rubber-band at the list's ends inside sheets, which
+ * is the platform's own behaviour for sheet content anyway.
  */
 @Composable
-fun rememberSheetScrollGuard(): NestedScrollConnection = remember {
+fun rememberSheetScrollGuard(): NestedScrollConnection = remember { sheetScrollGuardConnection() }
+
+/** The guard's connection, split out so a unit test can pin its contract. */
+fun sheetScrollGuardConnection(): NestedScrollConnection =
     object : NestedScrollConnection {
         override fun onPostScroll(
             consumed: Offset,
@@ -50,4 +68,3 @@ fun rememberSheetScrollGuard(): NestedScrollConnection = remember {
             }
         }
     }
-}

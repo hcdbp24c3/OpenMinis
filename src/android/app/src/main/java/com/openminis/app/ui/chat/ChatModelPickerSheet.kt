@@ -627,7 +627,14 @@ internal fun ModelPickerSheet(
             val pickerScope = rememberCoroutineScope()
             var selectedGroupRowTop by remember { mutableStateOf(0) }
             var selectedGroupRowOnScreen by remember { mutableStateOf(false) }
-            val pickerJumpTarget: Pair<Int, Int>? = run {
+            // Remembered on its real inputs: recomputing this in composition
+            // rescanned every provider's entries (indexOfFirst over a
+            // 2,328-model aggregator) on every recompose of the sheet.
+            val pickerJumpTarget: Pair<Int, Int>? = remember(
+                filteredGroups, selectedGroupId, searchText, recentEntries,
+                allInstancesWithEntries, shownCollapsedIds, activeEntryId,
+                selectedGroupRowTop,
+            ) { run {
                 var index = 0
                 if (filteredGroups.isNotEmpty()) {
                     if (selectedGroupId != null) {
@@ -645,7 +652,7 @@ internal fun ModelPickerSheet(
                     index += 1 + if (collapsed) 0 else entries.size
                 }
                 null
-            }
+            } }
             val showJumpButton by remember(pickerJumpTarget, selectedGroupRowOnScreen) {
                 derivedStateOf {
                     val target = pickerJumpTarget ?: return@derivedStateOf false
@@ -662,6 +669,11 @@ internal fun ModelPickerSheet(
             Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
             LazyColumn(
                 state = pickerListState,
+                // [T-android-sheet-drag-overscroll] See SheetScrollGuard:
+                // stretch overscroll would eat a growing share of a
+                // drag-down at the top of the list before the sheet sees
+                // it, so the sheet lagged the finger instead of tracking.
+                overscrollEffect = null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .nestedScroll(pickerScrollGuard),
@@ -672,7 +684,7 @@ internal fun ModelPickerSheet(
                     // the visual unit is unambiguous. Header uses the
                     // titleSmall + onSurfaceVariant pair so it reads as a
                     // section label rather than another row.
-                    item {
+                    item(contentType = "groups_card") {
                         Column(
                             modifier = Modifier
                                 .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -758,8 +770,15 @@ internal fun ModelPickerSheet(
                                             // scrolls to: this row's top in the
                                             // card, and whether it is in view.
                                             if (isSelected) Modifier.onGloballyPositioned { c ->
-                                                selectedGroupRowTop = c.positionInParent().y.toInt()
-                                                selectedGroupRowOnScreen = c.boundsInWindow().height >= c.size.height * 0.9f
+                                                // Fires on every layout while the
+                                                // sheet moves (boundsInWindow
+                                                // changes per frame); only write
+                                                // on a real change so a drag
+                                                // does not invalidate the sheet.
+                                                val top = c.positionInParent().y.toInt()
+                                                if (top != selectedGroupRowTop) selectedGroupRowTop = top
+                                                val onScreen = c.boundsInWindow().height >= c.size.height * 0.9f
+                                                if (onScreen != selectedGroupRowOnScreen) selectedGroupRowOnScreen = onScreen
                                             } else Modifier
                                         )
                                         .clip(groupShape)
@@ -1045,7 +1064,7 @@ internal fun ModelPickerSheet(
                     }
 
                     if (searchText.isEmpty()) {
-                        item {
+                        item(contentType = "groups_footer") {
                             Text(
                                 stringResource(R.string.model_picker_groups_footer),
                                 style = MaterialTheme.typography.bodySmall,
@@ -1063,7 +1082,7 @@ internal fun ModelPickerSheet(
                 // Below Model Groups, above the providers; hidden while
                 // searching (the search covers every model) and when empty.
                 if (searchText.isEmpty() && recentEntries.isNotEmpty()) {
-                    item(key = "recent_used") {
+                    item(key = "recent_used", contentType = "recent_card") {
                         val shown = com.openminis.app.data.RecentModels.visible(recentEntries, recentExpanded)
                         val more = com.openminis.app.data.RecentModels.hiddenCount(recentEntries)
                         val instanceTypes = remember(config) { config.instances.associate { it.id to it.providerType } }
@@ -1168,7 +1187,7 @@ internal fun ModelPickerSheet(
                         // aggregator composes only what is on screen. This
                         // item is the card's top: header, hairline and — when
                         // collapsed — the summary rows, closing the card.
-                        item(key = "section_${instance.id}") {
+                        item(key = "section_${instance.id}", contentType = "provider_section") {
                             Column(
                                 modifier = Modifier
                                     .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (isCollapsed) 6.dp else 0.dp)
@@ -1400,7 +1419,7 @@ internal fun ModelPickerSheet(
                             }
                         }
                         if (!isCollapsed) {
-                            itemsIndexed(entries, key = { _, e -> "entry_${instance.id}_${e.id}" }) { index, entry ->
+                            itemsIndexed(entries, key = { _, e -> "entry_${instance.id}_${e.id}" }, contentType = { _, _ -> "model_entry" }) { index, entry ->
                                 val isLastRow = index == entries.size - 1
                                 Column(
                                     modifier = Modifier
@@ -1470,7 +1489,7 @@ internal fun ModelPickerSheet(
                 // [T-picker-search-cap] Say when a search was truncated, so the
                 // capped list never silently reads as "that's all".
                 truncatedSearch?.let { r ->
-                    item(key = "__search_cap_footer__") {
+                    item(key = "__search_cap_footer__", contentType = "search_cap_footer") {
                         Text(
                             stringResource(R.string.model_picker_search_capped, r.shown, r.totalMatches),
                             style = MaterialTheme.typography.labelSmall,
@@ -1485,7 +1504,7 @@ internal fun ModelPickerSheet(
 
                 // ── Empty / No Results ──
                 if (filteredGroups.isEmpty() && allInstancesWithEntries.isEmpty()) {
-                    item {
+                    item(contentType = "empty_state") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

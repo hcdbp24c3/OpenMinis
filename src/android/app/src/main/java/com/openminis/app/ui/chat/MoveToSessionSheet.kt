@@ -184,6 +184,8 @@ fun MoveToSessionSheet(
                 )
             } else {
                 LazyColumn(
+                    // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                    overscrollEffect = null,
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
                         .fillMaxWidth()

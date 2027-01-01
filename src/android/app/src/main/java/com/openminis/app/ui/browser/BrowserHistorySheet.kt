@@ -133,6 +133,8 @@ fun BrowserHistorySheet(
                 }
             } else {
                 LazyColumn(
+                    // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                    overscrollEffect = null,
                     modifier = Modifier.weight(1f),
                 ) {
                     for ((dayLabel, dayEntries) in entries) {

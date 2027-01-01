@@ -112,7 +112,7 @@ class RecentModelsTest {
         val recent = sheet.indexOf("// -- [FEAT-261125-40] Recent Used")
         val providers = sheet.indexOf("// ── Individual Models by Provider")
         assertTrue(groups in 0 until recent && recent < providers)
-        assertTrue(sheet.contains("if (searchText.isEmpty() && recentEntries.isNotEmpty()) {\n                    item(key = \"recent_used\")"))
+        assertTrue(sheet.contains("if (searchText.isEmpty() && recentEntries.isNotEmpty()) {\n                    item(key = \"recent_used\", contentType = \"recent_card\")"))
         assertTrue("its rows select like a model row", sheet.substring(recent, providers).contains(".clickable { onSelectEntry(entry.id) }"))
         assertTrue("the jump target counts its item", sheet.contains("if (searchText.isEmpty() && recentEntries.isNotEmpty()) index += 1"))
     }

@@ -140,7 +140,8 @@ internal fun RetryLogSheet(records: List<RetryRecord>, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(24.dp))
                 return@Column
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 24.dp)) {
+            // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+            LazyColumn(overscrollEffect = null, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(bottom = 24.dp)) {
                 items(records) { r ->
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
