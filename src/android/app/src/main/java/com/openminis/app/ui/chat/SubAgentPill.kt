@@ -308,7 +308,8 @@ private fun SubAgentList(agents: List<SubAgentPillModel.Agent>, now: Long, onPic
             Text(stringResource(R.string.sub_agent_pill_list_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@Column
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+        LazyColumn(overscrollEffect = null, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(agents, key = { it.jobId }) { agent ->
                 val turnLabel = stringResource(R.string.agent_callback_turn, agent.turn)
                 val step = SubAgentPillModel.stepText(agent.turn, agent.tool) { turnLabel }

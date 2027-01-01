@@ -102,7 +102,8 @@ fun BrowserDownloadsSheet(
                     modifier = Modifier.padding(vertical = 24.dp),
                 )
             } else {
-                LazyColumn {
+                // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                LazyColumn(overscrollEffect = null) {
                     items(downloads, key = { it.id }) { entry ->
                         DownloadRow(
                             entry = entry,

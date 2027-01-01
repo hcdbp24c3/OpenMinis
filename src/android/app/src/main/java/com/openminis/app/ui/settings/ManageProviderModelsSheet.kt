@@ -272,6 +272,8 @@ fun ManageProviderModelsSheet(
                 }
             } else {
                 LazyColumn(
+                    // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                    overscrollEffect = null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),

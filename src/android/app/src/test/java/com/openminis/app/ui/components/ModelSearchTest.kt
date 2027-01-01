@@ -184,7 +184,7 @@ class ModelSearchTest {
         val src = ProductionSources.read("ui/chat/ChatModelPickerSheet.kt")
         assertTrue(src.contains("val query = com.openminis.app.ui.components.rememberDebouncedQuery(searchText)"))
         assertTrue(src.contains("withContext(Dispatchers.Default) {\n            com.openminis.app.ui.components.ModelSearch.search(baseSections, ::sectionLabel, query)"))
-        assertTrue("expanded rows are lazy items", src.contains("itemsIndexed(entries, key = { _, e -> \"entry_\${instance.id}_\${e.id}\" })"))
+        assertTrue("expanded rows are lazy items", src.contains("itemsIndexed(entries, key = { _, e -> \"entry_\${instance.id}_\${e.id}\" }, contentType = { _, _ -> \"model_entry\" })"))
         assertTrue(src.contains("R.string.model_picker_search_capped"))
         assertFalse("the Bool fuzzy filter is gone", src.contains("private fun fuzzyMatch("))
     }

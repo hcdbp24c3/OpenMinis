@@ -212,7 +212,8 @@ fun EnvVarImportSheet(
                 }
             }
 
-            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+            // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+            LazyColumn(overscrollEffect = null, modifier = Modifier.weight(1f, fill = false)) {
                 itemsIndexed(rows) { idx, row ->
                     ImportRow(
                         row = row,

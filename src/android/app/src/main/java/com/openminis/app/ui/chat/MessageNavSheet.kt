@@ -116,6 +116,8 @@ internal fun MessageNavSheet(
                 )
             } else {
                 LazyColumn(
+                    // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                    overscrollEffect = null,
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()

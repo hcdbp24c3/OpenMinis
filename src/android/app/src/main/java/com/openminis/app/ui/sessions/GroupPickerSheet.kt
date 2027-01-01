@@ -309,7 +309,8 @@ fun GroupPickerSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp),
                 )
-                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                LazyColumn(overscrollEffect = null, modifier = Modifier.heightIn(max = 320.dp)) {
                     item(key = "global_auto_grouping") {
                         GlobalAutoGroupingRow(
                             checked = globalAutoGrouping,
