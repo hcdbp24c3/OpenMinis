@@ -305,7 +305,8 @@ private fun ListBody(
     onWriteClick: (MemoryToolRecord) -> Unit,
     onGetClick: (MemoryToolRecord) -> Unit,
 ) {
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+    LazyColumn(overscrollEffect = null, modifier = Modifier.fillMaxSize()) {
         // ── Section 1: Auto-injected ──
         item {
             SettingsSection(
