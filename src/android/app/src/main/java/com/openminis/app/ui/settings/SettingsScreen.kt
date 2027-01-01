@@ -107,6 +107,9 @@ fun SettingsScreen(
     onGitVaultClick: () -> Unit = {},
     /** [T-secure-vault] Settings › Secure vault (agent-usable credentials). */
     onSecureVaultClick: () -> Unit = {},
+    /** Settings › SSH (hosts a conversation can run on). Top level since
+     *  01/01/2027: it was buried inside Agent Tools. */
+    onSshClick: () -> Unit = {},
     // [T-mcp-integration-android] MCP Integrations page, listed directly below
     // Memory. Default no-op for callers that haven't wired the route yet.
     onMcpClick: () -> Unit = {},
@@ -291,6 +294,16 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.settings_secure_vault_subtitle),
                         onClick = onSecureVaultClick,
                         selected = selectedRow == "SecureVault",
+                    )
+                    // SSH hosts, beside the vaults: where a conversation
+                    // can run, and the keys/passwords it logs in with.
+                    SettingsItem(
+                        icon = Icons.Outlined.Terminal,
+                        iconColor = Color(0xFF32ADE6),
+                        title = stringResource(R.string.settings_ssh),
+                        subtitle = stringResource(R.string.settings_ssh_subtitle),
+                        onClick = onSshClick,
+                        selected = selectedRow == "Ssh",
                     )
                     SettingsItem(
                         icon = Icons.Outlined.Groups,

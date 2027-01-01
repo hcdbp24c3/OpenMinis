@@ -58,7 +58,10 @@ class SshWiringTest {
         val bar = ProductionSources.read("ui/chat/CodingBarUi.kt")
         assertTrue(bar.contains("rememberSshEnvState(id)"))
         assertTrue(bar.contains("SshEnvChip(sessionId = id, state = sshEnv)"))
-        assertTrue(ProductionSources.read("ui/settings/AgentToolsSettingsScreen.kt").contains("SshHostsSettingsSection()"))
+        // SSH is a top-level Settings page now; Agent Tools only shortcuts to it.
+        assertTrue(ProductionSources.read("ui/settings/SettingsScreen.kt").contains("onSshClick"))
+        assertTrue(ProductionSources.read("ui/navigation/AppNavigation.kt").contains("Routes.SSH_HOSTS"))
+        assertTrue(ProductionSources.read("ui/settings/AgentToolsSettingsScreen.kt").contains("Moved to Settings › SSH"))
     }
 
     @Test

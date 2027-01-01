@@ -32,6 +32,8 @@ fun AgentToolsSettingsScreen(
     onBack: () -> Unit,
     // [T-coding-m13-learn] Opens the Self-learning screen (switches + learned skills).
     onSelfLearningClick: () -> Unit = {},
+    // SSH moved to its own top-level Settings page; this row is only a shortcut.
+    onSshClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var browserEnabled by remember {
@@ -253,8 +255,20 @@ fun AgentToolsSettingsScreen(
         PermissionRulesSection()
         // [T-coding-m13-grants] [T-coding-m13-redact] Remembered approvals and secret masking.
         HarnessSettingsSections()
-        // [T-coding-m15-ssh] SSH hosts: a second place a conversation can run.
-        SshHostsSettingsSection()
+        // SSH hosts live on their own top-level page (Settings › SSH);
+        // one management place, this is just the shortcut to it.
+        SettingsSection(
+            header = "Remote",
+            footer = "Run a conversation's commands and file tools on your own server instead of the phone's sandbox. " +
+                "Hosts, keys and the SSH tools switch are managed in Settings › SSH.",
+        ) {
+            SettingsRow(
+                title = "SSH hosts",
+                subtitle = "Moved to Settings › SSH",
+                onClick = onSshClick,
+                showDivider = false,
+            )
+        }
         // [T-port-user-ask] user_ask: on/off plus how long a question waits
         // (iOS ToolsSettingsView.userAskSections), and whether a question asked
         // while the app is away is posted as a notification.

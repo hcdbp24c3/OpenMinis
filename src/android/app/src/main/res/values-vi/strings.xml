@@ -3177,7 +3177,9 @@
     <string name="agent_tools_ask_footer">Cho phép tác nhân hỏi bạn một câu hỏi trắc nghiệm có cấu trúc khi lựa chọn thực sự mơ hồ (bạn thích phương án nào, nên đi hướng nào) thay vì đoán. Lần chạy tạm dừng cho đến khi bạn trả lời hoặc bỏ qua.</string>
     <string name="agent_tools_repo_digest">Tóm tắt kho lưu trữ</string>
     <string name="agent_tools_repo_digest_footer">Đọc một kho lưu trữ GitHub dưới dạng bản tóm tắt — cây tệp cộng nội dung quan trọng — trong một lần gọi, thay vì nhân bản nó hoặc duyệt từng trang. Tệp nhị phân, tệp của bên thứ ba, tệp đã rút gọn và tệp khóa bị bỏ qua; mẫu glob bao gồm/loại trừ thu hẹp thêm.</string>
-<string name="settings_secure_vault">Kho lưu trữ an toàn</string>
+<string name="settings_ssh">SSH</string>
+    <string name="settings_ssh_subtitle">Máy chủ để chạy hội thoại, khóa và chuỗi jump</string>
+    <string name="settings_secure_vault">Kho lưu trữ an toàn</string>
     <string name="settings_secure_vault_subtitle">Thông tin đăng nhập agent dùng được mà không nhìn thấy</string>
     <string name="secure_vault_header">Thông tin đã lưu</string>
     <string name="secure_vault_footer">Giá trị được mã hoá bằng khoá trong Android Keystore và không bao giờ hiện lại sau khi lưu. Agent chỉ nhận một tham chiếu; app chèn giá trị vào lệnh shell hoặc yêu cầu web theo chế độ phê duyệt ở trên và xoá nó khỏi kết quả. Origin gắn kết chỉ ghim web_fetch — lệnh shell có thể gửi giá trị đi bất cứ đâu, nên dùng entry đã gắn kết trong shell sẽ hỏi một lần mỗi cuộc trò chuyện. Entry chưa gắn origin không được web_fetch gửi đi. Thông tin Git nằm ở Kho Git; API key của provider ở cùng provider.</string>

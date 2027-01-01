@@ -186,7 +186,7 @@ object SshHostResolver {
     fun unknownMessage(input: String, hosts: List<SshHostProfile>): String {
         val known = if (hosts.isEmpty()) "(none configured)" else hosts.joinToString(", ") { candidateLabel(it) }
         return "unknown SSH host \"$input\". Configured: $known. " +
-            "Use a name or id from ssh_hosts, or add hosts in Settings > Agent Tools > SSH hosts."
+            "Use a name or id from ssh_hosts, or add hosts in Settings > SSH."
     }
 
     fun ambiguousMessage(input: String, matches: List<SshHostProfile>): String =
@@ -311,13 +311,13 @@ object SshHostResolver {
         var current: SshHostProfile? = p
         while (current != null) {
             if (!seen.add(current.id)) {
-                return Chain.Bad("the jump-host chain of \"${displayName(p)}\" loops back to \"${displayName(current)}\". Fix it in Settings > Agent Tools > SSH hosts.")
+                return Chain.Bad("the jump-host chain of \"${displayName(p)}\" loops back to \"${displayName(current)}\". Fix it in Settings > SSH.")
             }
             chain.add(current)
             val jumpId = current.jumpHostId
             if (jumpId.isEmpty()) break
             val next = byId[jumpId]
-                ?: return Chain.Bad("the jump host of \"${displayName(current)}\" no longer exists. Fix it in Settings > Agent Tools > SSH hosts.")
+                ?: return Chain.Bad("the jump host of \"${displayName(current)}\" no longer exists. Fix it in Settings > SSH.")
             current = next
         }
         if (chain.size - 1 > MAX_JUMP_HOPS) {

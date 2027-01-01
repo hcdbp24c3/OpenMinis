@@ -47,7 +47,7 @@ enum class AgentToolSwitch(val key: String, val defaultValue: Boolean) {
 
     /** ssh_hosts / ssh_exec / ssh_job_* — on by default; the tools are only
      *  offered at all when the user has saved at least one SSH host, and the
-     *  switch lives with the hosts (Settings › Agent Tools › SSH hosts). */
+     *  switch lives with the hosts (Settings › SSH). */
     SSH("agent.tools.ssh.enabled", true),
     ;
 

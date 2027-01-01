@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +51,7 @@ import com.openminis.app.agent.ssh.SshKnownHosts
 import com.openminis.app.agent.ssh.SshProfileRules
 import com.openminis.app.agent.ssh.SshRunner
 import com.openminis.app.agent.ssh.SshTestAll
+import com.openminis.app.data.gitvault.GitVaultSshKeys
 import com.openminis.app.tools.AgentToolSwitch
 import com.openminis.app.ui.components.DialogTextField
 import java.util.UUID
@@ -55,31 +60,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * [T-coding-m15-ssh] Settings › Agent Tools › SSH hosts. One row in the screen;
- * everything else is a full-screen dialog in this file, so no navigation route
- * and no string resource is added. Strings are literals, like the fork
- * sections beside it.
+ * Settings › SSH, a top-level page beside Git vault / Secure vault (moved
+ * out of Agent Tools 01/01/2027). The same content opens as a dialog from
+ * the chat environment chip, so hosts are managed in exactly one place.
+ * Strings are literals, like the fork sections beside it.
  */
 @Composable
-internal fun SshHostsSettingsSection() {
-    val context = LocalContext.current
-    val version by SshHostStore.version.collectAsState()
-    val count = remember(version) { SshHostStore.profiles(context).size }
-    var open by remember { mutableStateOf(false) }
-
-    SettingsSection(
-        header = "Remote",
-        footer = "Run a conversation's commands and file tools on your own server instead of the phone's sandbox. " +
-            "Choose the host per conversation with the environment chip above the message box.",
-    ) {
-        SettingsRow(
-            title = "SSH hosts",
-            subtitle = if (count == 0) "None" else "$count saved",
-            onClick = { open = true },
-            showDivider = false,
-        )
+fun SshHostsScreen(onBack: () -> Unit) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        SshHostsContent(onDone = onBack, screen = true)
     }
-    if (open) SshHostsDialog(onDismiss = { open = false })
 }
 
 /** What the Test button last said about one profile. */
@@ -87,6 +77,15 @@ private class TestLine(val text: String, val ok: Boolean)
 
 @Composable
 internal fun SshHostsDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            SshHostsContent(onDone = onDismiss, screen = false)
+        }
+    }
+}
+
+@Composable
+private fun SshHostsContent(onDone: () -> Unit, screen: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val version by SshHostStore.version.collectAsState()
@@ -184,8 +183,6 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -196,8 +193,13 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (screen) {
+                        IconButton(onClick = onDone) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    }
                     Text(
-                        text = if (editing == null) "SSH hosts" else "SSH host",
+                        text = if (editing == null) "SSH" else "SSH host",
                         modifier = Modifier.weight(1f),
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -210,7 +212,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             },
                             enabled = testingIds.isEmpty() && deleting == null,
                         ) { Text("Add") }
-                        TextButton(onClick = onDismiss) { Text("Done") }
+                        if (!screen) TextButton(onClick = onDone) { Text("Done") }
                     }
                 }
                 val current = editing
@@ -226,7 +228,8 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                         if (profiles.isEmpty()) {
                             SettingsSection(
                                 footer = "Add a host to run a conversation on it. The app connects with the OpenSSH client " +
-                                    "inside the sandbox. Log in with an SSH key from Settings › Git vault, or with a password.",
+                                    "inside the sandbox. Log in with a key from Settings › Git vault, a private key pasted " +
+                                    "directly for the host, or a password.",
                             ) {
                                 SettingsRow(title = "No hosts yet", showDivider = false)
                             }
@@ -260,7 +263,11 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                             ) {
                                 SettingsRow(
                                     title = SshProfileRules.address(profile),
-                                    subtitle = (if (profile.auth == SshHostProfile.AUTH_KEY) "SSH key" else "Password") +
+                                    subtitle = (when (profile.auth) {
+                                        SshHostProfile.AUTH_KEY -> "SSH key"
+                                        SshHostProfile.AUTH_PASTED_KEY -> "Pasted private key"
+                                        else -> "Password"
+                                    }) +
                                         (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir) +
                                         (if (jumpName == null) "" else " · via $jumpName") +
                                         (if (profile.jumpNote.isEmpty()) "" else " · " + profile.jumpNote),
@@ -373,8 +380,6 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                     }
                 }
             }
-        }
-    }
 
     trust?.let { (original, profile, key) ->
         AlertDialog(
@@ -477,7 +482,7 @@ internal fun SshHostsDialog(onDismiss: () -> Unit) {
                     } else {
                         "Conversations that use this host go back to the local sandbox. Its saved password, " +
                             "trusted host key, approval grants, detached-job records and undo history are removed, " +
-                            "and pooled connections are closed; the Git vault key is kept. Job directories on the " +
+                            "and pooled connections are closed; a Git vault key is kept, a pasted private key is deleted with the host. Job directories on the " +
                             "host are removed best-effort first and the result is reported; a job still running " +
                             "there keeps running and its directory stays."
                     },
@@ -812,6 +817,12 @@ private fun SshHostEditor(
     // The saved password is never loaded into the field: empty = keep what is stored.
     var password by remember(initial.id) { mutableStateOf("") }
     val hadPassword = remember(initial.id) { !isNew && SshHostStore.hasPassword(context, initial.id) }
+    // A pasted private key is never loaded back into the field either:
+    // empty = keep the stored key, Remove = delete it on save.
+    var pastedKey by remember(initial.id) { mutableStateOf("") }
+    var keyPassphrase by remember(initial.id) { mutableStateOf("") }
+    var removePastedKey by remember(initial.id) { mutableStateOf(false) }
+    val hadPastedKey = remember(initial.id) { !isNew && SshHostStore.hasPastedKey(context, initial.id) }
     val keys = remember { SshHostStore.vaultKeys(context) }
     var error by remember { mutableStateOf<String?>(null) }
     val field = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
@@ -872,6 +883,13 @@ private fun SshHostEditor(
                 trailing = { if (auth == SshHostProfile.AUTH_KEY) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
             )
             SettingsRow(
+                title = "Paste a private key",
+                subtitle = "Stored encrypted for this host only",
+                onClick = { auth = SshHostProfile.AUTH_PASTED_KEY; error = null },
+                showChevron = false,
+                trailing = { if (auth == SshHostProfile.AUTH_PASTED_KEY) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
+            )
+            SettingsRow(
                 title = "Password",
                 onClick = { auth = SshHostProfile.AUTH_PASSWORD; error = null },
                 showChevron = false,
@@ -899,6 +917,60 @@ private fun SshHostEditor(
                         showDivider = index < keys.size - 1,
                         trailing = { if (keyId == entry.id) Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) },
                     )
+                }
+            }
+        } else if (auth == SshHostProfile.AUTH_PASTED_KEY) {
+            val keyInfo = remember(pastedKey) {
+                if (pastedKey.isBlank()) null else GitVaultSshKeys.inspect(pastedKey)
+            }
+            FieldLabel(
+                when {
+                    removePastedKey -> "Private key (will be removed on save)"
+                    hadPastedKey -> "Private key (leave empty to keep the saved one)"
+                    else -> "Private key"
+                },
+            )
+            DialogTextField(
+                value = pastedKey,
+                onValueChange = { pastedKey = it; removePastedKey = false; error = null },
+                modifier = field,
+                placeholder = "-----BEGIN OPENSSH PRIVATE KEY-----\n…",
+                singleLine = false,
+                maxLines = 8,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+            )
+            keyInfo?.let { info ->
+                Text(
+                    if (info.ok) info.summary() else info.problem,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                    fontSize = 12.sp,
+                    color = if (info.ok) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.error,
+                )
+            }
+            FieldLabel("Key passphrase (only if the key has one)")
+            DialogTextField(
+                value = keyPassphrase, onValueChange = { keyPassphrase = it; error = null }, modifier = field,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Text(
+                "OpenSSH and PEM (RSA/EC/Ed25519) private keys are accepted. The key is stored encrypted " +
+                    "on this phone, never shown again, never exported, and copied to a private folder only " +
+                    "that SSH process can see for each connection, then deleted.",
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (hadPastedKey && !removePastedKey) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = { removePastedKey = true; pastedKey = ""; keyPassphrase = "" }) {
+                        Text("Remove saved key", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         } else {
@@ -973,8 +1045,21 @@ private fun SshHostEditor(
                     val all = SshHostStore.profiles(context).filter { it.id != profile.id } + profile
                     (SshHostResolver.jumpChain(all, profile) as? SshHostResolver.Chain.Bad)?.message
                 }
+                val pastedInfo = if (auth == SshHostProfile.AUTH_PASTED_KEY && pastedKey.isNotBlank()) {
+                    GitVaultSshKeys.inspect(pastedKey)
+                } else {
+                    null
+                }
                 error = when {
                     problems.isNotEmpty() -> problems.first()
+                    pastedInfo != null && !pastedInfo.ok -> pastedInfo.problem
+                    pastedInfo != null && pastedInfo.encrypted && keyPassphrase.isEmpty() ->
+                        "This key is passphrase-protected. Enter its passphrase."
+                    pastedInfo != null && !pastedInfo.encrypted && keyPassphrase.isNotEmpty() ->
+                        "This key has no passphrase. Clear the passphrase field."
+                    auth == SshHostProfile.AUTH_PASTED_KEY && pastedKey.isBlank() &&
+                        (!hadPastedKey || removePastedKey) ->
+                        "Paste the private key, or choose another way to log in."
                     conflict != null -> "Another host already uses the name \"${conflict.name}\". Names must be unique."
                     chainProblem != null -> chainProblem.replaceFirstChar { it.uppercase() }
                     // An imported host may legitimately have no password yet;
@@ -988,6 +1073,21 @@ private fun SshHostEditor(
                         if (password.isNotEmpty()) SshHostStore.setPassword(context, profile.id, password)
                     } else {
                         SshHostStore.setPassword(context, profile.id, "")
+                    }
+                    when {
+                        auth != SshHostProfile.AUTH_PASTED_KEY ->
+                            if (hadPastedKey) SshHostStore.setPastedKey(context, profile.id, "", "")
+                        pastedKey.isNotBlank() ->
+                            SshHostStore.setPastedKey(
+                                context, profile.id,
+                                pastedKey.replace("\r\n", "\n").replace('\r', '\n').trim() + "\n",
+                                keyPassphrase,
+                            )
+                        removePastedKey ->
+                            SshHostStore.setPastedKey(context, profile.id, "", "")
+                        keyPassphrase.isNotEmpty() ->
+                            // Keep the stored key, replace only its passphrase.
+                            SshHostStore.setPastedKey(context, profile.id, null, keyPassphrase)
                     }
                     onSaved()
                 }
