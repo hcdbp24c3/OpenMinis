@@ -192,10 +192,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -392,6 +389,14 @@ internal fun ModelPickerSheet(
             .map { it to com.openminis.app.data.repository.ModelEntryRanking.sortedByReleaseRank(byInstance[it.id] ?: emptyList()) }
             .filter { it.second.isNotEmpty() }
     }
+    // [T-android-picker-drag-jank] Group rows resolve their members against
+    // this map, not `config.modelEntries.find/any`: with a 2,949-model
+    // aggregator configured, every recompose of the groups card used to scan
+    // that list once per member (resolved entry + resolved count + expanded
+    // members). Entry ids are UUIDs, so the map is exact. Built once per
+    // config, alongside baseSections.
+    val entryById = remember(config) { config.modelEntries.associateBy { it.id } }
+    val instanceById = remember(config) { config.instances.associateBy { it.id } }
     fun sectionLabel(instance: com.openminis.app.data.model.ProviderInstance) =
         instance.label.ifEmpty { instance.providerType.displayName }
 
@@ -442,6 +447,13 @@ internal fun ModelPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // [T-android-picker-drag-jank] No sheet elevation: ModalBottomSheet
+        // has no shadowElevation parameter — tonalElevation drives the
+        // Surface's shadow too, so the default makes it re-render a
+        // full-sheet spot shadow on every drag frame, invisible on the dark
+        // theme anyway. The container colour is surfaceContainerLow, not
+        // surface, so dropping the tonal overlay changes no colour.
+        tonalElevation = 0.dp,
         // Match the slim drag handle used by StandardChatSheet (6dp top / 4dp
         // bottom) so the title sits flush with the indicator instead of the
         // Material default's ~44dp whitespace gap above it.
@@ -625,8 +637,37 @@ internal fun ModelPickerSheet(
             // search that filters it out).
             val pickerListState = rememberLazyListState()
             val pickerScope = rememberCoroutineScope()
-            var selectedGroupRowTop by remember { mutableStateOf(0) }
-            var selectedGroupRowOnScreen by remember { mutableStateOf(false) }
+            // [T-android-picker-drag-jank] The selected group row's offset in
+            // the groups card is ESTIMATED from its index (see
+            // estimateSelectedGroupRowTopPx), not measured with
+            // onGloballyPositioned. The measured version wrote snapshot
+            // state from a layout callback: boundsInWindow changes on every
+            // frame the sheet moves, so the on-screen flag flipped mid-drag
+            // and invalidated the whole sheet composition exactly while the
+            // finger was pulling it. An estimate is plenty for a jump
+            // target and a show/hide-the-button check, and it cannot
+            // invalidate anything during a drag.
+            val pickerDensity = LocalDensity.current
+            val pickerTypography = MaterialTheme.typography
+            val selectedGroupIndex = filteredGroups.indexOfFirst { it.id == selectedGroupId }
+            val selectedGroupRowTop = if (selectedGroupIndex < 0) 0 else estimateSelectedGroupRowTopPx(
+                groupIndex = selectedGroupIndex,
+                expandedMemberCountsBefore = filteredGroups
+                    .take(selectedGroupIndex)
+                    .map { if (expandedGroupIds.contains(it.id)) it.memberEntryIds.size else 0 },
+                hasEditButton = onEditGroups != null,
+                density = pickerDensity.density,
+                fontScale = pickerDensity.fontScale,
+                headerLineHeightSp = pickerTypography.titleMedium.lineHeight.value,
+                nameLineHeightSp = pickerTypography.bodyMedium.lineHeight.value,
+                subtitleLineHeightSp = pickerTypography.bodySmall.lineHeight.value,
+            )
+            val selectedGroupRowHeight = estimateGroupRowHeightPx(
+                density = pickerDensity.density,
+                fontScale = pickerDensity.fontScale,
+                nameLineHeightSp = pickerTypography.bodyMedium.lineHeight.value,
+                subtitleLineHeightSp = pickerTypography.bodySmall.lineHeight.value,
+            )
             // Remembered on its real inputs: recomputing this in composition
             // rescanned every provider's entries (indexOfFirst over a
             // 2,328-model aggregator) on every recompose of the sheet.
@@ -638,7 +679,7 @@ internal fun ModelPickerSheet(
                 var index = 0
                 if (filteredGroups.isNotEmpty()) {
                     if (selectedGroupId != null) {
-                        return@run if (filteredGroups.any { it.id == selectedGroupId }) 0 to selectedGroupRowTop else null
+                        return@run if (selectedGroupIndex >= 0) 0 to selectedGroupRowTop else null
                     }
                     index += if (searchText.isEmpty()) 2 else 1
                 }
@@ -653,20 +694,49 @@ internal fun ModelPickerSheet(
                 }
                 null
             } }
-            val showJumpButton by remember(pickerJumpTarget, selectedGroupRowOnScreen) {
+            val showJumpButton by remember(pickerJumpTarget, selectedGroupId, selectedGroupRowTop, selectedGroupRowHeight) {
                 derivedStateOf {
                     val target = pickerJumpTarget ?: return@derivedStateOf false
                     if (!pickerListState.canScrollForward && !pickerListState.canScrollBackward) return@derivedStateOf false
                     val info = pickerListState.layoutInfo
                     val item = info.visibleItemsInfo.firstOrNull { it.index == target.first } ?: return@derivedStateOf true
-                    if (selectedGroupId != null) return@derivedStateOf !selectedGroupRowOnScreen
+                    if (selectedGroupId != null) {
+                        // The groups card is ONE lazy item; the selected row
+                        // sits at the estimated offset inside it (plus the
+                        // card's 6dp top padding). On screen = at least 90%
+                        // of the row inside the viewport, as the measured
+                        // version required.
+                        val rowTop = item.offset + (6 * pickerDensity.density).toInt() + selectedGroupRowTop
+                        val visible = minOf(rowTop + selectedGroupRowHeight, info.viewportEndOffset) -
+                            maxOf(rowTop, info.viewportStartOffset)
+                        return@derivedStateOf visible < selectedGroupRowHeight * 0.9f
+                    }
                     item.offset < info.viewportStartOffset || item.offset + item.size > info.viewportEndOffset
                 }
             }
 
             // The list keeps its indentation inside this Box, which only
             // overlays the jump button on it.
-            Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    // [T-android-picker-drag-jank] Own graphics layer for
+                    // the list. ModalBottomSheet moves the sheet by layout
+                    // offset, so without a layer every drag frame re-draws
+                    // the whole 90%-height sheet (cards, text,
+                    // FitOrWrapLine rows) into the window canvas; the frame
+                    // analysis of the 2027-01-02 field video shows exactly
+                    // that cost — a 325ms freeze mid-drag, then the queued
+                    // delta bursting through. With a layer, a drag frame
+                    // only repositions the recorded list; the title, search
+                    // field and sweep spinner stay OUTSIDE it so their
+                    // per-frame invalidations (spinner, cursor blink) never
+                    // re-record the list. The sheet Surface still clips to
+                    // its rounded top corners, so the layer does not square
+                    // them off.
+                    .graphicsLayer(),
+            ) {
             LazyColumn(
                 state = pickerListState,
                 // [T-android-sheet-drag-overscroll] See SheetScrollGuard:
@@ -745,12 +815,12 @@ internal fun ModelPickerSheet(
                                 // never stored in config.modelEntries, so
                                 // matching modelEntries alone counts them as 0.
                                 val resolvedEntry = group.memberEntryIds.firstNotNullOfOrNull { entryId ->
-                                    config.modelEntries.find { it.id == entryId }
+                                    entryById[entryId]
                                         ?: com.openminis.app.data.model.SystemVoiceEntries.resolve(entryId)
-                                } ?: if (isSelected && activeEntryId != null) config.modelEntries.find { it.id == activeEntryId } else null
+                                } ?: if (isSelected && activeEntryId != null) entryById[activeEntryId] else null
                                 // Count of resolved members for display
                                 val resolvedCount = group.memberEntryIds.count { entryId ->
-                                    config.modelEntries.any { it.id == entryId } ||
+                                    entryById.containsKey(entryId) ||
                                         com.openminis.app.data.model.SystemVoiceEntries.resolve(entryId) != null
                                 }
 
@@ -765,22 +835,11 @@ internal fun ModelPickerSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .then(
-                                            // [FEAT-261025-02] Where the jump button
-                                            // scrolls to: this row's top in the
-                                            // card, and whether it is in view.
-                                            if (isSelected) Modifier.onGloballyPositioned { c ->
-                                                // Fires on every layout while the
-                                                // sheet moves (boundsInWindow
-                                                // changes per frame); only write
-                                                // on a real change so a drag
-                                                // does not invalidate the sheet.
-                                                val top = c.positionInParent().y.toInt()
-                                                if (top != selectedGroupRowTop) selectedGroupRowTop = top
-                                                val onScreen = c.boundsInWindow().height >= c.size.height * 0.9f
-                                                if (onScreen != selectedGroupRowOnScreen) selectedGroupRowOnScreen = onScreen
-                                            } else Modifier
-                                        )
+                                        // [T-android-picker-drag-jank] No layout
+                                        // callback on the selected row: its
+                                        // jump offset is estimated above, so
+                                        // nothing writes state while the
+                                        // sheet is being dragged.
                                         .clip(groupShape)
                                         .clickable { onSelectGroup(group.id) }
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -946,13 +1005,13 @@ internal fun ModelPickerSheet(
                                 if (isExpanded) {
                                     // Resolve actual entries from memberEntryIds
                                     val resolvedMembers = group.memberEntryIds.mapNotNull { entryId ->
-                                        config.modelEntries.find { it.id == entryId }
+                                        entryById[entryId]
                                             ?: com.openminis.app.data.model.SystemVoiceEntries.resolve(entryId)
                                     }
                                     // Fallback: show active entry ONLY if this group is selected
                                     val displayMembers = resolvedMembers.ifEmpty {
                                         if (isSelected && activeEntryId != null)
-                                            listOfNotNull(config.modelEntries.find { it.id == activeEntryId })
+                                            listOfNotNull(entryById[activeEntryId])
                                         else emptyList()
                                     }
                                     if (displayMembers.isEmpty()) {
@@ -985,7 +1044,7 @@ internal fun ModelPickerSheet(
                                                 )
                                             }
                                             val isActive = activeEntryId == entry.id
-                                            val instance = config.instances.find { it.id == entry.providerInstanceId }
+                                            val instance = instanceById[entry.providerInstanceId]
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -1688,6 +1747,72 @@ private fun QuickTestButton(onClick: () -> Unit) {
             modifier = Modifier.size(17.dp),
         )
     }
+}
+
+/**
+ * [T-android-picker-drag-jank] Estimated height of one Model Groups row, in
+ * px: 12dp vertical padding around the name + subtitle lines (the 22dp check
+ * and 24dp chevron are shorter than the two text lines at any sane font
+ * scale). Pure so a unit test can pin the arithmetic; the inputs are the
+ * theme's real line heights, so the app's font-size setting is honoured.
+ */
+internal fun estimateGroupRowHeightPx(
+    density: Float,
+    fontScale: Float,
+    nameLineHeightSp: Float,
+    subtitleLineHeightSp: Float,
+): Int {
+    val textDp = (nameLineHeightSp + subtitleLineHeightSp) * fontScale
+    val rowDp = 24f + maxOf(24f, textDp)
+    return kotlin.math.round(rowDp * density).toInt()
+}
+
+/**
+ * [T-android-picker-drag-jank] Estimated top of the selected group's row
+ * inside the Model Groups card, in px — the jump button's scroll offset.
+ *
+ * This replaces a measured onGloballyPositioned offset whose state writes
+ * fired while the sheet was being dragged (see the call site). The estimate
+ * walks the card's own anatomy: the section header (title line with 14/6dp
+ * padding, or the 48dp Edit button when present), then each preceding group
+ * row plus its 0.5dp hairline, plus — for a preceding EXPANDED group — its
+ * member rows (8dp padding around name + label lines, 32dp quick-test
+ * button floor, 0.5dp hairlines between members). A long group name wrapping
+ * to two lines or an expanded group with no resolvable members drifts the
+ * estimate by a row or so; that only moves where the jump lands by that
+ * much, which is the right trade for never invalidating composition
+ * mid-drag.
+ */
+internal fun estimateSelectedGroupRowTopPx(
+    groupIndex: Int,
+    expandedMemberCountsBefore: List<Int>,
+    hasEditButton: Boolean,
+    density: Float,
+    fontScale: Float,
+    headerLineHeightSp: Float,
+    nameLineHeightSp: Float,
+    subtitleLineHeightSp: Float,
+): Int {
+    val headerDp = maxOf(
+        if (hasEditButton) 48f else 0f,
+        20f + headerLineHeightSp * fontScale,
+    )
+    val groupRowDp = estimateGroupRowHeightPx(
+        density = 1f,
+        fontScale = fontScale,
+        nameLineHeightSp = nameLineHeightSp,
+        subtitleLineHeightSp = subtitleLineHeightSp,
+    ).toFloat()
+    // Member row: 8dp padding top/bottom around name + label lines; the
+    // label line reuses the subtitle line height (both 16sp by default).
+    val memberRowDp = 16f + maxOf(32f, (nameLineHeightSp + subtitleLineHeightSp) * fontScale)
+    var topDp = headerDp
+    for (i in 0 until groupIndex) {
+        topDp += groupRowDp + 0.5f
+        val members = expandedMemberCountsBefore.getOrElse(i) { 0 }
+        if (members > 0) topDp += members * memberRowDp + (members - 1) * 0.5f
+    }
+    return kotlin.math.round(topDp * density).toInt()
 }
 
 // iOS: provider color dot helper

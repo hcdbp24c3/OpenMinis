@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
@@ -165,9 +166,57 @@ fun UnifiedModelPickerSheet(
     val cardColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val cardShape = RoundedCornerShape(14.dp)
 
+    // [T-android-picker-drag-jank] Same treatment as the main picker: group
+    // members resolve against a map built once per config, not a linear
+    // `config.modelEntries.find/any` scan per member per recompose.
+    val entryById = remember(config) { config.modelEntries.associateBy { it.id } }
+    val instanceById = remember(config) { config.instances.associateBy { it.id } }
+
+    // [T-android-picker-drag-jank] Provider sections are built ONCE per
+    // config/query here, in composition. This used to live inside the
+    // LazyColumn DSL below, which re-runs on every recompose of the sheet —
+    // filtering the whole entry list once per provider and re-sorting every
+    // section (thousands of models on an aggregator) each time anything in
+    // the sheet recomposed, including mid-drag invalidations.
+    val entriesByInstance = remember(config, modalityFilter, query) {
+        config.instances
+            .filter { it.isEnabled }
+            .mapNotNull { inst ->
+                // [T-model-release-ranking] Provider sections follow the
+                // user's arrangement; models INSIDE a section follow
+                // release date. This list is built from the config
+                // snapshot rather than ProviderRepository.entriesFor(),
+                // so it does not inherit that accessor's sort — without
+                // this call the picker shows models in raw config order
+                // (instance cluster, then id alphabetically) while the
+                // provider-detail list right next to it shows them
+                // newest-first. iOS fixed the same divergence in
+                // UnifiedModelPicker.swift.
+                val sectionEntries = com.openminis.app.data.repository.ModelEntryRanking
+                    .sortedByReleaseRank(
+                        config.modelEntries.filter { e ->
+                            e.providerInstanceId == inst.id && !e.isHidden &&
+                                modalityFilter.matches(e.model)
+                        },
+                    )
+                // A provider-name hit shows the whole section (iOS
+                // T-picker-search-provider-name); otherwise matches,
+                // most relevant first — ties keep newest-first.
+                val providerLabel = inst.label.ifEmpty { inst.providerType.displayName }
+                val entries = if (query.isEmpty() || ModelSearch.score(providerLabel, query) > 0) sectionEntries
+                    else ModelSearch.rank(sectionEntries, query)
+                if (entries.isEmpty()) null else inst to entries
+            }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // [T-android-picker-drag-jank] No sheet elevation — see the main
+        // picker: tonalElevation drives the Surface shadow too, a
+        // full-sheet spot shadow re-rendered per drag frame, invisible on
+        // the dark theme.
+        tonalElevation = 0.dp,
         // Slim drag handle, same as the main picker / StandardChatSheet — the
         // Material default puts ~44dp of whitespace above the title.
         dragHandle = {
@@ -289,6 +338,14 @@ fun UnifiedModelPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
+                    // [T-android-picker-drag-jank] Own graphics layer for
+                    // the list, as in the main picker: ModalBottomSheet
+                    // moves the sheet by layout offset, so without a layer
+                    // each drag frame re-draws the whole sheet; with one it
+                    // only repositions the recorded list, and the search
+                    // cursor's blink stays outside it. The sheet Surface
+                    // still clips the rounded top corners.
+                    .graphicsLayer()
                     .nestedScroll(unifiedPickerScrollGuard),
             ) {
                 // ── Model Groups card ──
@@ -395,7 +452,7 @@ fun UnifiedModelPickerSheet(
                                         stringResource(
                                             R.string.voice_input_picker_group_models,
                                             boundGroup.memberEntryIds.count { id ->
-                                                config.modelEntries.any { it.id == id } ||
+                                                entryById.containsKey(id) ||
                                                     SystemVoiceEntries.resolve(id) != null
                                             },
                                         ),
@@ -434,7 +491,7 @@ fun UnifiedModelPickerSheet(
                                 // empty list. Same fallback ModelGroupDetail
                                 // already uses.
                                 val members = boundGroup.memberEntryIds.mapNotNull { id ->
-                                    config.modelEntries.find { it.id == id }
+                                    entryById[id]
                                         ?: SystemVoiceEntries.resolve(id)
                                 }
                                 members.forEach { entry ->
@@ -443,8 +500,7 @@ fun UnifiedModelPickerSheet(
                                         thickness = 0.5.dp,
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
                                     )
-                                    val inst = config.instances
-                                        .find { it.id == entry.providerInstanceId }
+                                    val inst = instanceById[entry.providerInstanceId]
                                     // "In effect" — the member that actually
                                     // serves the next request, from EITHER
                                     // source: an explicit override pointing at
@@ -640,34 +696,7 @@ fun UnifiedModelPickerSheet(
                     }
                 }
 
-                // ── Per-provider cards ──
-                val entriesByInstance = config.instances
-                    .filter { it.isEnabled }
-                    .mapNotNull { inst ->
-                        // [T-model-release-ranking] Provider sections follow the
-                        // user's arrangement; models INSIDE a section follow
-                        // release date. This list is built from the config
-                        // snapshot rather than ProviderRepository.entriesFor(),
-                        // so it does not inherit that accessor's sort — without
-                        // this call the picker shows models in raw config order
-                        // (instance cluster, then id alphabetically) while the
-                        // provider-detail list right next to it shows them
-                        // newest-first. iOS fixed the same divergence in
-                        // UnifiedModelPicker.swift.
-                        val sectionEntries = com.openminis.app.data.repository.ModelEntryRanking
-                            .sortedByReleaseRank(
-                                config.modelEntries.filter { e ->
-                                    e.providerInstanceId == inst.id && !e.isHidden &&
-                                        modalityFilter.matches(e.model)
-                                },
-                            )
-                        // A provider-name hit shows the whole section (iOS
-                        // T-picker-search-provider-name); otherwise matches,
-                        // most relevant first — ties keep newest-first.
-                        val entries = if (matches(inst.label.ifEmpty { inst.providerType.displayName })) sectionEntries
-                            else ModelSearch.rank(sectionEntries, query)
-                        if (entries.isEmpty()) null else inst to entries
-                    }
+                // ── Per-provider cards (sections built above, remembered) ──
                 entriesByInstance.forEach { (inst, entries) ->
                     item("p_${inst.id}", contentType = "provider_card") {
                         val collapsed = collapsedInstanceIds.contains(inst.id)
