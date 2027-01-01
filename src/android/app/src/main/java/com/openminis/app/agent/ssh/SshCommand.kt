@@ -573,11 +573,11 @@ object SshCommand {
         Failure.HOST_KEY_CHANGED ->
             "the host key of \"$label\" is DIFFERENT from the one that was trusted. The connection was refused. " +
                 "This can mean the server was reinstalled, or that someone is intercepting the connection. " +
-                "Only the user can decide: Settings > Agent Tools > SSH hosts > the host > Forget host key, then connect again " +
+                "Only the user can decide: Settings > SSH > the host > Forget host key, then connect again " +
                 "and compare the new fingerprint."
         Failure.HOST_KEY_UNKNOWN ->
             "the host key of \"$label\" is not trusted yet. The user has to approve its fingerprint first " +
-                "(Settings > Agent Tools > SSH hosts > Test, or answer the prompt)."
+                "(Settings > SSH > Test, or answer the prompt)."
         Failure.KEY_FILE ->
             "the SSH key for \"$label\" could not be used (unsupported or damaged key file). Check the key in the Git vault."
         Failure.CLOSED -> "the connection to \"$label\" was closed by the other side or dropped."

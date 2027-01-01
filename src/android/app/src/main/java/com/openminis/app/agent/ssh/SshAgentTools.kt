@@ -84,7 +84,7 @@ object SshAgentTools {
                 "jump host chain when it connects through one, whether every hop's host key is trusted, last test). " +
                 "Never includes addresses or credentials. " +
                 "Call this before ssh_exec or ssh_job_start when you do not know the host names. " +
-                "A host that is not trusted yet cannot be used: tell the user to Test it in Settings > Agent Tools > SSH hosts " +
+                "A host that is not trusted yet cannot be used: tell the user to Test it in Settings > SSH " +
                 "and confirm the fingerprint of each hop in order; never try to bypass host-key checking.",
             parameters = mapOf("tool_title" to AgentToolParam("string", TITLE)),
             required = listOf("tool_title"),
@@ -250,7 +250,7 @@ object SshAgentTools {
         lastTests: Map<String, SshHostStore.LastTest>,
     ): String {
         if (hosts.isEmpty()) {
-            return "No SSH hosts are configured. The user can add one in Settings > Agent Tools > SSH hosts."
+            return "No SSH hosts are configured. The user can add one in Settings > SSH."
         }
         return buildString {
             append("SSH hosts (").append(hosts.size).append("):")
@@ -258,7 +258,11 @@ object SshAgentTools {
                 append("\n- \"").append(SshHostResolver.displayName(p)).append("\" (id ").append(p.id).append(")")
                 append("\n    aliases: ").append(SshHostResolver.aliases(p).joinToString(", ") { "\"$it\"" })
                 append("\n    user ").append(p.user)
-                append(", login ").append(if (p.auth == SshHostProfile.AUTH_KEY) "SSH key" else "password")
+                append(", login ").append(when (p.auth) {
+                    SshHostProfile.AUTH_KEY -> "SSH key"
+                    SshHostProfile.AUTH_PASTED_KEY -> "pasted private key"
+                    else -> "password"
+                })
                 if (p.defaultDir.isNotEmpty()) {
                     append(", default directory ").append(SshJobs.redactForDescribe(p.defaultDir))
                 }
@@ -289,7 +293,7 @@ object SshAgentTools {
             " It is a jump hop on the way to \"${SshHostResolver.displayName(profile)}\"; " +
                 "Test connection on \"${SshHostResolver.displayName(profile)}\" walks the chain hop by hop."
         return "Error: this call was NOT run. The host key of \"$label\" is not trusted yet, and these tools " +
-            "never accept a first key silently. Tell the user to open Settings > Agent Tools > SSH hosts, tap " +
+            "never accept a first key silently. Tell the user to open Settings > SSH, tap " +
             "Test connection for \"$label\" and confirm the fingerprint." + via + " Do not retry until they have."
     }
 
@@ -313,7 +317,7 @@ object SshAgentTools {
         fun ok(text: String) = ToolExecutionResult(text, true, toolTitle = title)
         if (isSubAgent) return fail(subAgentRefusal(name))
         if (!AgentToolSwitch.SSH.isEnabled(context)) {
-            return fail("Error: the SSH tools are turned off in Settings > Agent Tools > SSH hosts. Do not try them again in this conversation.")
+            return fail("Error: the SSH tools are turned off in Settings > SSH. Do not try them again in this conversation.")
         }
         val session = SshRunner.Session(activeSessionId, fsSessionId)
         return try {

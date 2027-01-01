@@ -419,8 +419,11 @@ object SshConfigImport {
     private fun endpointText(user: String, host: String, port: Int): String =
         if (port == 22) "$user@$host" else "$user@$host:$port"
 
-    private fun loginText(auth: String): String =
-        if (auth == SshHostProfile.AUTH_KEY) "SSH key" else "password"
+    private fun loginText(auth: String): String = when (auth) {
+        SshHostProfile.AUTH_KEY -> "SSH key"
+        SshHostProfile.AUTH_PASTED_KEY -> "pasted private key"
+        else -> "password"
+    }
 
     /**
      * Merge [entries] into [existing]. [vaultKeyIds] are the Git vault SSH
@@ -475,11 +478,22 @@ object SshConfigImport {
                     }
                     entry.auth == SshHostProfile.AUTH_KEY -> warnings.add(
                         "\"$name\" imported without its key (not in this phone's Git vault): " +
-                            "choose a key or set a password in Settings before connecting.",
+                            "choose a key, paste a private key or set a password in Settings > SSH before connecting.",
                     )
+                    entry.auth == SshHostProfile.AUTH_PASTED_KEY -> {
+                        // The export never carries key material: keep the
+                        // pasted-key login shape, the user pastes the key
+                        // itself on this phone before connecting.
+                        auth = SshHostProfile.AUTH_PASTED_KEY
+                        warnings.add(
+                            "\"$name\" used a pasted private key, which exports never carry: " +
+                                "paste the key for this host in Settings > SSH before connecting.",
+                        )
+                    }
                     entry.identityFileName.isNotEmpty() -> warnings.add(
-                        "\"$name\" used key file ${entry.identityFileName} in the config: " +
-                            "add that key to the Git vault and select it in Settings before connecting.",
+                        "\"$name\" used key file ${entry.identityFileName} in the config, which is not " +
+                            "imported: paste that private key directly for this host in Settings > SSH, " +
+                            "or add it to the Git vault and select it, before connecting.",
                     )
                     else -> warnings.add(
                         "\"$name\" imported without a login secret: set a password or choose a key in Settings before connecting.",

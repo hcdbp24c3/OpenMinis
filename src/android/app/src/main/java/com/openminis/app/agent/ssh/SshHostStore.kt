@@ -15,9 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
  * [T-coding-m15-ssh] Saved SSH hosts.
  *
  * Profiles (no secrets) are one JSON string in plain prefs `ssh_hosts`.
- * Passwords are in their own encrypted prefs file, created the same way the Git
- * vault creates its secret store ([EncryptedPrefsFactory.safeCreate]). Keys are
- * not copied: a profile points at a Git Vault SSH key entry.
+ * Passwords and pasted private keys (with passphrases) are in their own
+ * encrypted prefs file, created the same way the Git vault creates its
+ * secret store ([EncryptedPrefsFactory.safeCreate]), excluded from backup.
+ * A Git Vault key is not copied: the profile points at its entry.
  *
  * Names are unique ([SshProfileRules.nameConflict]): a save that would give
  * two hosts one name stores nothing. Deleting a host cascades to everything
@@ -211,7 +212,7 @@ object SshHostStore {
             .putString(KEY_PROFILES, SshProfileRules.encode(next))
             .remove(lastTestKey(id))
             .apply()
-        secrets(context).edit().remove(passwordKey(id)).apply()
+        secrets(context).edit().remove(passwordKey(id)).remove(privateKeyKey(id)).remove(keyPassphraseKey(id)).apply()
         // Conversations on this host go back to the local sandbox, and their
         // remembered remote directories for it are dropped.
         SshEnvironment.forgetProfile(context, id)
@@ -261,6 +262,44 @@ object SshHostStore {
     }
 
     fun hasPassword(context: Context, id: String): Boolean = passwordFor(context, id).isNotEmpty()
+
+    // ------------------------------------------------------- pasted key
+
+    private fun privateKeyKey(id: String) = "privatekey_$id"
+    private fun keyPassphraseKey(id: String) = "keypass_$id"
+
+    /**
+     * Store (or with an empty [key], remove) the private key pasted for
+     * this host, with its [passphrase] (empty = none, or unchanged key
+     * with a new passphrase when [key] is null). Encrypted at rest like
+     * the password; never exported, never shown back in the editor.
+     * A pooled connection authenticated with the old key must not be
+     * reused, here or through a jump chain.
+     */
+    fun setPastedKey(context: Context, id: String, key: String?, passphrase: String?) {
+        val store = secrets(context)
+        val edit = store.edit()
+        if (key != null) {
+            if (key.isEmpty()) edit.remove(privateKeyKey(id)) else edit.putString(privateKeyKey(id), key)
+        }
+        if (passphrase != null) {
+            if (passphrase.isEmpty()) edit.remove(keyPassphraseKey(id))
+            else edit.putString(keyPassphraseKey(id), passphrase)
+        }
+        edit.apply()
+        val hosts = profiles(context)
+        val affected = hosts.filter { it.id == id } + transitiveDependents(hosts, id)
+        if (affected.isNotEmpty()) SshRunner.invalidateControlMasters(context, affected)
+        bump()
+    }
+
+    fun hasPastedKey(context: Context, id: String): Boolean = pastedKeyFor(context, id).isNotEmpty()
+
+    internal fun pastedKeyFor(context: Context, id: String): String =
+        secrets(context).getString(privateKeyKey(id), null).orEmpty()
+
+    internal fun pastedPassphraseFor(context: Context, id: String): String =
+        secrets(context).getString(keyPassphraseKey(id), null).orEmpty()
 
     internal fun passwordFor(context: Context, id: String): String =
         secrets(context).getString(passwordKey(id), null).orEmpty()

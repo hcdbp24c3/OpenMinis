@@ -295,7 +295,7 @@ object SshRunner {
         stdoutGuest: String? = null,
         knownHostsGuest: String = SshCommand.KNOWN_HOSTS_FILE,
     ): Pair<Prepared?, String?> {
-        if (!SshProfileRules.isValid(profile)) return null to "Error: the SSH host \"${SshHostResolver.displayName(profile)}\" is not configured correctly. Fix it in Settings > Agent Tools > SSH hosts."
+        if (!SshProfileRules.isValid(profile)) return null to "Error: the SSH host \"${SshHostResolver.displayName(profile)}\" is not configured correctly. Fix it in Settings > SSH."
         val (hops, chainError) = chainOf(context, profile)
         if (hops == null) return null to chainError
         // Re-check against the store at connect time (audit S-T6): a host
@@ -401,10 +401,18 @@ object SshRunner {
                 var secretKind = "pw"
                 var match1 = ""
                 var match2 = ""
-                if (hop.auth == SshHostProfile.AUTH_KEY) {
-                    val key = GitVault.secretFor(context, hop.vaultKeyId)
+                if (hop.auth == SshHostProfile.AUTH_KEY || hop.auth == SshHostProfile.AUTH_PASTED_KEY) {
+                    val pasted = hop.auth == SshHostProfile.AUTH_PASTED_KEY
+                    val key = if (pasted) SshHostStore.pastedKeyFor(context, hop.id)
+                        else GitVault.secretFor(context, hop.vaultKeyId)
                     if (key.isEmpty()) {
-                        return fail("Error: the SSH key chosen for \"${SshHostResolver.displayName(hop)}\" is no longer in the Git vault. Choose a key in Settings > Agent Tools > SSH hosts.")
+                        return fail(
+                            if (pasted) {
+                                "Error: no private key is saved for the SSH host \"${SshHostResolver.displayName(hop)}\". Paste one in Settings > SSH."
+                            } else {
+                                "Error: the SSH key chosen for \"${SshHostResolver.displayName(hop)}\" is no longer in the Git vault. Choose a key in Settings > SSH."
+                            },
+                        )
                     }
                     val unix = key.replace("\r\n", "\n").replace('\r', '\n')
                     val body = if (unix.endsWith("\n")) unix else unix + "\n"
@@ -414,14 +422,15 @@ object SshRunner {
                     val name = "k_" + index
                     writePrivate(File(run, name), body)
                     keyGuest = privateGuest(name)
-                    secretText = GitVault.passphraseFor(context, hop.vaultKeyId)
+                    secretText = if (pasted) SshHostStore.pastedPassphraseFor(context, hop.id)
+                        else GitVault.passphraseFor(context, hop.vaultKeyId)
                     secretKind = "pass"
                     match1 = keyGuest
                     controlParts.add(body)
                 } else {
                     secretText = SshHostStore.passwordFor(context, hop.id)
                     if (secretText.isEmpty()) {
-                        return fail("Error: no password is saved for the SSH host \"${SshHostResolver.displayName(hop)}\"${if (hop.id == profile.id) "" else " (a jump hop on the way to \"${SshHostResolver.displayName(profile)}\" )"}. Enter it in Settings > Agent Tools > SSH hosts.")
+                        return fail("Error: no password is saved for the SSH host \"${SshHostResolver.displayName(hop)}\"${if (hop.id == profile.id) "" else " (a jump hop on the way to \"${SshHostResolver.displayName(profile)}\" )"}. Enter it in Settings > SSH.")
                     }
                     val matchers = SshCommand.passwordMatchers(hop)
                     match1 = matchers.first

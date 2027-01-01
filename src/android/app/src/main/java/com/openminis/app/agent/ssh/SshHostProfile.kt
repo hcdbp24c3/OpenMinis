@@ -8,9 +8,10 @@ import org.json.JSONObject
  * tools run when a conversation is switched from the local sandbox to it.
  *
  * Nothing secret lives here. A key is referenced by the id of a Git Vault SSH
- * key entry; a password is kept in the encrypted store of [SshHostStore] under
- * the profile id. So a profile can be shown, logged-by-accident or exported
- * without leaking a credential.
+ * key entry, or pasted directly for this host; a password and a pasted key
+ * (with its passphrase) are kept in the encrypted store of [SshHostStore]
+ * under the profile id. So a profile can be shown, logged-by-accident or
+ * exported without leaking a credential.
  */
 data class SshHostProfile(
     val id: String,
@@ -20,7 +21,8 @@ data class SshHostProfile(
     val port: Int = 22,
     val user: String,
     val auth: String = AUTH_KEY,
-    /** Id of a Git Vault entry of kind SSH_KEY; used when [auth] is [AUTH_KEY]. */
+    /** Id of a Git Vault entry of kind SSH_KEY; used when [auth] is [AUTH_KEY].
+     *  Empty for [AUTH_PASTED_KEY]: that key lives in the encrypted store. */
     val vaultKeyId: String = "",
     /** Where commands start on the host; empty = the remote home directory. */
     val defaultDir: String = "",
@@ -43,6 +45,8 @@ data class SshHostProfile(
 ) {
     companion object {
         const val AUTH_KEY = "key"
+        /** Private key pasted for this host, stored encrypted by [SshHostStore]. */
+        const val AUTH_PASTED_KEY = "pasted-key"
         const val AUTH_PASSWORD = "password"
     }
 }
@@ -154,6 +158,10 @@ object SshProfileRules {
         userError(p.user)?.let { out.add(it) }
         when (p.auth) {
             SshHostProfile.AUTH_KEY -> if (p.vaultKeyId.isBlank()) out.add("Choose an SSH key from the Git vault.")
+            // Presence of the pasted key itself is checked where the
+            // encrypted store is reachable (editor / runner), not here:
+            // an imported host may legitimately wait for its key paste.
+            SshHostProfile.AUTH_PASTED_KEY -> Unit
             SshHostProfile.AUTH_PASSWORD -> Unit
             else -> out.add("Choose how to log in: key or password.")
         }

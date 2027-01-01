@@ -2833,7 +2833,9 @@
     <string name="agent_tools_repo_digest">Repository digest</string>
     <string name="agent_tools_repo_digest_footer">Read a GitHub repository as a digest — file tree plus the contents that matter — in one call, instead of cloning it or browsing page by page. Binary, vendored, minified and lock files are skipped; include/exclude globs narrow it further.</string>
 
-<string name="settings_secure_vault">Secure vault</string>
+<string name="settings_ssh">SSH</string>
+    <string name="settings_ssh_subtitle">Hosts a conversation can run on, keys and jump chains</string>
+    <string name="settings_secure_vault">Secure vault</string>
     <string name="settings_secure_vault_subtitle">Credentials the agent can use without seeing</string>
     <string name="secure_vault_header">Stored credentials</string>
     <string name="secure_vault_footer">Values are encrypted with a key in the Android Keystore and are never shown again after saving. The agent only ever receives a reference; the app injects the value into a shell command or web request under the approval mode above and scrubs it from output. A bound origin pins web_fetch only — a shell command can send a value anywhere, so shell use of a bound entry asks once per conversation. An entry with no bound origin cannot be sent by web_fetch at all. Git credentials live in Git vault; provider API keys stay with their providers.</string>

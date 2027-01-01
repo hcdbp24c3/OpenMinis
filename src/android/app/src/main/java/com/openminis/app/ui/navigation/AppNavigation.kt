@@ -203,6 +203,8 @@ object Routes {
     const val GIT_VAULT = "git_vault"
     /** [T-secure-vault] Settings › Secure vault. */
     const val SECURE_VAULT = "secure_vault"
+    /** Settings › SSH (top level; was inside Agent Tools). */
+    const val SSH_HOSTS = "ssh_hosts"
     /** [T-mcp-integration-android] MCP Integrations management screen. */
     const val MCP = "mcp"
     /** [T-soul-md] SOUL.md editor. */
@@ -727,6 +729,7 @@ fun AppNavigation(
                     onWebSearchClick = { navController.safeNavigate(Routes.WEB_SEARCH) },
                     onGitVaultClick = { navController.safeNavigate(Routes.GIT_VAULT) },
                     onSecureVaultClick = { navController.safeNavigate(Routes.SECURE_VAULT) },
+                    onSshClick = { navController.safeNavigate(Routes.SSH_HOSTS) },
                     onMcpClick = { navController.safeNavigate(Routes.MCP) },
                     onSoulClick = { navController.safeNavigate(Routes.SOUL) },
                     onPermissionsClick = { navController.safeNavigate(Routes.PERMISSIONS) },
@@ -1672,6 +1675,7 @@ fun AppNavigation(
             com.openminis.app.ui.settings.AgentToolsSettingsScreen(
                 onBack = { navController.safePopBackStack() },
                 onSelfLearningClick = { navController.safeNavigate(Routes.LEARNED_SKILLS) },
+                onSshClick = { navController.safeNavigate(Routes.SSH_HOSTS) },
             )
         }
 
@@ -1707,6 +1711,13 @@ fun AppNavigation(
         // [T-secure-vault] Credentials the agent uses by reference.
         composable(Routes.SECURE_VAULT) {
             com.openminis.app.ui.settings.SecureVaultScreen(
+                onBack = { navController.safePopBackStack() },
+            )
+        }
+
+        // Settings › SSH: hosts, keys, jump chains, agent SSH tools.
+        composable(Routes.SSH_HOSTS) {
+            com.openminis.app.ui.settings.SshHostsScreen(
                 onBack = { navController.safePopBackStack() },
             )
         }
