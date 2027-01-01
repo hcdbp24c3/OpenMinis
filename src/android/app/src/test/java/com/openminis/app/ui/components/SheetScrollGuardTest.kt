@@ -72,11 +72,75 @@ class SheetScrollGuardTest {
             "ui/settings/ManageProviderModelsSheet.kt",
             "ui/settings/EnvVarImportSheet.kt",
             "ui/sessions/GroupPickerSheet.kt",
+            // Behind the StandardChatSheet wrapper / nested in a
+            // verticalScroll column — missed by the first sweep.
+            "ui/chat/SessionMemorySheet.kt",
+            "ui/browser/BrowserSettingsSheet.kt",
         )
         for (rel in sheetLists) {
             assertTrue(
                 "$rel must disable stretch overscroll (see SheetScrollGuard)",
                 ProductionSources.read(rel).contains("overscrollEffect = null"),
+            )
+        }
+    }
+
+    @Test
+    fun `no bottom sheet lazy list keeps stretch overscroll`() {
+        // Whole-tree sweep so a new sheet (direct ModalBottomSheet or via
+        // the StandardChatSheet wrapper) cannot reintroduce the lag: any
+        // file that hosts a sheet and a LazyColumn must disable overscroll
+        // on every LazyColumn, unless allowlisted below because its lazy
+        // lists live outside the sheet (full-screen content or dialogs,
+        // where stretch overscroll is wanted / harmless).
+        val allowlist = mapOf(
+            // Chat transcript + pickers are full-screen; the sheet in this
+            // file (ThinkingLevelSheet) is a plain Column.
+            "ui/chat/ChatScreen.kt" to "full-screen lists, sheet is a Column",
+            // Session list is the full-screen home list; Edit Session
+            // sheet is a plain Column.
+            "ui/sessions/SessionListScreen.kt" to "full-screen list, sheet is a Column",
+            // File preview lists are full-screen; the editor sheet is a
+            // text field.
+            "ui/sandbox/FilePreviewScreen.kt" to "full-screen lists, sheet is a text field",
+            // Lazy lists are inside AlertDialogs; the thinking sheet is a
+            // plain Column.
+            "ui/scheduled/ScheduledTaskEditScreen.kt" to "dialog lists, sheet is a Column",
+            // Mount list is the full-screen settings list; AddMountSheet
+            // has no lazy list.
+            "ui/settings/MountedFoldersScreen.kt" to "full-screen list",
+            // Lazy list is the full-screen skill file viewer; the sheets
+            // have no lazy list.
+            "ui/settings/SkillsManagementScreen.kt" to "full-screen list",
+        )
+        val sheetInvoke = Regex("""(?<![A-Za-z])(?:ModalBottomSheet|StandardChatSheet)\(""")
+        val lazyInvoke = Regex("""(?<![A-Za-z])LazyColumn\(""")
+        val root = ProductionSources.mainRoot() ?: error("production source root not found")
+        val violations = mutableListOf<String>()
+        for (file in ProductionSources.allKotlinFiles()) {
+            val text = file.readText()
+            if (!sheetInvoke.containsMatchIn(text)) continue
+            val lazyCount = lazyInvoke.findAll(text).count()
+            if (lazyCount == 0) continue
+            val nullCount = text.split("overscrollEffect = null").size - 1
+            if (nullCount >= lazyCount) continue
+            val rel = file.relativeTo(root).path.replace('\\', '/')
+            if (rel !in allowlist) {
+                violations += "$rel: $lazyCount LazyColumn(s), $nullCount with overscrollEffect = null"
+            }
+        }
+        assertTrue(
+            "bottom-sheet LazyColumns must disable stretch overscroll " +
+                "(see SheetScrollGuard), or be allowlisted with a reason:\n" +
+                violations.joinToString("\n"),
+            violations.isEmpty(),
+        )
+        // Keep the allowlist honest: a stale entry hides a future sheet.
+        for (rel in allowlist.keys) {
+            val text = ProductionSources.read(rel)
+            assertTrue(
+                "allowlist entry $rel no longer hosts a sheet + LazyColumn; remove it",
+                sheetInvoke.containsMatchIn(text) && lazyInvoke.containsMatchIn(text),
             )
         }
     }

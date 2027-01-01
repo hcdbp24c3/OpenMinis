@@ -388,7 +388,11 @@ fun BrowserSettingsSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                LazyColumn(modifier = Modifier.height((domains.size.coerceAtMost(6) * 44).dp)) {
+                // [T-android-sheet-drag-overscroll] See SheetScrollGuard.
+                LazyColumn(
+                    overscrollEffect = null,
+                    modifier = Modifier.height((domains.size.coerceAtMost(6) * 44).dp),
+                ) {
                     items(domains) { domain ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
