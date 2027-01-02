@@ -1,5 +1,7 @@
 package com.openminis.app.backup
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import android.net.Uri
 import com.openminis.app.R
@@ -261,17 +263,17 @@ object BackupRunController {
                     val freed = summary.packageFile.length()
                     if (withContext(Dispatchers.IO) { summary.packageFile.delete() }) {
                         localRemoved = true
-                        val msg = app.getString(R.string.backup_local_removed, humanBytesPlain(freed))
+                        val msg = LocaleWrap.forStrings(app).getString(R.string.backup_local_removed, humanBytesPlain(freed))
                         AppLogger.info(TAG, "[Backup] $msg")
                         note(msg)
                     }
                 } else if (outcomes.isNotEmpty()) {
-                    note(app.getString(R.string.backup_local_kept))
+                    note(LocaleWrap.forStrings(app).getString(R.string.backup_local_kept))
                 } else {
                     // [T-android-backup-local-export] Say where it is, in the
                     // record too: "did that backup go anywhere?" is asked long
                     // after the card is gone.
-                    note(app.getString(R.string.backup_result_local_pending))
+                    note(LocaleWrap.forStrings(app).getString(R.string.backup_result_local_pending))
                 }
 
                 _exportReady.value = ExportResult(
@@ -406,7 +408,7 @@ object BackupRunController {
         // scope, and `records()` consulted the store file from whatever thread
         // called it.
         val rec = history.recordsFlow.value.firstOrNull { it.backupId == backupId } ?: return
-        val line = context.getString(R.string.backup_saved_to_device_log, name)
+        val line = LocaleWrap.forStrings(context).getString(R.string.backup_saved_to_device_log, name)
         writeHistory(
             history,
             rec.copy(log = rec.log + BackupHistory.LogEntry(System.currentTimeMillis(), line, false)),

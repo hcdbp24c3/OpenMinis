@@ -1,5 +1,7 @@
 package com.openminis.app.agent.jobs
 
+import com.openminis.app.i18n.LocaleWrap
+
 // [T-p2-agent-callback] Wire format for the messages an agent injects into
 // its parent conversation: the completion report and mid-run progress
 // reports. Byte-compatible with iOS AgentCallback.swift — both clients feed
@@ -219,7 +221,7 @@ object AgentCallbackLabels {
     @Volatile var status: Map<String, String> = emptyMap()
 
     fun install(context: android.content.Context) {
-        val r = context.applicationContext.resources
+        val r = LocaleWrap.forStrings(context).resources
         result = r.getString(com.openminis.app.R.string.agent_callback_result)
         progress = r.getString(com.openminis.app.R.string.agent_callback_progress)
         expiring = r.getString(com.openminis.app.R.string.agent_callback_expiring)

@@ -1,5 +1,7 @@
 package com.openminis.app.agent.jobs
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import com.openminis.app.R
 import org.json.JSONArray
@@ -267,7 +269,7 @@ object HelperRunner {
      * so an ordinary delegation keeps exactly the title format it had.
      */
     fun childSessionTitle(context: Context, title: String, subAgentName: String? = null): String {
-        val label = context.getString(R.string.helper_label)
+        val label = LocaleWrap.forStrings(context).getString(R.string.helper_label)
         val name = subAgentName?.trim().orEmpty()
         return if (name.isEmpty()) "$label · $title" else "$label · $name · $title"
     }
@@ -275,7 +277,7 @@ object HelperRunner {
     /** Strip the (current-locale or legacy) prefix back off a stored title. */
     fun stripChildSessionTitlePrefix(context: Context, title: String): String {
         var t = title
-        for (prefix in listOf("${context.getString(R.string.helper_label)} · ", "Agent · ", "Helper · ", "代理任务 · ", "帮手 · ")) {
+        for (prefix in listOf("${LocaleWrap.forStrings(context).getString(R.string.helper_label)} · ", "Agent · ", "Helper · ", "代理任务 · ", "帮手 · ")) {
             if (t.startsWith(prefix)) t = t.removePrefix(prefix)
         }
         return t

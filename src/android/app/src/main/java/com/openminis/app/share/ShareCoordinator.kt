@@ -1,5 +1,7 @@
 package com.openminis.app.share
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import com.openminis.app.logging.AppLogger
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -257,7 +259,7 @@ object ShareCoordinator {
                 runCatching {
                     android.widget.Toast.makeText(
                         context.applicationContext,
-                        context.getString(com.openminis.app.R.string.share_expired_toast),
+                        LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.share_expired_toast),
                         android.widget.Toast.LENGTH_LONG,
                     ).show()
                 }

@@ -1,5 +1,7 @@
 package com.openminis.app.ui.sessions
 
+import com.openminis.app.i18n.LocaleWrap
+
 import com.openminis.app.R
 import kotlinx.coroutines.flow.first
 import android.content.Context
@@ -1079,9 +1081,9 @@ class SessionListViewModel(
             val title = SessionDuplicateTitle.make(
                 sourceTitle = session.title,
                 existingTitles = existingTitles + reservedDuplicateTitles,
-                suffixWord = context.getString(R.string.session_duplicate_suffix),
+                suffixWord = LocaleWrap.forStrings(context).getString(R.string.session_duplicate_suffix),
                 knownSuffixWords = allCopySuffixWords(),
-                untitledTitle = context.getString(R.string.chat_title_pill_session_default),
+                untitledTitle = LocaleWrap.forStrings(context).getString(R.string.chat_title_pill_session_default),
             )
             reservedDuplicateTitles.add(title)
             val messages = try { chatRepository.loadMessages(id) } catch (e: Exception) { reservedDuplicateTitles.remove(title); throw e }

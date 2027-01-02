@@ -1,5 +1,7 @@
 package com.openminis.app.ui.settings.backup
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -332,7 +334,7 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         // The destination was deleted since the backup ran, so
                         // its copy is unreachable from here. Report it instead
                         // of skipping silently — the file may still exist.
-                        failed += "${outcome.name}: ${getApplication<android.app.Application>()
+                        failed += "${outcome.name}: ${LocaleWrap.forStrings(getApplication<android.app.Application>())
                             .getString(R.string.backup_delete_files_dest_missing)}"
                         continue
                     }

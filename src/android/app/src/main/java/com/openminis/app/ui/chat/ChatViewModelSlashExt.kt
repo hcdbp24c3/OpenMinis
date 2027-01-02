@@ -105,26 +105,26 @@ internal fun ChatViewModel.filteredSlashCommands(): List<SlashCommand> {
     val base = availableSlashCommands.map { cmd ->
         when (cmd.id) {
             "compact" -> cmd.copy(
-                subtitle = context.getString(R.string.slash_compact_subtitle),
+                subtitle = strings().getString(R.string.slash_compact_subtitle),
             )
             "memory" -> cmd.copy(
-                subtitle = context.getString(
+                subtitle = strings().getString(
                     if (_memoryEnabled.value) R.string.slash_memory_on
                     else R.string.slash_memory_off,
                 ),
             )
             "thinking" -> cmd.copy(
                 subtitle = if (!currentModelSupportsReasoning) {
-                    context.getString(R.string.slash_thinking_unsupported)
+                    strings().getString(R.string.slash_thinking_unsupported)
                 } else {
-                    context.getString(
+                    strings().getString(
                         R.string.slash_thinking_subtitle,
-                        _thinkingLevel.value.localizedName(context),
+                        _thinkingLevel.value.localizedName(strings()),
                     )
                 },
             )
             "clear" -> cmd.copy(
-                subtitle = context.getString(R.string.slash_clear_subtitle),
+                subtitle = strings().getString(R.string.slash_clear_subtitle),
             )
             // [batch2-goal]
             "goal" -> cmd.copy(

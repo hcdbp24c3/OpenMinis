@@ -1,5 +1,7 @@
 package com.openminis.app.service
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -1482,9 +1484,9 @@ object SessionActivityTracker {
                     tool
                 } else if (ctx != null) {
                     if (activeCount == 1) {
-                        ctx.getString(com.openminis.app.R.string.notif_one_task_running)
+                        LocaleWrap.forStrings(ctx).getString(com.openminis.app.R.string.notif_one_task_running)
                     } else {
-                        ctx.getString(com.openminis.app.R.string.notif_n_tasks_running, activeCount)
+                        LocaleWrap.forStrings(ctx).getString(com.openminis.app.R.string.notif_n_tasks_running, activeCount)
                     }
                 } else {
                     if (activeCount == 1) "1 task running" else "$activeCount tasks running"
@@ -1495,9 +1497,9 @@ object SessionActivityTracker {
             // ([T-port-sched-wait-notification]); this is only the status line
             // of the idle phase, used when there is no wait to show.
             _scheduledSessions.value.isNotEmpty() ->
-                ctx?.getString(com.openminis.app.R.string.notif_scheduled_waiting) ?: "Waiting for scheduled tasks"
+                ctx?.let { LocaleWrap.forStrings(it).getString(com.openminis.app.R.string.notif_scheduled_waiting) } ?: "Waiting for scheduled tasks"
             _presentSessions.value.isNotEmpty() ->
-                ctx?.getString(com.openminis.app.R.string.notif_in_session) ?: "In session"
+                ctx?.let { LocaleWrap.forStrings(it).getString(com.openminis.app.R.string.notif_in_session) } ?: "In session"
             else -> "Idle"
         }
     }
