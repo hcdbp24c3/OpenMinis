@@ -31,11 +31,23 @@ data class PendingConfigChangeItem(
     val isApproved: Boolean = true,
 )
 
+/**
+ * What kind of approval is waiting. Drives the popup notification's
+ * title and where tapping it lands; the dialog itself is unchanged.
+ */
+enum class ApprovalKind {
+    SHELL, VAULT, VAULT_REQUEST, SSH_TRUST, SSH_ACTION, CONFIG, GITHUB,
+    TOOL_PERMISSION, SETTINGS_GATE, ANDROID_PERMISSION, SHIZUKU, ACCESSIBILITY,
+}
+
 /** A queued CLI request awaiting user confirmation. */
 data class PendingConfigChange(
     val id: String = UUID.randomUUID().toString(),
     val items: List<PendingConfigChangeItem>,
     val caption: String?,
+    val kind: ApprovalKind = ApprovalKind.CONFIG,
+    /** Chat that asked, when known: the popup tap opens that session. */
+    val sessionId: String? = null,
 )
 
 /** Final disposition the gate reports back to the bridge. */

@@ -78,12 +78,17 @@ object NotificationChannels {
             importance = NotificationManager.IMPORTANCE_DEFAULT,
             showBadge = true,
         ),
+        // Approval popups: HIGH so a backgrounded approval heads-up
+        // instead of waiting in the shade. Replaces the old
+        // minis_config_confirm channel (DEFAULT, frozen at creation),
+        // which ApprovalNotifier deletes on install.
         Spec(
-            id = "minis_config_confirm",
-            nameRes = R.string.notif_config_confirm_channel_name,
-            descRes = R.string.notif_config_confirm_channel_description,
-            importance = NotificationManager.IMPORTANCE_DEFAULT,
+            id = "minis_approval_requests",
+            nameRes = R.string.approval_notif_channel_name,
+            descRes = R.string.approval_notif_channel_description,
+            importance = NotificationManager.IMPORTANCE_HIGH,
             showBadge = true,
+            enableVibration = true,
         ),
         Spec(
             id = "minis_file_guard",

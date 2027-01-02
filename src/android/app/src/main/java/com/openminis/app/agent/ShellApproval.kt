@@ -147,6 +147,7 @@ object ShellApproval {
         // Which vault entries go into which variables (metadata only),
         // so the dialog names them instead of a generic "a vault secret".
         vaultDetail: String? = null,
+        sessionId: String? = null,
     ): PendingConfigChange =
         PendingConfigChange(
             items = listOf(
@@ -181,6 +182,8 @@ object ShellApproval {
                 }
                 ),
             caption = caption(command),
+            kind = com.openminis.app.config.confirm.ApprovalKind.SHELL,
+            sessionId = sessionId,
         )
 
     fun subAgentRefusal(verdict: CommandRisk.Verdict): String =
@@ -279,7 +282,7 @@ object ShellApproval {
             null
         }
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(
-            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv, isNetwork, vaultDetail),
+            pendingChange(command, verdict, dir, rememberPrefix, sessionPrefix, hasVaultEnv, isNetwork, vaultDetail, sessionId),
         )) {
             is ConfirmOutcome.Approved -> if (commandApproved(outcome.items)) {
                 if (rememberPrefix != null && rememberApproved(outcome.items)) {

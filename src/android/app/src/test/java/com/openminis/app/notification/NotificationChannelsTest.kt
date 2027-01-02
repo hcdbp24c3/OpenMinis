@@ -110,7 +110,7 @@ class NotificationChannelsTest {
         // each post site wraps at use time instead of caching one.
         val sites = listOf(
             "notification/BackgroundTaskNotifier.kt",
-            "notification/ConfigConfirmNotifier.kt",
+            "notification/ApprovalNotifier.kt",
             "notification/FileGuardNotifier.kt",
             "notification/UserAskNotifier.kt",
             "accessibility/KeepOnlineNotifier.kt",

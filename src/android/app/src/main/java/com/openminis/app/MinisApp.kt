@@ -1094,16 +1094,14 @@ class MinisApp : Application(), ImageLoaderFactory {
         // notifier into the (Context-free) gate, so a minis-config approval that
         // is waiting while the app is backgrounded nudges the user before the
         // 120s timeout. Mirrors iOS ConfigConfirmationGate.notifyIfBackgrounded.
-        val configConfirmNotifier = com.openminis.app.notification.ConfigConfirmNotifier(
-            context = this,
-            backgroundSettings = backgroundSettingsRepository,
-            isAppForeground = ::isAppForeground,
+        com.openminis.app.notification.ApprovalNotifier.install(
+            this, backgroundSettingsRepository,
         )
         com.openminis.app.config.confirm.ConfigConfirmationGate.backgroundNotifier = {
-            configConfirmNotifier.notifyIfBackgrounded(it)
+            com.openminis.app.notification.ApprovalNotifier.notifyGateIfBackgrounded(it)
         }
         com.openminis.app.config.confirm.ConfigConfirmationGate.cancelNotification = {
-            configConfirmNotifier.cancel(it)
+            com.openminis.app.notification.ApprovalNotifier.cancelGate(it)
         }
         // [T-android-user-ask-notify] A user_ask question asked while the app is
         // away is posted as a notification, answerable from it (iOS parity).

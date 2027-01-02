@@ -465,6 +465,7 @@ object SshAgentTools {
                 ),
             ),
             caption = ShellApproval.caption(caption),
+            kind = com.openminis.app.config.confirm.ApprovalKind.SSH_ACTION,
         )
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(change)) {
             is ConfirmOutcome.Approved ->

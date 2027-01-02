@@ -2,6 +2,7 @@ package com.openminis.app.agent.vault
 
 import android.content.Context
 import com.openminis.app.config.ConfigRisk
+import com.openminis.app.config.confirm.ApprovalKind
 import com.openminis.app.config.confirm.ConfigConfirmationGate
 import com.openminis.app.config.confirm.ConfirmOutcome
 import com.openminis.app.config.confirm.PendingConfigChange
@@ -319,6 +320,8 @@ object VaultRequestCenter {
                             "send the value anywhere."
                     else -> ""
                 },
+            kind = ApprovalKind.VAULT,
+            sessionId = sessionId,
         )
         return when (val outcome = ConfigConfirmationGate.requestConfirmation(change)) {
             is ConfirmOutcome.Approved -> {
