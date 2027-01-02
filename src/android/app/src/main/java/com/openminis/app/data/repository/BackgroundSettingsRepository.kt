@@ -38,6 +38,22 @@ class BackgroundSettingsRepository(context: Context) {
     }
 
     /**
+     * Approval popup notifications while backgrounded (shell / vault /
+     * SSH / Shizuku / accessibility…). Default ON: an approval nobody
+     * sees just times out. Its own toggle, separate from task
+     * completion notifications.
+     */
+    private val _approvalNotificationsEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_APPROVAL_NOTIFICATIONS, true))
+    val approvalNotificationsEnabled: StateFlow<Boolean> =
+        _approvalNotificationsEnabled.asStateFlow()
+
+    fun setApprovalNotificationsEnabled(value: Boolean) {
+        prefs.edit().putBoolean(KEY_APPROVAL_NOTIFICATIONS, value).apply()
+        _approvalNotificationsEnabled.value = value
+    }
+
+    /**
      * T-bg-overlay phase 2: "show floating tool-status overlay while the
      * app is backgrounded" toggle. Defaults to OFF — the overlay needs
      * SYSTEM_ALERT_WINDOW which is a separate system permission flow, so
@@ -103,6 +119,8 @@ class BackgroundSettingsRepository(context: Context) {
         when (key) {
             KEY_TASK_NOTIFICATIONS ->
                 _taskNotificationsEnabled.value = p.getBoolean(key, DEFAULT_TASK_NOTIFICATIONS)
+            KEY_APPROVAL_NOTIFICATIONS ->
+                _approvalNotificationsEnabled.value = p.getBoolean(key, true)
             KEY_BG_OVERLAY_ENABLED -> _backgroundOverlayEnabled.value = p.getBoolean(key, false)
             KEY_DYNAMIC_ISLAND_ENABLED -> _dynamicIslandEnabled.value = p.getBoolean(key, false)
             KEY_SCHEDULED_COUNTDOWN_LEAD -> _scheduledCountdownLead.value = readScheduledCountdownLead(p)
@@ -147,6 +165,7 @@ class BackgroundSettingsRepository(context: Context) {
     companion object {
         internal const val PREFS_NAME = "background_settings"
         internal const val KEY_TASK_NOTIFICATIONS = "taskNotificationsEnabled"
+        internal const val KEY_APPROVAL_NOTIFICATIONS = "approvalNotificationsEnabled"
         internal const val DEFAULT_TASK_NOTIFICATIONS = true
         private const val KEY_BG_OVERLAY_ENABLED = "backgroundOverlayEnabled"
         private const val KEY_BG_OVERLAY_X = "backgroundOverlayX"

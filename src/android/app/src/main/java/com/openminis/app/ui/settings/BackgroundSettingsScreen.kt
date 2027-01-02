@@ -64,6 +64,7 @@ import com.openminis.app.MinisApp
 import com.openminis.app.R
 import com.openminis.app.power.PowerOptimizationManager
 import com.openminis.app.i18n.uppercaseForDisplay
+import kotlinx.coroutines.launch
 
 /**
  * T50 settings screen — surfaces the two pieces of background-keep-alive
@@ -95,6 +96,10 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
     val app = context.applicationContext as MinisApp
     val backgroundRepo = app.backgroundSettingsRepository
     val taskNotificationsEnabled by backgroundRepo.taskNotificationsEnabled.collectAsState()
+    val approvalNotificationsEnabled by backgroundRepo.approvalNotificationsEnabled.collectAsState()
+    var notificationsGranted by remember {
+        mutableStateOf(com.openminis.app.notification.NotificationPermissionFlow.isGranted(context))
+    }
     val backgroundOverlayEnabled by backgroundRepo.backgroundOverlayEnabled.collectAsState()
     // [T-android-dynamic-island] Live-Updates toggle + device capability.
     val dynamicIslandEnabled by backgroundRepo.dynamicIslandEnabled.collectAsState()
@@ -129,6 +134,8 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
     LaunchedEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsGranted =
+                    com.openminis.app.notification.NotificationPermissionFlow.isGranted(context)
                 ignoringOptimizations =
                     PowerOptimizationManager.isIgnoringBatteryOptimizations(context)
                 canDrawOverlays =
@@ -182,6 +189,29 @@ fun BackgroundSettingsScreen(onBack: () -> Unit) {
                 onCheckedChange = { backgroundRepo.setTaskNotificationsEnabled(it) },
             )
             BgFooter(stringResource(R.string.settings_task_notifications_footer))
+            Spacer(Modifier.size(8.dp))
+            BgToggleRow(
+                icon = Icons.Outlined.NotificationsActive,
+                iconColor = Color(0xFFFF9500),
+                title = stringResource(R.string.settings_approval_notifications),
+                checked = approvalNotificationsEnabled,
+                onCheckedChange = { wanted ->
+                    backgroundRepo.setApprovalNotificationsEnabled(wanted)
+                    if (wanted && !notificationsGranted) {
+                        // Turning popups on is the moment to ask for the
+                        // notification permission they need.
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                            com.openminis.app.notification.NotificationPermissionFlow.ensure(context)
+                            notificationsGranted =
+                                com.openminis.app.notification.NotificationPermissionFlow.isGranted(context)
+                        }
+                    }
+                },
+            )
+            BgFooter(stringResource(R.string.settings_approval_notifications_footer))
+            if (approvalNotificationsEnabled && !notificationsGranted) {
+                BgFooter(stringResource(R.string.settings_approval_notifications_no_permission))
+            }
 
             // [batch1-event-sounds] Per-event notification sound toggles.
             Spacer(Modifier.size(8.dp))

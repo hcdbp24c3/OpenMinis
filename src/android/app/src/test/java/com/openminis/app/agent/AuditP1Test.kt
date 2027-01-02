@@ -367,8 +367,8 @@ class AuditP1Test {
 
     @Test
     fun `18 waiting sound toggle covers approval notifiers`() {
-        val config = ProductionSources.read("notification/ConfigConfirmNotifier.kt")
-        assertTrue(config.contains("EventSounds.isSilent(context, EventSounds.Event.WAITING)"))
+        val config = ProductionSources.read("notification/ApprovalNotifier.kt")
+        assertTrue(config.contains("EventSounds.isSilent(app, EventSounds.Event.WAITING)"))
         val guard = ProductionSources.read("notification/FileGuardNotifier.kt")
         assertTrue(guard.contains("EventSounds.isSilent(app, EventSounds.Event.WAITING)"))
         // LspTool status path is untouched by the remote guard ordering.

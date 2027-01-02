@@ -557,6 +557,10 @@
         <receiver
             android:name=".notification.UserAskNotificationReceiver"
             android:exported="false" />
+        <!-- Deny action of an approval popup notification. -->
+        <receiver
+            android:name=".notification.ApprovalNotificationReceiver"
+            android:exported="false" />
 
         <!-- Notification listener — lets android-notification read active notifications.
              User must enable this manually in Settings → Notifications → Device &

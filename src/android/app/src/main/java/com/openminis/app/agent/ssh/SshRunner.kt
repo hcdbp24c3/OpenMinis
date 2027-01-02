@@ -854,6 +854,7 @@ object SshRunner {
             caption = "First connection to this host." + via + " Compare the fingerprint with the server's own " +
                 "(on the server: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub). Approve only if it matches; " +
                 "the key is then pinned and a different key will be refused.",
+            kind = com.openminis.app.config.confirm.ApprovalKind.SSH_TRUST,
         )
     }
 

@@ -243,6 +243,7 @@ object GitHubTool {
                 ),
             ),
             caption = caption,
+            kind = com.openminis.app.config.confirm.ApprovalKind.GITHUB,
         )
     }
 

@@ -75,6 +75,14 @@ object ConfigConfirmationGate {
     /** Backlog of additional requests waiting their turn. */
     private val queue: ArrayDeque<QueuedRequest> = ArrayDeque()
 
+    /** Front-of-queue + queued requests, for the popup's waiting count. */
+    private val _pendingCount = MutableStateFlow(0)
+    val pendingCount: StateFlow<Int> = _pendingCount.asStateFlow()
+
+    private fun publishCount() {
+        _pendingCount.value = queue.size + if (_pending.value != null) 1 else 0
+    }
+
     /** Continuation lookup keyed by request id, so timeout can resolve the right awaiter. */
     private val awaiters = HashMap<String, Continuation<ConfirmOutcome>>()
     private val timeouts = HashMap<String, Job>()
@@ -110,6 +118,7 @@ object ConfigConfirmationGate {
                     } else {
                         queue.addLast(QueuedRequest(change, cont))
                     }
+                    publishCount()
                 }
             }
         }
@@ -124,6 +133,18 @@ object ConfigConfirmationGate {
     fun userReject() {
         val current = _pending.value ?: return
         scope.launch { resolve(current.id, ConfirmOutcome.Rejected) }
+    }
+
+    /**
+     * Deny from the popup notification. Only the front-of-queue request
+     * can be denied this way, and only while it is still that request:
+     * a stale popup for an already-resolved id must not reject the
+     * next approval in line.
+     */
+    fun rejectById(id: String): Boolean {
+        if (_pending.value?.id != id) return false
+        scope.launch { resolve(id, ConfirmOutcome.Rejected) }
+        return true
     }
 
     private suspend fun timeout(id: String) {
@@ -146,6 +167,7 @@ object ConfigConfirmationGate {
                 _pending.value = next?.change
                 advancedTo = next?.change
             }
+            publishCount()
         }
         // The change is done — clear any pending-approval notification for it.
         cancelNotification?.invoke(id)

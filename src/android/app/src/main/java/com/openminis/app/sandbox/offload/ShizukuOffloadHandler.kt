@@ -75,6 +75,13 @@ class ShizukuOffloadHandler(private val context: Context) : NativeOffloadHandler
 
         // Every other group needs binder + permission.
         ShizukuManager.refresh()
+        if (ShizukuManager.snapshot.value.state != ShizukuManager.State.READY) {
+            // Background run: popup so the user can grant it instead of
+            // the agent just failing (throttled inside the notifier).
+            com.openminis.app.notification.ApprovalNotifier.notifyCapability(
+                com.openminis.app.config.confirm.ApprovalKind.SHIZUKU,
+            )
+        }
         when (val st = ShizukuManager.snapshot.value.state) {
             ShizukuManager.State.NOT_INSTALLED ->
                 return errEnvelope("SERVICE_NOT_RUNNING", "Shizuku is not installed. Open Settings → Permissions → Shizuku.", args)

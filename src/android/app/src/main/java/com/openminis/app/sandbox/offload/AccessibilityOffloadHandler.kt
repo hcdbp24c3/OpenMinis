@@ -218,6 +218,9 @@ gesture drag <x1> <y1> <x2> <y2> [--hold-ms 1500] [--duration 600] [--end-hold-m
                 AccessibilityRecoveryManager.ensureGrantOrPrompt(context)
             }
             if (check != AccessibilityRecoveryManager.GrantCheck.USABLE) {
+                com.openminis.app.notification.ApprovalNotifier.notifyCapability(
+                    com.openminis.app.config.confirm.ApprovalKind.ACCESSIBILITY,
+                )
                 // [T-android-restricted-settings] Distinguish the reasons the
                 // grant can be missing: a flagged install, a service that was
                 // never enabled, and a grant that was lost.
