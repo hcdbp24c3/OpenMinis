@@ -96,7 +96,7 @@ class ModelRefusalTest {
         // resuming re-sends the same context and is declined again.
         assertTrue("shown on the reply", branch.contains("setInlineError(refusalText)")
             && branch.contains("R.string.chat_error_model_refused_category")
-            && branch.contains("genericMessage = context.getString(R.string.chat_error_model_refused)"))
+            && branch.contains("genericMessage = strings().getString(R.string.chat_error_model_refused)"))
         assertTrue("no resume affordance", branch.contains("_canResume.value = false") && !branch.contains("_canResume.value = true"))
         assertTrue("ends the run deliberately", branch.contains("loopExitedNormally = true") && branch.contains("break"))
         val refusalAt = vm.indexOf("if (com.openminis.app.provider.StopReasons.isRefusal(turnFinishReason)) {")

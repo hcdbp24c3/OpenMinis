@@ -77,7 +77,7 @@ class AutoCompactOffAgainTest {
             assertFalse("ChatViewModel still says '$wrong'", vm.contains(wrong))
         }
         assertEquals("both memory_write refusals share one message", 2, vm.split("MEMORY_OFF_TOOL_MESSAGE").size - 2)
-        assertTrue(vm.contains("context.getString(if (newValue) R.string.memory_toggle_on_notice else R.string.memory_toggle_off_notice)"))
+        assertTrue(vm.contains("strings().getString(if (newValue) R.string.memory_toggle_on_notice else R.string.memory_toggle_off_notice)"))
         assertTrue(ProductionSources.read("ui/chat/ChatViewModelSlashExt.kt").contains("R.string.slash_memory_on"))
 
         val base = strings("values")
