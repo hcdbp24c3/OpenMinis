@@ -92,8 +92,12 @@ class ModelPickerSheetDragJankTest {
             // The overscroll half of the drag contract stays.
             assertTrue("$rel keeps overscrollEffect = null", src.contains("overscrollEffect = null"))
             // Members resolve through the remembered map, never a linear
-            // scan of the full entry list in composition.
-            assertTrue("$rel builds entryById once per config", src.contains("val entryById = remember(config)"))
+            // scan of the full entry list in composition. The chat picker
+            // builds its map in the off-main index rebuild (pin below);
+            // the unified picker still remembers it per config.
+            if (rel.contains("Unified")) {
+                assertTrue("$rel builds entryById once per config", src.contains("val entryById = remember(config)"))
+            }
             assertFalse("$rel must not scan modelEntries with find", src.contains("config.modelEntries.find {"))
             assertFalse("$rel must not scan modelEntries with any", src.contains("config.modelEntries.any {"))
         }
@@ -123,8 +127,45 @@ class ModelPickerSheetDragJankTest {
         // Config emits mid-sweep rebuild sections off the main thread so a
         // provider landing mid-drag cannot freeze the sheet (audit §3.1);
         // the first build stays synchronous for sheet open.
-        assertTrue(src.contains("withContext(Dispatchers.Default) { buildBaseSections(config) }"))
-        assertTrue(src.contains("mutableStateOf(config to buildBaseSections(config))"))
+        assertTrue(src.contains("withContext(Dispatchers.Default) { buildPickerIndex(config) }"))
+        assertTrue(src.contains("mutableStateOf(config to buildPickerIndex(config))"))
+    }
+
+    @Test
+    fun `row cost stays out of the fling frame budget`() {
+        // Field video 02/01 (49204): no long freeze left, but single held
+        // frames amid fling/drag at 120Hz — main thread occasionally
+        // missing the 8.3ms budget composing rows entering the viewport.
+        val fit = ProductionSources.read("ui/components/FitOrWrapLine.kt")
+        // No tags -> no lead intrinsic measurement (a real text layout,
+        // twice per picker row).
+        assertTrue(
+            "tags measured before lead intrinsic",
+            fit.indexOf("val tagsW") < fit.indexOf("val leadW"),
+        )
+        assertTrue(fit.indexOf("if (tagsW == 0)") < fit.indexOf("val leadW"))
+        val sheet = ProductionSources.read("ui/chat/ChatModelPickerSheet.kt")
+        // Badges remembered per entry, quota state collected once.
+        assertTrue(sheet.contains("remember(entry.id, entry.model.inputModalities"))
+        assertTrue(sheet.contains("QuotaStore.state.collectAsState()"))
+        val hint = ProductionSources.read("ui/quota/QuotaPickerHints.kt")
+        val hintFn = hint.substring(hint.indexOf("fun ModelQuotaHintView"))
+        assertFalse(
+            "quota hint must not hold a per-row collector",
+            hintFn.substring(0, hintFn.indexOf("\n}")).contains("collectAsState"),
+        )
+        // Jump FAB outside the list graphics layer, flat.
+        assertTrue(sheet.contains("Box(Modifier.fillMaxSize().graphicsLayer())"))
+        assertTrue(
+            "FAB after the layer box, not inside it",
+            sheet.indexOf("SmallFloatingActionButton(") >
+                sheet.indexOf("Box(Modifier.fillMaxSize().graphicsLayer())"),
+        )
+        assertTrue(sheet.contains("defaultElevation = 0.dp"))
+        // Sweep state collected by the header pieces, not the sheet.
+        assertFalse(sheet.contains("val modelSweep by providerRepository.modelSweep.collectAsState()\n    val pickerOpenedAtMs"))
+        assertTrue(sheet.contains("private fun PickerRefreshButton"))
+        assertTrue(sheet.contains("private fun PickerSweepStatusLine"))
     }
 
     @Test

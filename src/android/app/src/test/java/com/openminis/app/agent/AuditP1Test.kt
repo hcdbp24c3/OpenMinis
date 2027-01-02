@@ -244,6 +244,23 @@ class AuditP1Test {
             3,
             scaffold.split(".background(MaterialTheme.colorScheme.background)").size - 1,
         )
+        // [fix-black-scrub] The backgrounds must be INSIDE the pane
+        // content so they slide with it. On AnimatedPane's modifier the
+        // background paints full bounds from the first seek frame and a
+        // predictive-back scrub shows a full-screen black rectangle with
+        // only a sliver of list sliding over it.
+        var idx = 0
+        while (true) {
+            val start = scaffold.indexOf("AnimatedPane(", idx)
+            if (start < 0) break
+            val end = scaffold.indexOf(") {", start)
+            assertTrue(end > start)
+            assertFalse(
+                "background on AnimatedPane modifier covers the leaving pane",
+                scaffold.substring(start, end).contains(".background("),
+            )
+            idx = end
+        }
     }
 
     // ── 18 smaller items ────────────────────────────────────────────────
