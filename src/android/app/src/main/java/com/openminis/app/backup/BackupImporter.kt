@@ -1,5 +1,7 @@
 package com.openminis.app.backup
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import androidx.room.withTransaction
 import com.openminis.app.data.db.AppDatabase
@@ -238,7 +240,7 @@ class BackupImporter(
 
         try {
             if (!options.skipIntegrityCheck) {
-                onProgress?.invoke(context.getString(com.openminis.app.R.string.restore_progress_verifying))
+                onProgress?.invoke(LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.restore_progress_verifying))
                 val failures = reader.verifyIntegrity(manifest)
                 report.integrityChecked = manifest.integrity.size
                 report.integrityFailed = failures
@@ -254,7 +256,7 @@ class BackupImporter(
             // lazily per category so a wrong-key failure surfaces before any
             // data has been written to the device.
             val work = if (keys != null) {
-                onProgress?.invoke(context.getString(com.openminis.app.R.string.restore_progress_decrypting))
+                onProgress?.invoke(LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.restore_progress_decrypting))
                 decryptMembers(root, keys)
             } else {
                 root
@@ -851,9 +853,9 @@ class BackupImporter(
         // A title string must never fail a restore: English if the resource
         // cannot be read (as in unit tests without app resources).
         val base = title?.takeIf { it.isNotBlank() }
-            ?: runCatching { context.getString(com.openminis.app.R.string.chat_title_pill_session_default) }
+            ?: runCatching { LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.chat_title_pill_session_default) }
                 .getOrDefault("Untitled")
-        val suffix = runCatching { context.getString(com.openminis.app.R.string.restore_keep_both_title_suffix) }
+        val suffix = runCatching { LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.restore_keep_both_title_suffix) }
             .getOrDefault("(from backup)")
         return keepBothTitle(base, suffix)
     }

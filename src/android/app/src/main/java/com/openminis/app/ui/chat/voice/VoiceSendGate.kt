@@ -1,5 +1,7 @@
 package com.openminis.app.ui.chat.voice
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -238,7 +240,7 @@ object VoiceSendGate {
                     AppLogger.info(TAG, "⏳ [voice-send] recognition still running after ${elapsedS.toInt()}s — send abandoned")
                     android.widget.Toast.makeText(
                         app,
-                        app.getString(R.string.voice_send_still_transcribing),
+                        LocaleWrap.forStrings(app).getString(R.string.voice_send_still_transcribing),
                         android.widget.Toast.LENGTH_LONG,
                     ).show()
                 }

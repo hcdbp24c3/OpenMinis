@@ -1,5 +1,7 @@
 package com.openminis.app.ui.chat
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -120,6 +122,15 @@ class ChatViewModel(
     val skillRepository: com.openminis.app.data.repository.SkillRepository? = null,
     val mcpRepository: com.openminis.app.data.repository.MCPRepository? = null,
 ) : ViewModel() {
+
+    /**
+     * User-facing strings in the app language. [context] is the unwrapped
+     * application context, so a raw `context.getString` resolves in the
+     * DEVICE language (field report 2027-01-02: app in English, empty-
+     * response error in Vietnamese on a Vietnamese phone). Resolve at use
+     * time, never cache: the language can change while the VM lives.
+     */
+    internal fun strings(): Context = LocaleWrap.forStrings(context)
 
     companion object {
         /**
@@ -2677,10 +2688,10 @@ class ChatViewModel(
         val entryId = _activeEntryId.value ?: return null
         val entry = providerRepository.config.value.modelEntries.find { it.id == entryId } ?: return null
         val st = com.openminis.app.quota.QuotaStore.state.value
-        val locale = context.resources.configuration.locales[0] ?: java.util.Locale.getDefault()
+        val locale = strings().resources.configuration.locales[0] ?: java.util.Locale.getDefault()
         return com.openminis.app.quota.QuotaComposerHintRules.segment(
             st.modelView(entry.providerInstanceId, entry.model.id), st.pools,
-            locale = locale, strings = com.openminis.app.ui.quota.QuotaResourceStrings(context),
+            locale = locale, strings = com.openminis.app.ui.quota.QuotaResourceStrings(strings()),
         )
     }
 
@@ -4797,7 +4808,7 @@ class ChatViewModel(
             chatRepository.dao.updateMemoryEnabled(sid, if (newValue) 1 else 0)
         }
         appendSystemInfo(
-            text = context.getString(if (newValue) R.string.memory_toggle_on_notice else R.string.memory_toggle_off_notice),
+            text = strings().getString(if (newValue) R.string.memory_toggle_on_notice else R.string.memory_toggle_off_notice),
             iconKind = "memory",
         )
     }
@@ -11706,7 +11717,7 @@ class ChatViewModel(
                         // the provider default); say so instead of the bare
                         // upstream message.
                         val imageHint = if (ImageInputPreflight.isLikelyImageRejection(e, imageParts.size)) {
-                            "\n" + context.getString(R.string.image_input_rejected_hint, imageParts.size)
+                            "\n" + strings().getString(R.string.image_input_rejected_hint, imageParts.size)
                         } else ""
                         setInlineError((e.message ?: "Unknown error") + imageHint)
                         // T298: completion notifier should show the ❌ variant.
@@ -11842,7 +11853,7 @@ class ChatViewModel(
         // would stick across reloads. An exception with a blank `message`
         // (`e.message ?: "Unknown error"` only guards null, not "") is the
         // realistic source. Coalesce to a generic non-empty message.
-        val safeError = errorText.ifBlank { context.getString(R.string.error_empty_response_generic) }
+        val safeError = errorText.ifBlank { strings().getString(R.string.error_empty_response_generic) }
         // T-streaming-side-channel: before mutating the canonical message,
         // drain any in-flight streaming delta so the error frame carries
         // the actual accumulated content (otherwise the user sees content
@@ -13794,9 +13805,9 @@ class ChatViewModel(
                         throw com.openminis.app.data.model.LLMError.ProviderError(
                             when (liveProblem) {
                                 ProviderAvailability.Problem.REMOVED ->
-                                    context.getString(R.string.provider_live_check_removed_message, id.instanceLabel, id.modelName)
+                                    strings().getString(R.string.provider_live_check_removed_message, id.instanceLabel, id.modelName)
                                 ProviderAvailability.Problem.DISABLED ->
-                                    context.getString(R.string.provider_live_check_disabled_message, id.instanceLabel, id.modelName)
+                                    strings().getString(R.string.provider_live_check_disabled_message, id.instanceLabel, id.modelName)
                             },
                         )
                     }
@@ -13809,7 +13820,7 @@ class ChatViewModel(
                     // so the same-model retry ladder never re-sends it.
                     if (liveProblem != null) {
                         throw com.openminis.app.data.model.LLMError.ProviderError(
-                            context.getString(
+                            strings().getString(
                                 if (liveProblem == ProviderAvailability.Problem.REMOVED) R.string.provider_live_check_removed
                                 else R.string.provider_live_check_disabled,
                             ),
@@ -14708,12 +14719,12 @@ class ChatViewModel(
                                     (overflowErr?.detail ?: actual.message ?: "").take(200),
                             )
                             val notice = if (lowered.perImageBytes != limitsNow.perImageBytes) {
-                                context.getString(
+                                strings().getString(
                                     R.string.request_too_large_image_dropped,
                                     ImageBudget.budgetLabel(ImageBudget.RequestLimits(totalBytes = lowered.perImageBytes ?: 0L)),
                                 )
                             } else {
-                                context.getString(R.string.request_too_large_images_reduced, ImageBudget.budgetLabel(lowered))
+                                strings().getString(R.string.request_too_large_images_reduced, ImageBudget.budgetLabel(lowered))
                             }
                             withContext(Dispatchers.Main) { insertSystemInfoBefore(assistantId, notice, "image") }
                             turnTextSb.setLength(0)
@@ -14732,7 +14743,7 @@ class ChatViewModel(
                                 "limits=$limitsNow - no image left to drop; surfacing the error.",
                         )
                         throw com.openminis.app.data.model.LLMError.ProviderError(
-                            context.getString(R.string.request_too_large_final_error) + "\n" +
+                            strings().getString(R.string.request_too_large_final_error) + "\n" +
                                 (overflowErr?.detail ?: actual.message ?: ""),
                             overflowErr?.httpStatus,
                         )
@@ -15162,7 +15173,7 @@ class ChatViewModel(
                             val leakMeta = allToolBlocks.filter { it.kind == "tool_use" }.associateBy { it.id }
                             persistAssistantTurn(leakParts, lastUsage, null, leakMeta, uiAssistantId = assistantId, streamMs = streamMsDelta())
                             withContext(Dispatchers.Main) {
-                                setInlineError(context.getString(R.string.chat_error_dsml_tool_call_leak))
+                                setInlineError(strings().getString(R.string.chat_error_dsml_tool_call_leak))
                             }
                             markLiveInterruption()
                             _canResume.value = true
@@ -15237,7 +15248,7 @@ class ChatViewModel(
                     )
                     withContext(Dispatchers.Main) {
                         setInlineError(
-                            context.getString(R.string.chat_error_stream_dropped_partial),
+                            strings().getString(R.string.chat_error_stream_dropped_partial),
                         )
                     }
                     // [T-android-group-pause-badge-restamp] A LIVE interruption just
@@ -15298,9 +15309,9 @@ class ChatViewModel(
                     // refusal was refused too).
                     val refusalText = com.openminis.app.provider.StopReasons.refusalErrorText(
                         categoryMessage = turnRefusalCategory?.let {
-                            context.getString(R.string.chat_error_model_refused_category, it)
+                            strings().getString(R.string.chat_error_model_refused_category, it)
                         },
-                        genericMessage = context.getString(R.string.chat_error_model_refused),
+                        genericMessage = strings().getString(R.string.chat_error_model_refused),
                         explanation = turnRefusalExplanation,
                     )
                     withContext(Dispatchers.Main) {
@@ -15332,7 +15343,7 @@ class ChatViewModel(
                             "reasoningLen=${turnThinking.length} model=${provider.model.id})",
                     )
                     withContext(Dispatchers.Main) {
-                        setInlineError(context.getString(R.string.chat_error_max_tokens_truncated))
+                        setInlineError(strings().getString(R.string.chat_error_max_tokens_truncated))
                     }
                     // [FIX-261119-03] For a sub agent this is its own ending, not a
                     // failed request (see SubAgentTermination.Reason.OUTPUT_TRUNCATED).
@@ -15539,11 +15550,11 @@ class ChatViewModel(
                             // is a genuine stall, not a transient blank. Point the user
                             // at retry/switch explicitly.
                             didInjectEmptyToolReminder ->
-                                context.getString(R.string.error_empty_response_after_tool)
+                                strings().getString(R.string.error_empty_response_after_tool)
                             contextNearFull ->
-                                context.getString(R.string.error_empty_response_context_large)
+                                strings().getString(R.string.error_empty_response_context_large)
                             else ->
-                                context.getString(R.string.error_empty_response_generic)
+                                strings().getString(R.string.error_empty_response_generic)
                         }
                         withContext(Dispatchers.Main) { setInlineError(hint) }
                         // [T-android-empty-turn-this-turn] The reminder retry was
@@ -17117,14 +17128,14 @@ class ChatViewModel(
      */
     fun rewindToMessage(messageId: String, onDone: (String?, String) -> Unit) {
         if (_isStreaming.value || _isCompacting.value || helperConfig != null) {
-            onDone(null, context.getString(com.openminis.app.R.string.rewind_busy))
+            onDone(null, strings().getString(com.openminis.app.R.string.rewind_busy))
             return
         }
         viewModelScope.launch {
             try {
                 val resolved = rewindResolution(messageId)
                 if (resolved == null) {
-                    onDone(null, context.getString(com.openminis.app.R.string.rewind_not_found))
+                    onDone(null, strings().getString(com.openminis.app.R.string.rewind_not_found))
                     return@launch
                 }
                 val (resolution, _) = resolved
@@ -17135,7 +17146,7 @@ class ChatViewModel(
                 )
                 val fork = forkManager.forkSessionBefore(activeSessionId, messageId)
                 if (fork == null) {
-                    onDone(null, context.getString(com.openminis.app.R.string.rewind_not_found))
+                    onDone(null, strings().getString(com.openminis.app.R.string.rewind_not_found))
                     return@launch
                 }
                 // The fork continues in the same project.
@@ -17147,14 +17158,14 @@ class ChatViewModel(
                 val report = if (checkpoint == null) {
                     when (resolution) {
                         com.openminis.app.agent.MessageRewind.Resolution.Current ->
-                            context.getString(com.openminis.app.R.string.rewind_done_current)
+                            strings().getString(com.openminis.app.R.string.rewind_done_current)
                         is com.openminis.app.agent.MessageRewind.Resolution.Unknown ->
-                            context.getString(
+                            strings().getString(
                                 com.openminis.app.R.string.rewind_done_unknown,
                                 resolution.reason,
                             )
                         else ->
-                            context.getString(com.openminis.app.R.string.rewind_done_no_checkpoint)
+                            strings().getString(com.openminis.app.R.string.rewind_done_no_checkpoint)
                     }
                 } else {
                     val outcome = com.openminis.app.agent.MessageRewind.restore(
@@ -17180,13 +17191,13 @@ class ChatViewModel(
                         // this chat's pending turn snapshot must not later
                         // claim the pre-restore state.
                         com.openminis.app.agent.ShadowGit.onUserTurn(activeSessionId)
-                        context.getString(
+                        strings().getString(
                             com.openminis.app.R.string.rewind_done_restored,
                             checkpoint.dir,
                             outcome.safetyRef ?: "-",
                         )
                     } else {
-                        context.getString(
+                        strings().getString(
                             com.openminis.app.R.string.rewind_restore_failed,
                             outcome.detail,
                         )
@@ -17202,7 +17213,7 @@ class ChatViewModel(
                     context, activeSessionId, fork.sessionId, fork.idMap,
                 )
                 if (!copied && checkpoint != null) {
-                    safetyNote = " " + context.getString(
+                    safetyNote = " " + strings().getString(
                         com.openminis.app.R.string.rewind_safety_not_copied,
                     )
                 }
@@ -17213,7 +17224,7 @@ class ChatViewModel(
                 throw e
             } catch (e: Exception) {
                 AppLogger.warning(TAG, "[rewind] failed: ${e.message}")
-                onDone(null, context.getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
+                onDone(null, strings().getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
             }
         }
     }
@@ -17233,7 +17244,7 @@ class ChatViewModel(
         onDone: (String) -> Unit,
     ) {
         if (_isStreaming.value || _isCompacting.value || helperConfig != null) {
-            onDone(context.getString(com.openminis.app.R.string.rewind_busy))
+            onDone(strings().getString(com.openminis.app.R.string.rewind_busy))
             return
         }
         viewModelScope.launch {
@@ -17258,11 +17269,11 @@ class ChatViewModel(
                 }
                 onDone(
                     if (outcome.restored) {
-                        context.getString(
+                        strings().getString(
                             com.openminis.app.R.string.rewind_safety_restored, safety.dir,
                         )
                     } else {
-                        context.getString(
+                        strings().getString(
                             com.openminis.app.R.string.rewind_restore_failed, outcome.detail,
                         )
                     }
@@ -17270,7 +17281,7 @@ class ChatViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onDone(context.getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
+                onDone(strings().getString(com.openminis.app.R.string.rewind_failed, e.message ?: ""))
             }
         }
     }

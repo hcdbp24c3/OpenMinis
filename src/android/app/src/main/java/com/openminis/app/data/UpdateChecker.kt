@@ -1,5 +1,7 @@
 package com.openminis.app.data
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -363,7 +365,7 @@ object UpdateChecker {
             if (expectedSha256 != null && !expectedSha256.equals(sha, ignoreCase = true)) {
                 AppLogger.error(TAG, "[UpdateCheck] sha256 mismatch - discarding the download")
                 outFile.delete()
-                return@withContext DownloadResult.Error(context.getString(com.openminis.app.R.string.check_update_verify_failed))
+                return@withContext DownloadResult.Error(LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.check_update_verify_failed))
             }
             if (versionName != null) {
                 PendingUpdateStore.setPending(

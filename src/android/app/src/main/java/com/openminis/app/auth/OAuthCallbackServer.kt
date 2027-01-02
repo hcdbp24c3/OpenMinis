@@ -1,5 +1,7 @@
 package com.openminis.app.auth
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.util.Log
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -393,9 +395,9 @@ class OAuthCallbackServer(
 data class OAuthCallbackError(val error: String, val description: String?) {
     /** What the user reads: the provider's own description when it sent one. */
     fun userMessage(context: android.content.Context): String = when {
-        description != null -> context.getString(com.openminis.app.R.string.oauth_callback_error, description)
-        error == "access_denied" -> context.getString(com.openminis.app.R.string.oauth_callback_access_denied)
-        else -> context.getString(com.openminis.app.R.string.oauth_callback_error, error)
+        description != null -> LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.oauth_callback_error, description)
+        error == "access_denied" -> LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.oauth_callback_access_denied)
+        else -> LocaleWrap.forStrings(context).getString(com.openminis.app.R.string.oauth_callback_error, error)
     }
 
     fun toException(context: android.content.Context): OAuthCallbackException =

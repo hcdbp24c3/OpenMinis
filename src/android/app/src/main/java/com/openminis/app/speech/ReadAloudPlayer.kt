@@ -1,5 +1,7 @@
 package com.openminis.app.speech
 
+import com.openminis.app.i18n.LocaleWrap
+
 import android.content.Context
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -219,8 +221,8 @@ class ReadAloudPlayer(context: Context) {
 
     private val linkPhrases by lazy {
         VoiceTextSanitizer.LinkPhrases(
-            linkToHost = appContext.getString(R.string.voice_link_to_host),
-            bareLink = appContext.getString(R.string.voice_bare_link),
+            linkToHost = LocaleWrap.forStrings(appContext).getString(R.string.voice_link_to_host),
+            bareLink = LocaleWrap.forStrings(appContext).getString(R.string.voice_bare_link),
         )
     }
 
@@ -614,7 +616,7 @@ class ReadAloudPlayer(context: Context) {
         // The system engine is what speaks this unit (a fallback included).
         if (ownsCapsule()) {
             VoiceOutputState.activeModelLabel.value = VoiceOutputState.systemVoiceLabel.value
-                ?: appContext.getString(R.string.tts_capsule_system_engine)
+                ?: LocaleWrap.forStrings(appContext).getString(R.string.tts_capsule_system_engine)
         }
         playing = true
         refreshSynthesizing()
@@ -644,7 +646,7 @@ class ReadAloudPlayer(context: Context) {
         // The worker runs on Dispatchers.Main.immediate, so Toast is safe here.
         Toast.makeText(
             appContext,
-            appContext.getString(R.string.read_aloud_unavailable),
+            LocaleWrap.forStrings(appContext).getString(R.string.read_aloud_unavailable),
             Toast.LENGTH_LONG,
         ).show()
     }
