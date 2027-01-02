@@ -373,11 +373,19 @@ internal fun ModelPickerSheet(
     // grouping entries by instance. This used to re-filter the whole entry
     // list once per provider on every keystroke, in composition, and log a
     // line per provider each time.
-    val baseSections = remember(config) {
-        val byInstance = config.modelEntries.asSequence()
+    // [T-android-picker-jump-fix] Rebuilds after a config emit run OFF the
+    // main thread: a model sweep lands one provider at a time, and each
+    // landing used to group + release-rank thousands of entries inside
+    // composition — if that emit arrived mid-drag it froze the sheet for
+    // the rebuild. The first build stays synchronous so opening the sheet
+    // never flashes an empty list; later emits keep the previous sections
+    // on screen until the rebuilt ones land (rapid emits coalesce: the
+    // effect cancels the stale build).
+    fun buildBaseSections(cfg: ProviderConfig): List<Pair<com.openminis.app.data.model.ProviderInstance, List<ModelEntry>>> {
+        val byInstance = cfg.modelEntries.asSequence()
             .filter { !it.isHidden }
             .groupBy { it.providerInstanceId }
-        config.instances
+        return cfg.instances
             .filter { it.isEnabled }
             // [T-android-model-picker-debounce] The unfiltered list is
             // release-ranked newest-first so the picker never opens on a stale
@@ -389,6 +397,14 @@ internal fun ModelPickerSheet(
             .map { it to com.openminis.app.data.repository.ModelEntryRanking.sortedByReleaseRank(byInstance[it.id] ?: emptyList()) }
             .filter { it.second.isNotEmpty() }
     }
+    var baseSectionsState by remember { mutableStateOf(config to buildBaseSections(config)) }
+    LaunchedEffect(config) {
+        if (baseSectionsState.first != config) {
+            val built = withContext(Dispatchers.Default) { buildBaseSections(config) }
+            baseSectionsState = config to built
+        }
+    }
+    val baseSections = baseSectionsState.second
     // [T-android-picker-drag-jank] Group rows resolve their members against
     // this map, not `config.modelEntries.find/any`: with a 2,949-model
     // aggregator configured, every recompose of the groups card used to scan
@@ -650,11 +666,29 @@ internal fun ModelPickerSheet(
             val pickerDensity = LocalDensity.current
             val pickerTypography = MaterialTheme.typography
             val selectedGroupIndex = filteredGroups.indexOfFirst { it.id == selectedGroupId }
+            // [T-android-picker-jump-fix] Count only members that RESOLVE,
+            // exactly as the card renders them (entryById / SystemVoice,
+            // mapNotNull): a preceding expanded group whose member ids
+            // point at deleted entries renders none of them, and counting
+            // the raw ids overshot the jump by ~52dp per ghost id — and
+            // hid the jump button, which shares this estimate. Null =
+            // collapsed; 0 = expanded with nothing resolvable, which
+            // renders the one-line "no linked models" state instead.
+            val expandedResolvedCountsBefore = remember(
+                filteredGroups, expandedGroupIds, entryById, selectedGroupIndex,
+            ) {
+                if (selectedGroupIndex < 0) emptyList()
+                else filteredGroups.take(selectedGroupIndex).map { group ->
+                    if (!expandedGroupIds.contains(group.id)) null
+                    else group.memberEntryIds.count { entryId ->
+                        entryById[entryId] != null ||
+                            com.openminis.app.data.model.SystemVoiceEntries.resolve(entryId) != null
+                    }
+                }
+            }
             val selectedGroupRowTop = if (selectedGroupIndex < 0) 0 else estimateSelectedGroupRowTopPx(
                 groupIndex = selectedGroupIndex,
-                expandedMemberCountsBefore = filteredGroups
-                    .take(selectedGroupIndex)
-                    .map { if (expandedGroupIds.contains(it.id)) it.memberEntryIds.size else 0 },
+                expandedResolvedMemberCountsBefore = expandedResolvedCountsBefore,
                 hasEditButton = onEditGroups != null,
                 density = pickerDensity.density,
                 fontScale = pickerDensity.fontScale,
@@ -702,11 +736,11 @@ internal fun ModelPickerSheet(
                     val item = info.visibleItemsInfo.firstOrNull { it.index == target.first } ?: return@derivedStateOf true
                     if (selectedGroupId != null) {
                         // The groups card is ONE lazy item; the selected row
-                        // sits at the estimated offset inside it (plus the
-                        // card's 6dp top padding). On screen = at least 90%
-                        // of the row inside the viewport, as the measured
-                        // version required.
-                        val rowTop = item.offset + (6 * pickerDensity.density).toInt() + selectedGroupRowTop
+                        // sits at the estimated offset inside it (the
+                        // estimate includes the card's 6dp top padding).
+                        // On screen = at least 90% of the row inside the
+                        // viewport, as the measured version required.
+                        val rowTop = item.offset + selectedGroupRowTop
                         val visible = minOf(rowTop + selectedGroupRowHeight, info.viewportEndOffset) -
                             maxOf(rowTop, info.viewportStartOffset)
                         return@derivedStateOf visible < selectedGroupRowHeight * 0.9f
@@ -1777,15 +1811,18 @@ internal fun estimateGroupRowHeightPx(
  * padding, or the 48dp Edit button when present), then each preceding group
  * row plus its 0.5dp hairline, plus — for a preceding EXPANDED group — its
  * member rows (8dp padding around name + label lines, 32dp quick-test
- * button floor, 0.5dp hairlines between members). A long group name wrapping
- * to two lines or an expanded group with no resolvable members drifts the
- * estimate by a row or so; that only moves where the jump lands by that
- * much, which is the right trade for never invalidating composition
- * mid-drag.
+ * button floor, 0.5dp hairlines between members), starting from the card's
+ * 6dp top padding. [expandedResolvedMemberCountsBefore] holds, per
+ * preceding group, null when collapsed or the count of members that
+ * actually resolve and render; 0 renders the one-line "no linked models"
+ * state (4/8dp padding around a bodySmall line). A long group name
+ * wrapping to two lines drifts the estimate by a row or so; that only
+ * moves where the jump lands by that much, which is the right trade for
+ * never invalidating composition mid-drag.
  */
 internal fun estimateSelectedGroupRowTopPx(
     groupIndex: Int,
-    expandedMemberCountsBefore: List<Int>,
+    expandedResolvedMemberCountsBefore: List<Int?>,
     hasEditButton: Boolean,
     density: Float,
     fontScale: Float,
@@ -1806,11 +1843,18 @@ internal fun estimateSelectedGroupRowTopPx(
     // Member row: 8dp padding top/bottom around name + label lines; the
     // label line reuses the subtitle line height (both 16sp by default).
     val memberRowDp = 16f + maxOf(32f, (nameLineHeightSp + subtitleLineHeightSp) * fontScale)
-    var topDp = headerDp
+    // The card Column's 6dp top padding sits above the header, inside the
+    // same lazy item the jump offset is measured from.
+    var topDp = 6f + headerDp
     for (i in 0 until groupIndex) {
         topDp += groupRowDp + 0.5f
-        val members = expandedMemberCountsBefore.getOrElse(i) { 0 }
-        if (members > 0) topDp += members * memberRowDp + (members - 1) * 0.5f
+        val members = expandedResolvedMemberCountsBefore.getOrElse(i) { null }
+        when {
+            members == null -> Unit // collapsed: row only
+            members > 0 -> topDp += members * memberRowDp + (members - 1) * 0.5f
+            // Expanded but nothing resolves: the "no linked models" line.
+            else -> topDp += 12f + subtitleLineHeightSp * fontScale
+        }
     }
     return kotlin.math.round(topDp * density).toInt()
 }
