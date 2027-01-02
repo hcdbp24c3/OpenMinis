@@ -73,23 +73,27 @@ fun FitOrWrapLine(
         val gap = spacing.roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
 
+        // [fix-sheet-rit] Tags first: with no tags (the common name line)
+        // the lead intrinsic — a real text-layout measurement, twice per
+        // picker row — is never needed, because the lead alone just
+        // measures at full width. At 120Hz the frame budget is 8.3ms and
+        // rows entering the viewport during a fling paid it every time.
         val tagsW = tagRow.maxIntrinsicWidth(Constraints.Infinity)
-        val leadW = lead.maxIntrinsicWidth(Constraints.Infinity)
-        val sepW = if (tagsW > 0) sep?.maxIntrinsicWidth(Constraints.Infinity) ?: 0 else 0
-        val oneLine = FitOrWrapRules.fitsOnOneLine(
-            maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else null,
-            leadWidth = leadW,
-            separatorWidth = if (sep != null && tagsW > 0) sepW else null,
-            tagsWidth = tagsW,
-            gap = gap,
-        )
-
         if (tagsW == 0) {
             val lp = lead.measure(loose)
             return@Layout layout(constraints.constrainWidth(lp.width), constraints.constrainHeight(lp.height)) {
                 lp.placeRelative(0, 0)
             }
         }
+        val leadW = lead.maxIntrinsicWidth(Constraints.Infinity)
+        val sepW = sep?.maxIntrinsicWidth(Constraints.Infinity) ?: 0
+        val oneLine = FitOrWrapRules.fitsOnOneLine(
+            maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth else null,
+            leadWidth = leadW,
+            separatorWidth = if (sep != null) sepW else null,
+            tagsWidth = tagsW,
+            gap = gap,
+        )
 
         if (oneLine) {
             val lp = lead.measure(loose.copy(maxWidth = leadW))

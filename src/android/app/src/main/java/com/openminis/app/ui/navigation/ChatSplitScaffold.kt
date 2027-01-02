@@ -662,10 +662,22 @@ fun ChatSplitScaffold(
             // is covered by the opaque background on each pane (and the
             // opaque floor on the wrapping Box), so the default slide
             // cannot blend the two panes' text. Do not re-pin None.
+            // [fix-black-scrub] The opaque background must live INSIDE the
+            // pane content, not on AnimatedPane's modifier: the modifier
+            // paints the pane's full bounds from the first seek frame while
+            // only the content slides, so a predictive-back scrub covered
+            // the chat with a full-screen black rectangle and the list
+            // sliver slid over it (video 02/01). Inside, background and
+            // content move together and the leaving pane stays visible
+            // beside the seam.
             AnimatedPane(
-                modifier = (if (twoPane) Modifier.width(effectiveListWidth) else Modifier)
-                    .background(MaterialTheme.colorScheme.background),
+                modifier = if (twoPane) Modifier.width(effectiveListWidth) else Modifier,
             ) {
+              Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+              ) {
                 listPane(
                     // Only reflect a selection when both panes are visible.
                     // In single-pane the list is never beside a chat, so a
@@ -716,13 +728,14 @@ fun ChatSplitScaffold(
                         }
                     }
                 }
+              }
             }
         },
         detailPane = {
             // Default slide transition, as on the list pane above.
-            AnimatedPane(
-                modifier = Modifier.background(MaterialTheme.colorScheme.background),
-            ) {
+            AnimatedPane {
+                // Background on the Row below (inside the pane) for the
+                // same reason as the list pane: [fix-black-scrub].
                 // [T-android-tablet-split-gutters] Divider on the detail pane's
                 // leading edge. The two panes differ only by background colour
                 // (#F2F2F7 vs #FFFFFF) and sat pixel-adjacent with no seam, so
@@ -733,7 +746,11 @@ fun ChatSplitScaffold(
                     ?.takeIf { it.pane == ListDetailPaneScaffoldRole.Detail }
                     ?.contentKey
                     ?: preparingSessionId
-                Row(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background),
+                ) {
                     // [T-android-tablet-sidebar-collapse] No seam to draw when
                     // the list is collapsed — the chat then owns the full width
                     // and a line at its leading edge would be a stray border.

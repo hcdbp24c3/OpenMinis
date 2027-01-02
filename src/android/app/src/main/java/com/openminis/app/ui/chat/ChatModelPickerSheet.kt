@@ -331,8 +331,10 @@ internal fun ModelPickerSheet(
     // outcome line. The list itself needs nothing: it reads `config`, which
     // the repository updates in place, so the search text and the scroll
     // position stay where they are.
-    val modelSweep by providerRepository.modelSweep.collectAsState()
     val pickerOpenedAtMs = remember { System.currentTimeMillis() }
+    // [fix-sheet-rit] Quota state collected once for the whole sheet and
+    // handed to rows; each row used to hold its own collector.
+    val quotaState by com.openminis.app.quota.QuotaStore.state.collectAsState()
     // [FEAT-261125-40] "Recent Used" shows RecentModels.COLLAPSED rows until expanded.
     var recentExpanded by remember { mutableStateOf(false) }
     // Note: the non-text-output "may not work as an Agent" confirmation lives
@@ -397,22 +399,30 @@ internal fun ModelPickerSheet(
             .map { it to com.openminis.app.data.repository.ModelEntryRanking.sortedByReleaseRank(byInstance[it.id] ?: emptyList()) }
             .filter { it.second.isNotEmpty() }
     }
-    var baseSectionsState by remember { mutableStateOf(config to buildBaseSections(config)) }
+    // [fix-sheet-rit] The id maps ride the same off-main rebuild as the
+    // sections: associateBy over thousands of entries in composition was
+    // main-thread work on every config emit, mid-drag included.
+    fun buildPickerIndex(cfg: ProviderConfig) = Triple(
+        buildBaseSections(cfg),
+        cfg.modelEntries.associateBy { it.id },
+        cfg.instances.associateBy { it.id },
+    )
+    var baseSectionsState by remember { mutableStateOf(config to buildPickerIndex(config)) }
     LaunchedEffect(config) {
         if (baseSectionsState.first != config) {
-            val built = withContext(Dispatchers.Default) { buildBaseSections(config) }
+            val built = withContext(Dispatchers.Default) { buildPickerIndex(config) }
             baseSectionsState = config to built
         }
     }
-    val baseSections = baseSectionsState.second
+    val baseSections = baseSectionsState.second.first
     // [T-android-picker-drag-jank] Group rows resolve their members against
     // this map, not `config.modelEntries.find/any`: with a 2,949-model
     // aggregator configured, every recompose of the groups card used to scan
     // that list once per member (resolved entry + resolved count + expanded
     // members). Entry ids are UUIDs, so the map is exact. Built once per
     // config, alongside baseSections.
-    val entryById = remember(config) { config.modelEntries.associateBy { it.id } }
-    val instanceById = remember(config) { config.instances.associateBy { it.id } }
+    val entryById = baseSectionsState.second.second
+    val instanceById = baseSectionsState.second.third
     fun sectionLabel(instance: com.openminis.app.data.model.ProviderInstance) =
         instance.label.ifEmpty { instance.providerType.displayName }
 
@@ -518,25 +528,11 @@ internal fun ModelPickerSheet(
                 // list now. Turns into a spinner while a sweep runs, including
                 // the automatic one started by opening the app.
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    IconButton(
-                        onClick = { providerRepository.refreshAllModelsNow() },
-                        enabled = !modelSweep.running,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        if (modelSweep.running) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = stringResource(R.string.provider_detail_refresh_models),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                    }
+                    // [fix-sheet-rit] Sweep state is collected inside this
+                    // button (and the status line below), not at sheet
+                    // level: a sweep emit used to recompose the whole
+                    // sheet, list included, mid-drag.
+                    PickerRefreshButton(providerRepository)
                 }
                 Text(
                     stringResource(R.string.model_picker_title),
@@ -550,27 +546,7 @@ internal fun ModelPickerSheet(
                 }
             }
 
-            // [fork: model-refresh-m18] What the sweep is doing or did: running,
-            // which providers could not be refreshed and why, or (after the
-            // button) that the lists are up to date.
-            val sweepLine = com.openminis.app.data.repository.ModelAutoRefresh
-                .statusLine(modelSweep, shownSinceMs = pickerOpenedAtMs)
-            if (sweepLine != null) {
-                Text(
-                    text = sweepLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (com.openminis.app.data.repository.ModelAutoRefresh.statusIsFailure(modelSweep)) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 5,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
-                )
-            }
+            PickerSweepStatusLine(providerRepository, pickerOpenedAtMs)
 
             // ── Search bar (iOS: capsule rounded) ──
             //
@@ -769,8 +745,11 @@ internal fun ModelPickerSheet(
                     // re-record the list. The sheet Surface still clips to
                     // its rounded top corners, so the layer does not square
                     // them off.
-                    .graphicsLayer(),
+                    // [fix-sheet-rit] The layer wraps ONLY the list: the
+                    // jump FAB used to sit inside it, so every scroll frame
+                    // re-recorded the FAB and its shadow with the list.
             ) {
+            Box(Modifier.fillMaxSize().graphicsLayer()) {
             LazyColumn(
                 state = pickerListState,
                 // [T-android-sheet-drag-overscroll] See SheetScrollGuard:
@@ -1227,6 +1206,7 @@ internal fun ModelPickerSheet(
                                         entry = entry,
                                         showActiveBadge = selectedGroupId != null && activeEntryId == entry.id,
                                         modifier = Modifier.weight(1f),
+                                        quotaState = quotaState,
                                     )
                                     QuickTestButton(onClick = { quickTestEntry = entry })
                                 }
@@ -1436,6 +1416,7 @@ internal fun ModelPickerSheet(
                                                 entry = displayEntry,
                                                 showActiveBadge = selectedGroupId != null && activeEntryId == displayEntry.id,
                                                 modifier = Modifier.weight(1f),
+                                                quotaState = quotaState,
                                             )
                                             // [T-android-model-picker-polish]
                                             // Quick Test, not a model count. The
@@ -1562,6 +1543,7 @@ internal fun ModelPickerSheet(
                                                 entry = entry,
                                                 showActiveBadge = selectedGroupId != null && activeEntryId == entry.id,
                                                 modifier = Modifier.weight(1f),
+                                                quotaState = quotaState,
                                             )
                                             QuickTestButton(onClick = { quickTestEntry = entry })
                                         }
@@ -1636,6 +1618,7 @@ internal fun ModelPickerSheet(
                     }
                 }
             }
+            }
                 // [FEAT-261025-02] Jump to what this chat uses, for a list too
                 // long to find it by eye (field request: many Model Groups).
                 // Shown only while the list can scroll and the target is off
@@ -1644,6 +1627,13 @@ internal fun ModelPickerSheet(
                 if (jumpTarget != null && showJumpButton) {
                     androidx.compose.material3.SmallFloatingActionButton(
                         onClick = { pickerScope.launch { pickerListState.animateScrollToItem(jumpTarget.first, jumpTarget.second) } },
+                        // Flat: no shadow to re-render while the list moves.
+                        elevation = androidx.compose.material3.FloatingActionButtonDefaults.elevation(
+                            defaultElevation = 0.dp,
+                            pressedElevation = 0.dp,
+                            focusedElevation = 0.dp,
+                            hoveredElevation = 0.dp,
+                        ),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(end = 20.dp, bottom = 12.dp),
@@ -1727,8 +1717,13 @@ private fun ProviderEntryRowText(
     entry: ModelEntry,
     showActiveBadge: Boolean,
     modifier: Modifier = Modifier,
+    quotaState: com.openminis.app.quota.QuotaState,
 ) {
-    val badges = com.openminis.app.ui.components.modalityBadges(entry.model)
+    // [fix-sheet-rit] Badges were re-derived (list alloc + modality
+    // normalize) on every row composition during a fling.
+    val badges = remember(entry.id, entry.model.inputModalities, entry.model.outputModalities) {
+        com.openminis.app.ui.components.modalityBadges(entry.model)
+    }
     Column(modifier = modifier) {
         ModelNameWithActiveBadge(entry.model.displayName, showActiveBadge = showActiveBadge)
         FitOrWrapLine(
@@ -1743,6 +1738,7 @@ private fun ProviderEntryRowText(
                 com.openminis.app.ui.quota.ModelQuotaHintView(
                     instanceId = entry.providerInstanceId,
                     modelId = entry.model.id,
+                    st = quotaState,
                 )
                 Text(
                     entry.model.id,
@@ -1875,4 +1871,58 @@ private fun providerDotColor(providerType: ProviderType?): Color = when (provide
     ProviderType.antigravity,
     ProviderType.unsupported -> Color(0xFF8E8E93)
     null -> Color(0xFF8E8E93)                    // gray
+}
+
+/**
+ * [fix-sheet-rit] Refresh button with its own sweep collector, so a sweep
+ * emit recomposes only this button — not the whole sheet and its list.
+ * Turns into a spinner while a sweep runs, including the automatic one
+ * started by opening the app.
+ */
+@Composable
+private fun PickerRefreshButton(providerRepository: ProviderRepository) {
+    val modelSweep by providerRepository.modelSweep.collectAsState()
+    IconButton(
+        onClick = { providerRepository.refreshAllModelsNow() },
+        enabled = !modelSweep.running,
+        modifier = Modifier.size(40.dp),
+    ) {
+        if (modelSweep.running) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(
+                Icons.Default.Refresh,
+                contentDescription = stringResource(R.string.provider_detail_refresh_models),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+/** [fix-sheet-rit] Sweep outcome line, collecting sweep state itself. */
+@Composable
+private fun PickerSweepStatusLine(providerRepository: ProviderRepository, pickerOpenedAtMs: Long) {
+    val modelSweep by providerRepository.modelSweep.collectAsState()
+    val sweepLine = com.openminis.app.data.repository.ModelAutoRefresh
+        .statusLine(modelSweep, shownSinceMs = pickerOpenedAtMs)
+    if (sweepLine != null) {
+        Text(
+            text = sweepLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (com.openminis.app.data.repository.ModelAutoRefresh.statusIsFailure(modelSweep)) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 5,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
+        )
+    }
 }

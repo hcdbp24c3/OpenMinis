@@ -192,10 +192,18 @@ private fun memberPillSpoken(context: android.content.Context, p: QuotaPickerHin
  * warning on a pool bound to THIS model; the shared account is on the header.
  */
 @Composable
-fun ModelQuotaHintView(instanceId: String, modelId: String) {
-    val st by QuotaStore.state.collectAsState()
+fun ModelQuotaHintView(
+    instanceId: String,
+    modelId: String,
+    // [fix-sheet-rit] Collected once by the sheet, not per row: every
+    // visible picker row used to hold its own QuotaStore collector and
+    // re-resolve its view on each emit, inside an 8.3ms frame budget.
+    st: com.openminis.app.quota.QuotaState,
+) {
     val context = LocalContext.current
-    val hint = QuotaPickerHintRules.modelRow(st.modelView(instanceId, modelId)) ?: return
+    val hint = androidx.compose.runtime.remember(st, instanceId, modelId) {
+        QuotaPickerHintRules.modelRow(st.modelView(instanceId, modelId))
+    } ?: return
     val word = hint.detail ?: statusWord(context, hint.status)
     // Same mapping as every other quota surface; hints only ever warn.
     val color = QuotaToneRules.tone(hint.status, com.openminis.app.quota.QuotaFreshness.fresh, false).color()
