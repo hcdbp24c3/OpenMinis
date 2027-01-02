@@ -92,8 +92,10 @@ class PermissionRulesTest {
         hasVaultEnv: Boolean = false,
         covered: Boolean = false,
         bypass: Boolean = false,
+        vaultPromptWaived: Boolean = false,
     ) = PermissionRules.needsPrompt(
-        level, confirmRisky, confirmChanges, promptNetwork, isNetwork, hasVaultEnv, covered, bypass,
+        level, confirmRisky, confirmChanges, promptNetwork, isNetwork, hasVaultEnv, covered,
+        bypass, vaultPromptWaived,
     )
 
     @Test
@@ -124,6 +126,31 @@ class PermissionRulesTest {
         assertTrue(prompt(level = Level.READ_ONLY, hasVaultEnv = true))
         assertTrue(prompt(hasVaultEnv = true, covered = true))
         assertTrue(prompt(hasVaultEnv = true, confirmRisky = false, confirmChanges = false))
+    }
+
+    @Test
+    fun `vault never-ask waives the vault prompt, command judged on its own`() {
+        // Never-ask + Allow-in-shell on: vault_env alone prompts nothing.
+        assertFalse(
+            prompt(level = Level.READ_ONLY, hasVaultEnv = true, vaultPromptWaived = true),
+        )
+        assertFalse(
+            prompt(
+                hasVaultEnv = true, confirmChanges = false, vaultPromptWaived = true,
+            ),
+        )
+        // The command's own rules still prompt: dangerous, network,
+        // confirm-changes.
+        assertTrue(
+            prompt(level = Level.DANGEROUS, hasVaultEnv = true, vaultPromptWaived = true),
+        )
+        assertTrue(
+            prompt(
+                hasVaultEnv = true, isNetwork = true, confirmChanges = false,
+                vaultPromptWaived = true,
+            ),
+        )
+        assertTrue(prompt(hasVaultEnv = true, vaultPromptWaived = true))
     }
 
     @Test

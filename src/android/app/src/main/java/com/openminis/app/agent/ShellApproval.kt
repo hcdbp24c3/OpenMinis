@@ -155,11 +155,12 @@ object ShellApproval {
                     displayName = "Shell command",
                     path = "in $dir",
                     oldDisplay = "",
-                    newDisplay = when {
-                        hasVaultEnv -> vaultDetail
-                            ?: "uses a vault secret in its environment"
-                        else -> verdict.reason ?: "changes files or state"
-                    },
+                    newDisplay = vaultDetail
+                        ?: if (hasVaultEnv) {
+                            "uses a vault secret in its environment"
+                        } else {
+                            verdict.reason ?: "changes files or state"
+                        },
                     verb = "run",
                     risk = if (verdict.level == CommandRisk.Level.DANGEROUS) {
                         ConfigRisk.DESTRUCTIVE
@@ -214,6 +215,11 @@ object ShellApproval {
         // [batch2-permissions] The command carries vault_env bindings: it
         // always prompts, and no grant/category/session remember covers it.
         hasVaultEnv: Boolean = false,
+        // Vault Never-ask: vault_env forces no prompt of its own (the
+        // Allow-in-shell toggle gated it); grants still never cover a
+        // vault-env command, and the detail still names the entries
+        // when the command prompts for its own risk.
+        vaultPromptWaived: Boolean = false,
         vaultDetail: String? = null,
     ): String? {
         val risky = confirmRisky(context)
@@ -260,6 +266,7 @@ object ShellApproval {
             hasVaultEnv = hasVaultEnv,
             covered = covered,
             bypass = fullAccess,
+            vaultPromptWaived = vaultPromptWaived,
         )
         if (!prompt) return null
         if (isSubAgent) return subAgentRefusal(verdict)

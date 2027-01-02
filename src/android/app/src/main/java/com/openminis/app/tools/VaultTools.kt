@@ -54,10 +54,9 @@ object VaultTools {
             "sends an entry to its bound origin, and an entry with no binding cannot be sent " +
             "by web_fetch at all — always pass `host` when the credential belongs to one " +
             "service. An existing entry " +
-            "is used without asking by default; the user may have set first-use or strict " +
-            "approval in Settings, in which case use asks, naming the entry, and shell use " +
-            "of a bound entry asks once per conversation (the binding does not limit a " +
-            "shell command). The user can also " +
+            "is used without asking by default, shell use included; the user may have set " +
+            "first-use or strict approval in Settings, in which case use asks, naming " +
+            "the entry (a bound origin does not limit a shell command). The user can also " +
             "turn shell use off entirely in " +
             "Settings; then vault_env is refused and only origin-bound web_fetch headers work. " +
             "If an entry with the suggested " +

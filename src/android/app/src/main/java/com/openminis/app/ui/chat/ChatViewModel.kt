@@ -19087,9 +19087,16 @@ class ChatViewModel(
                 isSubAgent = helperConfig != null,
                 // [T-coding-m13-grants] Remembered prefixes belong to a project.
                 grantDir = projectDir.dir,
-                // [batch2-permissions] Session remembers; vault-env always asks.
+                // [batch2-permissions] Session remembers; vault-env asks
+                // unless the vault is Never-ask, where the Allow-in-shell
+                // toggle (checked above) is the only vault gate and the
+                // command is judged on its own risk.
                 sessionId = activeSessionId,
                 hasVaultEnv = vaultBindings.isNotEmpty(),
+                vaultPromptWaived = vaultBindings.isNotEmpty() &&
+                    com.openminis.app.data.vault.SecureVault.store(context)
+                        .approvalMode ==
+                    com.openminis.app.data.vault.VaultApprovalMode.NEVER,
                 vaultDetail = com.openminis.app.tools.VaultTools
                     .shellApprovalDetail(context, vaultBindings),
             )?.let { return ToolExecutionResult(it, false, toolTitle = toolTitle) }

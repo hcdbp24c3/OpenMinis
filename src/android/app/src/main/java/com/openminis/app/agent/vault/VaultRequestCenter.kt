@@ -40,11 +40,12 @@ import kotlin.coroutines.resume
  * naming the entry — never the value. Strict asks on every use and a
  * strict approval is one-shot — it records no grant for later. An
  * explicitly chosen First-use/Strict mode is not waived by the
- * FULL_ACCESS preset. Two boundaries sit outside the mode: an entry with
- * no origin binding is refused for web_fetch in every mode, and shell
- * use of a bound entry asks once per conversation even in Never-ask
- * (the binding pins fetch only; a shell command can send the value
- * anywhere, so the user sees that choice once). Origin binding,
+ * FULL_ACCESS preset. In Never-ask, shell use asks nothing either:
+ * the Allow-in-shell toggle is the shell gate (on = use it, off =
+ * refused, only origin-bound web_fetch headers remain), and the
+ * command itself is still judged by the shell approval rules. One
+ * boundary sits outside the mode: an entry with no origin binding is
+ * refused for web_fetch in every mode. Origin binding,
  * scrubbing, the audit ledger, the sub-agent/headless block,
  * Allow-in-shell off, and use-once claiming hold in every mode.
  */
@@ -217,9 +218,8 @@ object VaultRequestCenter {
 
     /**
      * A grant needs a conversation to belong to: with no session id
-     * there is nothing to remember against, so First-use (and the
-     * bound-entry shell rule) asks every time instead of sharing one
-     * global grant across unrelated runs.
+     * there is nothing to remember against, so First-use asks every
+     * time instead of sharing one global grant across unrelated runs.
      */
     internal fun isGranted(sessionId: String?, entry: VaultEntry, scope: String): Boolean {
         if (sessionId.isNullOrEmpty()) return false
@@ -258,19 +258,15 @@ object VaultRequestCenter {
 
     /**
      * The whole ask/don't-ask decision, pure so the matrix is pinned:
-     * FULL_ACCESS ([bypass]) waives only where Never-ask would not ask
-     * anyway; an explicitly chosen First-use/Strict mode and the
-     * bound-entry shell rule ([forceFirstUse]) win over the preset.
+     * Never-ask never asks (shell included — the Allow-in-shell toggle
+     * is that gate); an explicitly chosen First-use/Strict mode wins
+     * over the FULL_ACCESS preset ([bypass] waives nothing here).
      */
     internal fun mustAsk(
         granted: Boolean,
         mode: VaultApprovalMode,
         bypass: Boolean,
-        forceFirstUse: Boolean,
-    ): Boolean {
-        if (bypass && mode == VaultApprovalMode.NEVER && !forceFirstUse) return false
-        return needsApproval(granted, mode) || (forceFirstUse && !granted)
-    }
+    ): Boolean = needsApproval(granted, mode)
 
     internal const val SUB_AGENT_BLOCKED =
         "a sub agent cannot use the secure vault. Report what is needed to the " +
@@ -291,21 +287,16 @@ object VaultRequestCenter {
         isSubAgent: Boolean,
         mode: VaultApprovalMode = VaultApprovalMode.NEVER,
         bypass: Boolean = false,
-        // Shell use of a bound entry: ask once per conversation whatever
-        // the mode (the binding pins fetch only). A remembered grant for
-        // this entry version + scope waives it, like First-use.
-        forceFirstUse: Boolean = false,
     ): String? {
         if (isSubAgent) {
             return "Error: using vault entry \"${entry.name}\" is refused: $SUB_AGENT_BLOCKED"
         }
         val granted = isGranted(sessionId, entry, scope)
         // [T-full-access-preset] FULL_ACCESS waives the use dialog only
-        // where the vault mode itself would not ask (Never-ask, unbound
-        // or fetch use). An explicitly chosen First-use/Strict mode —
-        // and the bound-entry shell rule — wins over the preset: the
-        // user set that protection on purpose, in a different screen.
-        if (!mustAsk(granted, mode, bypass, forceFirstUse)) return null
+        // where the vault mode itself would not ask (Never-ask). An
+        // explicitly chosen First-use/Strict mode wins over the preset:
+        // the user set that protection on purpose, in a different screen.
+        if (!mustAsk(granted, mode, bypass)) return null
         val change = PendingConfigChange(
             items = listOf(
                 PendingConfigChangeItem(
@@ -322,11 +313,10 @@ object VaultRequestCenter {
                 when {
                     mode == VaultApprovalMode.STRICT ->
                         " Strict vault mode is on, so approval is asked for every use."
-                    forceFirstUse ->
+                    scope.startsWith("shell") && entry.host.isNotBlank() ->
                         " This entry is bound to \"${entry.host}\" for web_fetch; " +
                             "that binding does not limit a shell command, which can " +
-                            "send the value anywhere. Approval is asked once per " +
-                            "conversation for shell use."
+                            "send the value anywhere."
                     else -> ""
                 },
         )
@@ -336,9 +326,9 @@ object VaultRequestCenter {
                     // A strict approval covers this one use only; recording
                     // a grant would let a later first-use use skip the
                     // dialog on the strength of an approval given under
-                    // strict rules. First-use and the bound-entry shell
-                    // rule remember this conversation + entry version.
-                    if (mode == VaultApprovalMode.FIRST_USE || forceFirstUse) {
+                    // strict rules. First-use remembers this
+                    // conversation + entry version.
+                    if (mode == VaultApprovalMode.FIRST_USE) {
                         grant(sessionId, entry, scope)
                     }
                     null
@@ -466,10 +456,9 @@ object VaultRequestCenter {
                         "Ask the user for a credential for that origin with vault_request.",
                 )
             }
-            val forceFirstUse = scopeKind == "shell" && current.host.isNotBlank()
             approveUse(
                 sessionId, current, scope, detail, isSubAgent,
-                mode = mode, bypass = bypass, forceFirstUse = forceFirstUse,
+                mode = mode, bypass = bypass,
             )?.let { return denied(it) }
             // Re-validate against fresh state before claiming/opening:
             // the dialog may have waited while the user edited the entry

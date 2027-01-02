@@ -2864,9 +2864,9 @@
     <string name="secure_vault_strict_title">Strict vault mode</string>
     <string name="secure_vault_strict_subtitle">Ask for approval every time a credential is used, not just the first time in a conversation</string>
     <string name="secure_vault_allow_shell_title">Allow vault in shell commands</string>
-    <string name="secure_vault_allow_shell_subtitle">Off: credentials are only sent as origin-bound web_fetch headers, never into a shell environment a command could print. On: a bound origin does not limit a shell command, so shell use of a bound entry asks once per conversation</string>
+    <string name="secure_vault_allow_shell_subtitle">Off: credentials are only sent as origin-bound web_fetch headers, never into a shell environment a command could print. On: a bound origin does not limit a shell command. In Never ask mode this toggle is the only shell gate and use proceeds without asking; First-use and Strict still ask as their mode says</string>
     <string name="secure_vault_approval_never_title">Never ask</string>
-    <string name="secure_vault_approval_never_subtitle">Stored credentials are used without asking; you are only prompted to fill one that does not exist yet. Shell use of a bound entry still asks once per conversation</string>
+    <string name="secure_vault_approval_never_subtitle">Stored credentials are used without asking, shell commands included; you are only prompted to fill one that does not exist yet. Shell use follows the Allow vault in shell commands toggle above</string>
     <string name="secure_vault_approval_first_title">Ask first use per conversation</string>
     <string name="secure_vault_approval_first_subtitle">Approve the first use of each credential in a conversation; later uses proceed. Full access does not waive this</string>
     <string name="secure_vault_approval_strict_title">Ask every use</string>
