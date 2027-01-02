@@ -50,7 +50,7 @@ class MaxTokensAndToolBarParityTest {
 
     @Test
     fun `the branch shows the truncation notice, offers Resume and ends the loop normally`() {
-        assertTrue(branch.contains("setInlineError(context.getString(R.string.chat_error_max_tokens_truncated))"))
+        assertTrue(branch.contains("setInlineError(strings().getString(R.string.chat_error_max_tokens_truncated))"))
         assertTrue(branch.contains("_canResume.value = true"))
         assertTrue("no fake turn-limit error afterwards", branch.contains("loopExitedNormally = true"))
         assertTrue(branch.contains("break"))

@@ -40,7 +40,7 @@ class NonUiStringsLocaleTest {
     // `strings.getString` / `LocaleWrap.forStrings(...).getString` are the
     // wrapped forms and deliberately do not match.
     private val rawCall = Regex(
-        """\b(context|appContext|app|ctx)\??\.getString\(\s*(com\.openminis\.app\.)?R\.string""",
+        """\b(context|appContext|app|ctx)\??\.getString\(""",
     )
 
     @Test

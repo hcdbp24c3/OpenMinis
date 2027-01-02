@@ -279,9 +279,9 @@ class BackupImporter(
                 // restore button: the category's localized name, not its wire key
                 // ("shared_files"), and no English literal (port of iOS f587513fc).
                 onProgress?.invoke(
-                    context.getString(
+                    LocaleWrap.forStrings(context).getString(
                         com.openminis.app.R.string.backup_restoring_category,
-                        context.getString(com.openminis.app.ui.settings.backup.categoryNameRes(category)),
+                        LocaleWrap.forStrings(context).getString(com.openminis.app.ui.settings.backup.categoryNameRes(category)),
                     ),
                 )
                 // The manifest's own count for this category — what the button
@@ -1151,7 +1151,7 @@ class BackupImporter(
         merge.merge?.let { m ->
             // [FIX-261031-08, GH #366] Name the providers that now appear twice.
             for (pair in BackupProviderMerge.lookAlikes(m)) {
-                report.warnings += context.getString(
+                report.warnings += LocaleWrap.forStrings(context).getString(
                     com.openminis.app.R.string.restore_provider_look_alike,
                     pair.backupLabel,
                     pair.localLabel,
