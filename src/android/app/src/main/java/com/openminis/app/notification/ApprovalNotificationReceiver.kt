@@ -6,6 +6,7 @@ import android.content.Intent
 import com.openminis.app.accessibility.AccessibilityRecoveryManager
 import com.openminis.app.agent.vault.VaultRequestCenter
 import com.openminis.app.config.confirm.ConfigConfirmationGate
+import com.openminis.app.fileguard.TrashConfirmGate
 import com.openminis.app.offload.OffloadPermissionManager
 
 /**
@@ -54,6 +55,10 @@ class ApprovalNotificationReceiver : BroadcastReceiver() {
                     )
                     ApprovalNotifier.cancelByKey("android-permission:$id")
                 }
+            }
+            "trash" -> {
+                TrashConfirmGate.shared.respond(id, false)
+                ApprovalNotifier.cancelByKey("trash:$id")
             }
             "a11y-repair" -> {
                 AccessibilityRecoveryManager.respond(

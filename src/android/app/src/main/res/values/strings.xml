@@ -1600,6 +1600,7 @@
     <string name="approval_notif_title_android_permission">Android permission needed</string>
     <string name="approval_notif_title_shizuku">Shizuku permission needed</string>
     <string name="approval_notif_title_accessibility">Accessibility permission needed</string>
+    <string name="approval_notif_title_trash">Permanent delete needs approval</string>
     <string name="approval_notif_body_waiting">Minis is waiting for your decision — tap to review.</string>
     <string name="approval_notif_body_more">%d approvals waiting — tap to review.</string>
     <string name="approval_notif_hidden_body">Approval waiting — unlock to see details.</string>
