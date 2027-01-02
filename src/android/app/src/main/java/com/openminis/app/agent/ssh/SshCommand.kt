@@ -270,7 +270,13 @@ object SshCommand {
             sb.append("  ForwardX11 no\n")
             sb.append("  ClearAllForwardings yes\n")
             sb.append("  PermitLocalCommand no\n")
-            sb.append("  GSSAPIAuthentication no\n")
+            // No GSSAPIAuthentication line: the Alpine openssh-client in
+            // the sandbox is built without GSSAPI and prints
+            // `c.conf line N: Unsupported option "gssapiauthentication"`
+            // into every test/exec output (device report 02/01/2027).
+            // Nothing is lost - GSSAPI defaults to no, and
+            // PreferredAuthentications below already restricts every
+            // hop to publickey or password/keyboard-interactive only.
             sb.append("  HostbasedAuthentication no\n")
             sb.append("  IdentitiesOnly yes\n")
             if (!probeTarget) {

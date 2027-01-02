@@ -131,10 +131,15 @@ class SshProxyJumpTest {
         for (line in listOf(
             "IdentityAgent none", "ForwardAgent no", "ForwardX11 no",
             "ClearAllForwardings yes", "PermitLocalCommand no",
-            "GSSAPIAuthentication no", "IdentitiesOnly yes", "GlobalKnownHostsFile /dev/null",
+            "IdentitiesOnly yes", "GlobalKnownHostsFile /dev/null",
         )) {
             assertEquals(line, 3, text.split(line).size - 1)
         }
+        // The sandbox Alpine openssh-client has no GSSAPI compiled in:
+        // naming the option makes every connection print an
+        // "Unsupported option" warning. PreferredAuthentications above
+        // is what keeps GSSAPI (and everything else) out.
+        assertFalse(text.contains("GSSAPIAuthentication"))
         // Prompting hops are not batch; nothing secret-shaped is in the file.
         assertEquals(3, text.split("BatchMode no").size - 1)
         assertFalse(text.contains("password123"))
@@ -144,6 +149,48 @@ class SshProxyJumpTest {
         assertTrue(blocks[3].contains("RemoteCommand REMOTE"))
         assertFalse(text.contains("id-bastion"))
         assertFalse(text.contains("id-inner"))
+    }
+
+    @Test
+    fun `generated config only names options the sandbox client supports`() {
+        // Every keyword configText can emit, across direct/chain/probe
+        // shapes. The sandbox client is Alpine's openssh-client, built
+        // without GSSAPI: an option it does not know is not fatal, it
+        // prints `c.conf line N: Unsupported option "..."` into the
+        // test/exec output (device report 02/01/2027, GSSAPIAuthentication
+        // at line 21 of a one-hop pasted-key config). Adding a keyword
+        // here means checking it against that build first.
+        val allowed = setOf(
+            "Host", "HostName", "Port", "User", "HostKeyAlias",
+            "StrictHostKeyChecking", "UserKnownHostsFile",
+            "GlobalKnownHostsFile", "UpdateHostKeys", "CanonicalizeHostname",
+            "VerifyHostKeyDNS", "ConnectTimeout", "ConnectionAttempts",
+            "LogLevel", "IdentityAgent", "ForwardAgent", "ForwardX11",
+            "ClearAllForwardings", "PermitLocalCommand",
+            "HostbasedAuthentication", "IdentitiesOnly",
+            "ServerAliveInterval", "ServerAliveCountMax", "IdentityFile",
+            "PubkeyAuthentication", "PasswordAuthentication",
+            "KbdInteractiveAuthentication", "PreferredAuthentications",
+            "NumberOfPasswordPrompts", "BatchMode", "RemoteCommand",
+            "ProxyJump",
+        )
+        val launches = listOf(
+            chainLaunch(),
+            chainLaunch(mode = SshCommand.Mode.PROBE),
+            SshCommand.Launch(
+                profile = mid, mode = SshCommand.Mode.PIPE, remoteLine = "REMOTE",
+                hops = listOf(SshCommand.HopLaunch(mid, keyFile = "/root/.minis-ssh-private/k_0")),
+                configFile = "/root/.minis-ssh-private/c.conf", runToken = "tok1",
+            ),
+        )
+        for (launch in launches) {
+            for (line in SshCommand.configText(launch).lines()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                val keyword = trimmed.substringBefore(' ')
+                assertTrue("unsupported config option: $keyword", keyword in allowed)
+            }
+        }
     }
 
     @Test
