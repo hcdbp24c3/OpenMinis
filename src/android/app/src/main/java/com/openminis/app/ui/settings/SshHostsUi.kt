@@ -1,5 +1,6 @@
 package com.openminis.app.ui.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import com.openminis.app.R
 import androidx.compose.ui.platform.LocalContext
@@ -211,7 +215,7 @@ private fun SshHostsContent(onDone: () -> Unit, screen: Boolean) {
                                 editing = SshHostProfile(id = UUID.randomUUID().toString(), name = "", host = "", user = "")
                             },
                             enabled = testingIds.isEmpty() && deleting == null,
-                        ) { Text("Add") }
+                        ) { Text("Add host") }
                         if (!screen) TextButton(onClick = onDone) { Text("Done") }
                     }
                 }
@@ -244,70 +248,97 @@ private fun SshHostsContent(onDone: () -> Unit, screen: Boolean) {
                             val jumpName = jumpChain?.joinToString(" then ") { "\"${it.name}\"" }
                                 ?: if (profile.jumpHostId.isEmpty()) null else "a missing or broken jump chain"
                             val line = results[profile.id]
-                            SettingsSection(
-                                header = profile.name,
-                                footer = when {
-                                    profile.id in testingIds -> "Testing…"
-                                    line != null -> line.text
-                                    pinned.isEmpty() -> "Host key not trusted yet. Test the connection to see and trust its fingerprint."
-                                    else -> "Host key: " + pinned.joinToString(", ") {
-                                        SshKnownHosts.typeLabel(it.type) + " " + SshKnownHosts.fingerprint(it)
-                                    } + (lastTest?.let {
-                                        "\nLast test: " + if (it.ok) {
-                                            "connected in ${it.millis} ms" + if (it.system.isEmpty()) "" else " · ${it.system}"
-                                        } else {
-                                            "failed"
+                            val testing = profile.id in testingIds
+                            val locked = testingIds.isNotEmpty() || deleting != null
+                            SettingsSection(topGap = 16.dp) {
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = profile.name,
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        when {
+                                            testing -> StatusChip("Testing…", MaterialTheme.colorScheme.primary)
+                                            line != null && line.ok -> StatusChip("Connected", MaterialTheme.colorScheme.primary)
+                                            line != null -> StatusChip("Failed", MaterialTheme.colorScheme.error)
+                                            pinned.isEmpty() -> StatusChip("Not trusted", MaterialTheme.colorScheme.error)
+                                            lastTest?.ok == true -> StatusChip("Trusted", MaterialTheme.colorScheme.primary)
+                                            lastTest != null -> StatusChip("Last test failed", MaterialTheme.colorScheme.error)
+                                            else -> StatusChip("Trusted", MaterialTheme.colorScheme.primary)
                                         }
-                                    } ?: "")
-                                },
-                            ) {
-                                SettingsRow(
-                                    title = SshProfileRules.address(profile),
-                                    subtitle = (when (profile.auth) {
-                                        SshHostProfile.AUTH_KEY -> "SSH key"
-                                        SshHostProfile.AUTH_PASTED_KEY -> "Pasted private key"
-                                        else -> "Password"
-                                    }) +
-                                        (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir) +
-                                        (if (jumpName == null) "" else " · via $jumpName") +
-                                        (if (profile.jumpNote.isEmpty()) "" else " · " + profile.jumpNote),
-                                    // Locked while a Test runs: editing or
-                                    // deleting from a stale snapshot is how
-                                    // trust lands on the wrong endpoint.
-                                    onClick = if (testingIds.isEmpty() && deleting == null) {
-                                        ({ editing = profile })
-                                    } else {
-                                        null
-                                    },
-                                )
-                                SettingsRow(
-                                    title = "Test connection",
-                                    onClick = if (testingIds.isEmpty()) ({ runTest(profile) }) else null,
-                                    showChevron = false,
-                                    titleColor = MaterialTheme.colorScheme.primary,
-                                )
-                                if (pinned.isNotEmpty()) {
-                                    SettingsRow(
-                                        title = "Forget host key",
-                                        onClick = if (testingIds.isEmpty() && deleting == null) {
-                                            ({ confirmForget = profile })
-                                        } else {
-                                            null
-                                        },
-                                        showChevron = false,
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = SshProfileRules.address(profile) + " · " + (when (profile.auth) {
+                                            SshHostProfile.AUTH_KEY -> "SSH key"
+                                            SshHostProfile.AUTH_PASTED_KEY -> "Pasted private key"
+                                            else -> "Password"
+                                        }) +
+                                            (if (profile.defaultDir.isEmpty()) "" else " · " + profile.defaultDir) +
+                                            (if (jumpName == null) "" else " · via $jumpName") +
+                                            (if (profile.jumpNote.isEmpty()) "" else " · " + profile.jumpNote),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = when {
+                                            testing -> "Testing the connection…"
+                                            line != null -> line.text
+                                            pinned.isEmpty() ->
+                                                "Host key not trusted yet. Test the connection to see and trust its fingerprint."
+                                            else -> pinned.joinToString(", ") {
+                                                SshKnownHosts.typeLabel(it.type) + " " + SshKnownHosts.fingerprint(it)
+                                            } + (lastTest?.let {
+                                                "\nLast test: " + if (it.ok) {
+                                                    "connected in ${it.millis} ms" +
+                                                        if (it.system.isEmpty()) "" else " · ${it.system}"
+                                                } else {
+                                                    "failed"
+                                                }
+                                            } ?: "")
+                                        },
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
+                                        color = when {
+                                            line != null && !line.ok -> MaterialTheme.colorScheme.error
+                                            pinned.isEmpty() && line == null -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (pinned.isNotEmpty()) {
+                                            TextButton(
+                                                onClick = { confirmForget = profile },
+                                                enabled = !locked,
+                                            ) { Text("Forget key") }
+                                        }
+                                        TextButton(
+                                            onClick = { confirmDelete = profile },
+                                            enabled = !locked,
+                                        ) {
+                                            Text(
+                                                if (deleting == profile.id) "Deleting…" else "Delete",
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { editing = profile },
+                                            enabled = !locked,
+                                        ) { Text("Edit") }
+                                        TextButton(
+                                            onClick = { runTest(profile) },
+                                            enabled = testingIds.isEmpty(),
+                                        ) { Text(if (testing) "Testing…" else "Test") }
+                                    }
                                 }
-                                SettingsRow(
-                                    title = if (deleting == profile.id) "Deleting…" else "Delete",
-                                    onClick = if (testingIds.isEmpty() && deleting == null) {
-                                        ({ confirmDelete = profile })
-                                    } else {
-                                        null
-                                    },
-                                    showChevron = false,
-                                    showDivider = false,
-                                    titleColor = MaterialTheme.colorScheme.error,
-                                )
                             }
                         }
                         SettingsSection(
@@ -787,11 +818,41 @@ private fun SshHostsContent(onDone: () -> Unit, screen: Boolean) {
     }
 }
 
+/** Small status pill on a host card: Trusted / Not trusted / test outcome. */
 @Composable
-private fun FieldLabel(text: String) {
+private fun StatusChip(text: String, color: androidx.compose.ui.graphics.Color) {
     Text(
         text = text,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        color = color,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.12f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+@Composable
+private fun EditorGroupLabel(text: String) {
+    Text(
+        text = text.uppercase(),
+        modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.5.sp,
+    )
+}
+
+@Composable
+private fun FieldLabel(text: String, inset: Boolean = true) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(
+            start = if (inset) 16.dp else 0.dp, end = if (inset) 16.dp else 0.dp,
+            top = 14.dp, bottom = 4.dp,
+        ),
         fontSize = 13.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -828,18 +889,28 @@ private fun SshHostEditor(
     val field = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        EditorGroupLabel("Connection")
         FieldLabel("Name (what you and the agent see)")
         DialogTextField(value = name, onValueChange = { name = it; error = null }, modifier = field, placeholder = "My server")
-        FieldLabel("Host")
-        DialogTextField(
-            value = host, onValueChange = { host = it; error = null }, modifier = field, placeholder = "example.com",
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        )
-        FieldLabel("Port")
-        DialogTextField(
-            value = port, onValueChange = { v -> port = v.filter { it.isDigit() }.take(5); error = null }, modifier = field,
-            placeholder = "22", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        )
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                FieldLabel("Host", inset = false)
+                DialogTextField(
+                    value = host, onValueChange = { host = it; error = null },
+                    modifier = Modifier.fillMaxWidth(), placeholder = "example.com",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.width(96.dp)) {
+                FieldLabel("Port", inset = false)
+                DialogTextField(
+                    value = port, onValueChange = { v -> port = v.filter { it.isDigit() }.take(5); error = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "22", keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
+        }
         FieldLabel("User")
         DialogTextField(
             value = user, onValueChange = { user = it; error = null }, modifier = field, placeholder = "user",
@@ -875,7 +946,8 @@ private fun SshHostEditor(
             }
         }
 
-        SettingsSection(header = "Log in with") {
+        EditorGroupLabel("Authentication")
+        SettingsSection(header = "Log in with", topGap = 8.dp) {
             SettingsRow(
                 title = "SSH key from the Git vault",
                 onClick = { auth = SshHostProfile.AUTH_KEY; error = null },
