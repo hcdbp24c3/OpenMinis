@@ -456,16 +456,22 @@ class SecureVaultTest {
             )
             assertNull(fetchResolution.error)
             assertEquals("Bearer $secretValue", fetchResolution.headers!!["Authorization"])
-            // Shell use of a BOUND entry asks once per conversation even
-            // in Never-ask (the binding pins fetch only); with that grant
-            // remembered, it proceeds unasked.
-            VaultRequestCenter.grant("s-never", entry, "shell env \$API_KEY")
+            // Shell use of a BOUND entry in Never-ask asks nothing: the
+            // Allow-in-shell toggle is the only shell gate, no grant
+            // needed (the binding pins fetch only).
             val (injection, shellError) = VaultTools.resolveShellEnv(
                 vault, "s-never", mapOf("API_KEY" to entry.ref),
                 commandCaption = "deploy", isSubAgent = false,
             )
             assertNull(shellError)
             assertEquals(secretValue, injection!!.env["API_KEY"])
+            // Audit names the mode and the shell scope.
+            assertTrue(
+                vault.auditEvents().any {
+                    it.event == "use" && it.scope == "shell" &&
+                        it.approvalMode == "never" && it.target == "API_KEY"
+                },
+            )
 
             // The sub-agent block is not an approval prompt: it holds in
             // Never ask too, fetch and shell alike.
@@ -556,7 +562,15 @@ class SecureVaultTest {
                 VaultSecret(secret = secretValue),
             )
             // The point of the toggle: shell off, origin-bound fetch untouched.
+            // Even in Never-ask the toggle refuses shell use outright.
+            assertEquals(VaultApprovalMode.NEVER, vault.approvalMode)
             vault.shellAllowed = false
+            val (shellInjection, shellError) = VaultTools.resolveShellEnv(
+                vault, "s-fetch-only", mapOf("API_KEY" to entry.ref),
+                commandCaption = "deploy", isSubAgent = false,
+            )
+            assertNull(shellInjection)
+            assertTrue(shellError!!.contains("turned off"))
 
             val fetchOnlyResolution = VaultTools.resolveFetchHeaders(
                 vault, "s-fetch-only",
@@ -817,18 +831,16 @@ class SecureVaultTest {
 
     @Test
     fun approvalDecisionMatrixFullAccessNeverWinsOverExplicitMode() {
-        fun ask(granted: Boolean, mode: VaultApprovalMode, bypass: Boolean, force: Boolean) =
-            VaultRequestCenter.mustAsk(granted, mode, bypass, force)
-        // Never-ask: no dialog, FULL_ACCESS or not, except bound shell.
-        assertFalse(ask(false, VaultApprovalMode.NEVER, bypass = false, force = false))
-        assertFalse(ask(false, VaultApprovalMode.NEVER, bypass = true, force = false))
-        assertTrue(ask(false, VaultApprovalMode.NEVER, bypass = true, force = true))
-        assertFalse(ask(true, VaultApprovalMode.NEVER, bypass = true, force = true))
+        fun ask(granted: Boolean, mode: VaultApprovalMode, bypass: Boolean) =
+            VaultRequestCenter.mustAsk(granted, mode, bypass)
+        // Never-ask: no dialog ever, shell included, FULL_ACCESS or not.
+        assertFalse(ask(false, VaultApprovalMode.NEVER, bypass = false))
+        assertFalse(ask(false, VaultApprovalMode.NEVER, bypass = true))
         // Explicit First-use/Strict wins over FULL_ACCESS.
-        assertTrue(ask(false, VaultApprovalMode.FIRST_USE, bypass = true, force = false))
-        assertFalse(ask(true, VaultApprovalMode.FIRST_USE, bypass = true, force = false))
-        assertTrue(ask(true, VaultApprovalMode.STRICT, bypass = true, force = false))
-        assertTrue(ask(false, VaultApprovalMode.STRICT, bypass = false, force = false))
+        assertTrue(ask(false, VaultApprovalMode.FIRST_USE, bypass = true))
+        assertFalse(ask(true, VaultApprovalMode.FIRST_USE, bypass = true))
+        assertTrue(ask(true, VaultApprovalMode.STRICT, bypass = true))
+        assertTrue(ask(false, VaultApprovalMode.STRICT, bypass = false))
     }
 
     @Test

@@ -39,8 +39,8 @@ import javax.crypto.spec.GCMParameterSpec
  * command to cat. The only way out is app-side injection into one command
  * or fetch, and that is a deliberate, honest limit: a command can print its
  * own environment. Origin binding therefore pins web_fetch only — it does
- * not constrain a shell command, which is why shell use of a bound entry
- * asks once per conversation even in Never-ask mode, and why an entry with
+ * not constrain a shell command, which is why the Allow-in-shell toggle
+ * is the shell gate in Never-ask mode, and why an entry with
  * no binding at all is refused for web_fetch (there is no origin it is
  * known to belong to). Use is output-scrubbed, audited, and blocked for
  * sub agents and headless runs. Approval is the user's choice in

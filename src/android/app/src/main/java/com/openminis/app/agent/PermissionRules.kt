@@ -24,14 +24,17 @@ import org.json.JSONObject
  *  - [Preset.FULL_ACCESS]: an explicit opt-out that skips every shell approval,
  *    including risky, network and vault-env commands. It is never a default:
  *    a fresh install has no stored preset and reads as BALANCED / CUSTOM.
- *    It does not waive the vault's own approval mode: First-use/Strict (and
- *    shell use of a bound entry) still ask in VaultRequestCenter.
+ *    It does not waive the vault's own approval mode: First-use/Strict
+ *    still ask in VaultRequestCenter. Never-ask vault mode asks nothing
+ *    for shell use either — the Allow-in-shell toggle is that gate — so a
+ *    vault_env command is judged on the command alone.
  *
  * Guardrails, enforced in [decide] and [categoryCovers] on every command:
  *  - DANGEROUS commands ([CommandRisk]) are never covered by a category, a
  *    project grant or a session remember;
- *  - a command carrying vault_env bindings always prompts, even read-only —
- *    a secret is about to enter the process;
+ *  - a command carrying vault_env bindings always prompts, even read-only,
+ *    unless the vault is in Never-ask mode (then the Allow-in-shell
+ *    toggle is the gate and the command is judged on its own risk);
  *  - network commands (curl, git push/pull, package installs…) are never
  *    covered by a category and prompt whenever a preset is in force;
  *  - chained commands are covered only when every part is read-only or in an
@@ -520,15 +523,20 @@ object PermissionRules {
         hasVaultEnv: Boolean,
         covered: Boolean,
         bypass: Boolean = false,
+        // Vault Never-ask mode: vault_env alone forces no prompt (the
+        // Allow-in-shell toggle already gated it); the command is
+        // judged on its own risk/network rules below.
+        vaultPromptWaived: Boolean = false,
     ): Boolean {
         // [T-full-access-preset] Only an explicitly selected FULL_ACCESS preset
         // reaches here, and it waives this shell prompt. It does not waive
         // the vault's own approval: an explicitly chosen First-use/Strict
-        // vault mode (and shell use of a bound entry) still asks in
-        // VaultRequestCenter after this check.
+        // vault mode still asks in VaultRequestCenter after this check.
         if (bypass) return false
-        // A secret is about to enter the process: always ask, whatever else.
-        if (hasVaultEnv) return true
+        // A secret is about to enter the process: always ask, whatever
+        // else — except Never-ask, where the user already opted out of
+        // vault prompts and the shell toggle is the gate.
+        if (hasVaultEnv && !vaultPromptWaived) return true
         return when (level) {
             CommandRisk.Level.READ_ONLY -> false
             CommandRisk.Level.DANGEROUS -> confirmRisky || confirmChanges

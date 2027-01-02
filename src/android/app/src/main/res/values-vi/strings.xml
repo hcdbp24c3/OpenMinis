@@ -3208,9 +3208,9 @@
     <string name="secure_vault_strict_title">Chế độ kho nghiêm ngặt</string>
     <string name="secure_vault_strict_subtitle">Hỏi duyệt mỗi lần dùng thông tin đăng nhập, không chỉ lần đầu trong cuộc trò chuyện</string>
     <string name="secure_vault_allow_shell_title">Cho phép dùng kho trong lệnh shell</string>
-    <string name="secure_vault_allow_shell_subtitle">Tắt: thông tin chỉ được gửi dạng header web_fetch gắn với origin, không bao giờ vào môi trường shell mà lệnh có thể in ra. Bật: origin gắn kết không giới hạn lệnh shell, nên dùng entry đã gắn kết trong shell sẽ hỏi một lần mỗi cuộc trò chuyện</string>
+    <string name="secure_vault_allow_shell_subtitle">Tắt: thông tin chỉ được gửi dạng header web_fetch gắn với origin, không bao giờ vào môi trường shell mà lệnh có thể in ra. Bật: origin gắn kết không giới hạn lệnh shell. Ở chế độ Không bao giờ hỏi, công tắc này là cổng shell duy nhất và dùng luôn không hỏi; First-use và Strict vẫn hỏi theo chế độ của chúng</string>
     <string name="secure_vault_approval_never_title">Không bao giờ hỏi</string>
-    <string name="secure_vault_approval_never_subtitle">Thông tin đã lưu được dùng không cần hỏi; chỉ hỏi khi cần điền thông tin chưa có. Dùng entry đã gắn kết trong shell vẫn hỏi một lần mỗi cuộc trò chuyện</string>
+    <string name="secure_vault_approval_never_subtitle">Thông tin đã lưu được dùng không cần hỏi, kể cả trong lệnh shell; chỉ hỏi khi cần điền thông tin chưa có. Dùng trong shell theo công tắc Cho phép dùng kho trong lệnh shell ở trên</string>
     <string name="secure_vault_approval_first_title">Hỏi lần đầu trong cuộc trò chuyện</string>
     <string name="secure_vault_approval_first_subtitle">Phê duyệt lần dùng đầu tiên của mỗi thông tin trong cuộc trò chuyện; các lần sau tự chạy. Full access không bỏ qua chế độ này</string>
     <string name="secure_vault_approval_strict_title">Hỏi mỗi lần dùng</string>
