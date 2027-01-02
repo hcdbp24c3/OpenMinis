@@ -1577,6 +1577,7 @@
     <string name="approval_notif_title_android_permission">Cần quyền Android</string>
     <string name="approval_notif_title_shizuku">Cần quyền Shizuku</string>
     <string name="approval_notif_title_accessibility">Cần quyền trợ năng</string>
+    <string name="approval_notif_title_trash">Xoá vĩnh viễn cần phê duyệt</string>
     <string name="approval_notif_body_waiting">Minis đang chờ bạn quyết định — chạm để xem.</string>
     <string name="approval_notif_body_more">Có %d yêu cầu đang chờ — chạm để xem.</string>
     <string name="approval_notif_hidden_body">Có yêu cầu phê duyệt đang chờ — mở khoá để xem chi tiết.</string>

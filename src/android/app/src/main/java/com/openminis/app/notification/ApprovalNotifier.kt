@@ -22,6 +22,7 @@ import com.openminis.app.data.repository.BackgroundSettingsRepository
 import com.openminis.app.i18n.LocaleWrap
 import com.openminis.app.logging.AppLogger
 import com.openminis.app.offload.OffloadPermissionManager
+import com.openminis.app.ui.fileguard.TrashConfirmUi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -120,6 +121,7 @@ object ApprovalNotifier {
                 OffloadPermissionManager.pendingSettingsGate,
                 OffloadPermissionManager.pendingAndroidPermission,
                 AccessibilityRecoveryManager.pendingPrompt,
+                TrashConfirmUi.question,
                 foreground,
                 settings.approvalNotificationsEnabled,
             ) { values -> values }
@@ -205,6 +207,18 @@ object ApprovalNotifier {
                 timeoutMs = AccessibilityRecoveryManager.PROMPT_TIMEOUT_MS,
             )
         }
+        TrashConfirmUi.question.value?.let { q ->
+            out += Popup(
+                key = "trash:${q.id}",
+                kind = ApprovalKind.TRASH,
+                titleRes = R.string.approval_notif_title_trash,
+                body = "",
+                sessionId = null,
+                denySource = "trash",
+                denyId = q.id,
+                timeoutMs = 120_000L,
+            )
+        }
         return out
     }
 
@@ -237,6 +251,7 @@ object ApprovalNotifier {
         ApprovalKind.ANDROID_PERMISSION -> R.string.approval_notif_title_android_permission
         ApprovalKind.SHIZUKU -> R.string.approval_notif_title_shizuku
         ApprovalKind.ACCESSIBILITY -> R.string.approval_notif_title_accessibility
+        ApprovalKind.TRASH -> R.string.approval_notif_title_trash
     }
 
     private fun sync() {
