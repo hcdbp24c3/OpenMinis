@@ -43,13 +43,13 @@ class ModelPickerSheetDragJankTest {
     fun `selected row top walks header, rows, hairlines and expanded members`() {
         fun top(
             index: Int,
-            expandedBefore: List<Int> = emptyList(),
+            expandedBefore: List<Int?> = emptyList(),
             edit: Boolean = true,
             density: Float = 1f,
             fontScale: Float = 1f,
         ) = estimateSelectedGroupRowTopPx(
             groupIndex = index,
-            expandedMemberCountsBefore = expandedBefore,
+            expandedResolvedMemberCountsBefore = expandedBefore,
             hasEditButton = edit,
             density = density,
             fontScale = fontScale,
@@ -57,19 +57,27 @@ class ModelPickerSheetDragJankTest {
             nameLineHeightSp = 20f,
             subtitleLineHeightSp = 16f,
         )
-        // First group: just the header — the 48dp Edit button floor.
-        assertEquals(48, top(0))
+        // First group: the card's 6dp top padding + the header — the 48dp
+        // Edit button floor.
+        assertEquals(54, top(0))
         // Without Edit the header is 14+6dp padding around a 24sp line.
-        assertEquals(44, top(0, edit = false))
-        // Second group: header + one 60dp row + 0.5dp hairline.
-        assertEquals(217, top(1, density = 2f))
-        // A preceding expanded group adds its member rows (52dp each at
-        // fontScale 1) plus the hairline between them.
-        assertEquals(213, top(1, expandedBefore = listOf(2)))
-        // Density scales the whole estimate.
-        assertEquals(144, top(0, density = 3f))
-        // A missing expanded-count entry reads as collapsed, never crashes.
-        assertEquals(top(2), top(2, expandedBefore = listOf(0)))
+        assertEquals(50, top(0, edit = false))
+        // Second group: padding + header + one 60dp row + 0.5dp hairline.
+        assertEquals(229, top(1, density = 2f))
+        // A preceding expanded group adds its RESOLVED member rows (52dp
+        // each at fontScale 1) plus the hairline between them.
+        assertEquals(219, top(1, expandedBefore = listOf(2)))
+        // Density scales the whole estimate, padding included.
+        assertEquals(162, top(0, density = 3f))
+        // A missing entry reads as collapsed, never crashes.
+        assertEquals(top(2), top(2, expandedBefore = listOf(null)))
+        // Expanded with ZERO resolvable members (every id a ghost, or an
+        // empty group) renders the one-line "no linked models" state:
+        // 4+8dp padding around the 16sp subtitle line = +28dp, NOT the
+        // ~52dp per raw id the old estimate charged.
+        assertEquals(top(1) + 28, top(1, expandedBefore = listOf(0)))
+        // Collapsed preceding group adds nothing beyond its row.
+        assertEquals(top(1), top(1, expandedBefore = listOf(null)))
     }
 
     @Test
@@ -99,6 +107,24 @@ class ModelPickerSheetDragJankTest {
             src.contains(".onGloballyPositioned"),
         )
         assertTrue(src.contains("estimateSelectedGroupRowTopPx("))
+    }
+
+    @Test
+    fun `jump estimate counts resolved members and rebuilds sections off-main`() {
+        val src = ProductionSources.read("ui/chat/ChatModelPickerSheet.kt")
+        // The estimate input is the resolved count (entryById/SystemVoice,
+        // as rendered), never the raw memberEntryIds size — ghost ids
+        // overshot the jump and hid its button (audit 49200 §1.1).
+        assertTrue(src.contains("expandedResolvedMemberCountsBefore"))
+        assertFalse(
+            "raw member count must not feed the jump estimate",
+            src.contains("expandedGroupIds.contains(it.id)) it.memberEntryIds.size"),
+        )
+        // Config emits mid-sweep rebuild sections off the main thread so a
+        // provider landing mid-drag cannot freeze the sheet (audit §3.1);
+        // the first build stays synchronous for sheet open.
+        assertTrue(src.contains("withContext(Dispatchers.Default) { buildBaseSections(config) }"))
+        assertTrue(src.contains("mutableStateOf(config to buildBaseSections(config))"))
     }
 
     @Test
